@@ -82,5 +82,5 @@ jmqtt:
       port: 5701
       seed-nodes: [ "127.0.0.1:5701" ]
     dataSource:
-      # 禁用本地数据库，如果用户配置了数据源
-      useLocal: false
+      # 禁用本地数据库。如果用户配置了数据源，可以使用用户的数据源
+#      useLocal: false

@@ -20,8 +20,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class JmqttCluster {
 
     private static final String BROADCAST_TOPIC = "jmqtt-broadcast";
+    private static final String KEEPER_BROADCAST_TOPIC = "jmqtt-keeper-broadcast";
 
     private static final String INSTANCE_NAME = "instanceName";
+    private static final String INSTANCE_ROLE = "instanceRole";
 
     private static volatile HazelcastInstance CLUSTER;
 
@@ -41,7 +43,9 @@ public class JmqttCluster {
         }
         String localBrokerId = config.getCurrentNodeName();
         CLUSTER = createCluster(config);
-        clusterMessageDispatcher = new ClusterMessageDispatcher(localBrokerId, CLUSTER.getTopic(JmqttCluster.BROADCAST_TOPIC), CLUSTER.getQueue(localBrokerId));
+        clusterMessageDispatcher = new ClusterMessageDispatcher(localBrokerId, ClusterConfig.Role.keeper.equals(config.getRole()),
+                CLUSTER.getTopic(JmqttCluster.BROADCAST_TOPIC), CLUSTER.getTopic(JmqttCluster.KEEPER_BROADCAST_TOPIC), CLUSTER.getQueue(localBrokerId));
+        clusterMessageDispatcher.start();
         CLUSTER.getCluster().getMembers().forEach(m -> {
             memberMap.put(m.getAttribute(INSTANCE_NAME), m);
         });
@@ -71,6 +75,7 @@ public class JmqttCluster {
             hazelcastConfig.setInstanceName(config.getCurrentNodeName());
 
             hazelcastConfig.getMemberAttributeConfig().setAttribute(INSTANCE_NAME, config.getCurrentNodeName());
+            hazelcastConfig.getMemberAttributeConfig().setAttribute(INSTANCE_ROLE, config.getRole().name());
 
             // 使用Kryo序列化器
             hazelcastConfig.getSerializationConfig().setGlobalSerializerConfig(
@@ -126,6 +131,7 @@ public class JmqttCluster {
 
     /**
      * 广播集群消息
+     *
      * @param message 要广播的消息对象
      */
     public static void broadcast(ClusterMessage<?> message) {
@@ -138,8 +144,9 @@ public class JmqttCluster {
 
     /**
      * 单播集群消息
+     *
      * @param brokerId 目标broker ID
-     * @param message 要单播的消息对象
+     * @param message  要单播的消息对象
      */
     public static void unicast(String brokerId, ClusterMessage<?> message) {
         if (CLUSTER != null) {
@@ -151,6 +158,23 @@ public class JmqttCluster {
             clusterMessageDispatcher.unicast(target, message);
         } else {
             log.warn("unicast message to {} failed, cluster not initialized.", brokerId);
+        }
+    }
+
+    /**
+     * 广播集群消息给keeper节点
+     *
+     * @param message 要广播的消息对象
+     */
+    public static void broadcastToKeeper(ClusterMessage<?> message) {
+        if (CLUSTER != null) {
+            if (memberMap.values().stream().noneMatch(m -> m.getAttribute(INSTANCE_ROLE).equals(ClusterConfig.Role.keeper.name()))) {
+                log.warn("broadcastToKeeper message failed, no keeper node found.");
+                return;
+            }
+            clusterMessageDispatcher.broadcastToKeeper(message);
+        } else {
+            log.warn("broadcastToKeeper message failed, cluster not initialized.");
         }
     }
 

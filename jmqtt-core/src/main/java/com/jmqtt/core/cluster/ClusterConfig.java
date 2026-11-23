@@ -21,6 +21,8 @@ public class ClusterConfig {
 
     private String currentNodeName;
 
+    private Role role = Role.normal;
+
     private Integer port = 5701;
 
     private List<String> seedNodes = List.of("127.0.0.1:5701");
@@ -34,6 +36,19 @@ public class ClusterConfig {
             }
         }
         return currentNodeName;
+    }
+
+    enum Role {
+
+        /**
+         * keeper节点
+         */
+        keeper,
+         /**
+         * normal节点
+         */
+        normal
+
     }
 
 }

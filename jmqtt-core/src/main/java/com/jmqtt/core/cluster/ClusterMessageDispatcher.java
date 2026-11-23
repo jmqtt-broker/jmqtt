@@ -20,10 +20,17 @@ public class ClusterMessageDispatcher implements Control {
 
     private final String localBrokerId;
 
+    private final boolean isKeeper;
+
     /**
      * 广播主题，接收集群广播消息
      */
     private final ITopic<ClusterMessage<?>> broadcastTopic;
+
+    /**
+     * keeper节点的广播主题，接收keeper节点的广播消息
+     */
+    private final ITopic<ClusterMessage<?>> keeperBroadcastTopic;
 
     /**
      * 本地节点的队列，接收其他节点发送给自身节点的消息
@@ -36,11 +43,12 @@ public class ClusterMessageDispatcher implements Control {
 
     private Thread pollThread;
 
-    public ClusterMessageDispatcher(String localBrokerId, ITopic<ClusterMessage<?>> broadcastTopic, IQueue<ClusterMessage<?>> selfQueue) {
+    public ClusterMessageDispatcher(String localBrokerId, boolean isKeeper, ITopic<ClusterMessage<?>> broadcastTopic, ITopic<ClusterMessage<?>> keeperBroadcastTopic, IQueue<ClusterMessage<?>> selfQueue) {
         this.localBrokerId = localBrokerId;
+        this.isKeeper = isKeeper;
         this.broadcastTopic = broadcastTopic;
+        this.keeperBroadcastTopic = keeperBroadcastTopic;
         this.unicastQueue = selfQueue;
-        start();
     }
 
     public void registerHandler() {
@@ -57,7 +65,15 @@ public class ClusterMessageDispatcher implements Control {
     }
 
     private void registerBroadcastListener() {
-        MessageListener<ClusterMessage<?>> listener = message -> {
+        broadcastTopic.addMessageListener(getListener());
+    }
+
+    private void registerKeeperBroadcastListener() {
+        keeperBroadcastTopic.addMessageListener(getListener());
+    }
+
+    public MessageListener<ClusterMessage<?>> getListener() {
+        return message -> {
             ClusterMessage<?> msg = message.getMessageObject();
             if (msg != null && !localBrokerId.equals(msg.getBrokerId())) {
                 ClusterMessageHandler<?> handler = handlers.get(msg.getEventType());
@@ -66,7 +82,6 @@ public class ClusterMessageDispatcher implements Control {
                 }
             }
         };
-        broadcastTopic.addMessageListener(listener);
     }
 
     private void registerUnicastListener() {
@@ -115,6 +130,10 @@ public class ClusterMessageDispatcher implements Control {
         broadcastTopic.publish(message);
     }
 
+    public void broadcastToKeeper(ClusterMessage<?> message) {
+        keeperBroadcastTopic.publish(message);
+    }
+
     public void unicast(IQueue<ClusterMessage<?>> target, ClusterMessage<?> message) {
         target.offer(message);
     }
@@ -123,6 +142,9 @@ public class ClusterMessageDispatcher implements Control {
     public void start() {
         registerHandler();
         registerBroadcastListener();
+        if (isKeeper) {
+            registerKeeperBroadcastListener();
+        }
         registerUnicastListener();
     }
 
