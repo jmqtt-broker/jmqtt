@@ -79,9 +79,7 @@ public class NettyServer implements Control {
 
     @Override
     public void start() {
-        //Netty event executor start
         this.nettyEventExecutor.start();
-        // start TCP server
         if (nettyConfig.getEnableTcp()) {
             startTcpServer(false, nettyConfig.getTcpPort());
         }

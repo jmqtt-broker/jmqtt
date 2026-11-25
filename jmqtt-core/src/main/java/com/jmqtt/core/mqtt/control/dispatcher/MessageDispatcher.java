@@ -5,6 +5,7 @@ import com.jmqtt.core.cluster.ClusterMessage;
 import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.cluster.record.ClusterMessageRecord;
 import com.jmqtt.core.cluster.record.RetainMessageRecord;
+import com.jmqtt.core.common.Control;
 import com.jmqtt.core.mqtt.JmqttContext;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.helper.ReceiveMaximumManager;
@@ -29,7 +30,7 @@ import java.util.concurrent.*;
  * 消息分发
  */
 @Slf4j
-public class MessageDispatcher {
+public class MessageDispatcher implements Control {
 
     private final Thread pollThread;
     private final ExecutorService messageExecutor = Executors.newVirtualThreadPerTaskExecutor();
@@ -44,7 +45,7 @@ public class MessageDispatcher {
         this.subscriptionMatcher = subscriptionMatcher;
         this.sessionStore = sessionStore;
         this.messageStore = messageStore;
-        this.pollThread = new Thread(() -> {
+        this.pollThread = Thread.ofVirtual().unstarted(() -> {
             while (!Thread.currentThread().isInterrupted()) {
                 try {
                     List<Message> firstBatch = new ArrayList<>(16);
@@ -64,14 +65,13 @@ public class MessageDispatcher {
                         this.messageExecutor.submit(new DispatcherTask(batch));
                     }
                 } catch (InterruptedException e) {
-                    log.info("MessageDispatcher stoped.");
+                    log.info("MessageDispatcher interrupted.");
                     break;
                 } catch (Exception e) {
                     log.error("MessageDispatcher error: ", e);
                 }
             }
         });
-        this.pollThread.start();
     }
 
     public boolean accept(Message message) {
@@ -82,9 +82,17 @@ public class MessageDispatcher {
         return success;
     }
 
+    @Override
+    public void start() {
+        this.pollThread.start();
+        log.info("MessageDispatcher started.");
+    }
+
+    @Override
     public void stop() {
         this.pollThread.interrupt();
         this.messageExecutor.shutdown();
+        log.info("MessageDispatcher stoped.");
     }
 
     class DispatcherTask implements Runnable {

@@ -6,14 +6,13 @@ import com.jmqtt.core.netty.event.ChannelEventListener;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
 
 @Slf4j
 public class ChannelEventExecutor implements Runnable, Control {
 
     private final LinkedBlockingQueue<ChannelEvent> eventQueue;
     private final ChannelEventListener listener;
-    private volatile boolean stopped = false;
+    private Thread eventPollThread;
 
     public ChannelEventExecutor(ChannelEventListener channelEventListener) {
         this.eventQueue = new LinkedBlockingQueue<>();
@@ -24,16 +23,16 @@ public class ChannelEventExecutor implements Runnable, Control {
         if (this.eventQueue.size() <= 100000) {
             this.eventQueue.add(channelEvent);
         } else {
-            log.warn("event queue size[{}] enough, so drop this event {}", this.eventQueue.size(), channelEvent.toString());
+            log.warn("the event queue is full: {}. drop the latest event: {}", this.eventQueue.size(), channelEvent.toString());
         }
     }
 
     @Override
     public void run() {
-        while (!this.stopped) {
+        while (!Thread.currentThread().isInterrupted()) {
             try {
-                ChannelEvent event = this.eventQueue.poll(3000, TimeUnit.MILLISECONDS);
-                if (event != null && listener != null) {
+                ChannelEvent event = this.eventQueue.take();
+                if (listener != null) {
                     switch (event.getEventType()) {
                         case CONNECT:
                             listener.onChannelConnect(event.getRemoteAddr(), event.getChannel());
@@ -51,20 +50,23 @@ public class ChannelEventExecutor implements Runnable, Control {
                             break;
                     }
                 }
+            } catch (InterruptedException e) {
+                log.info("ChannelEvent interrupted.");
+                break;
             } catch (Throwable t) {
                 log.warn("ChannelEvent exception.", t);
             }
         }
-        log.info("ChannelEventExecutor stoped.");
     }
 
     @Override
     public void start() {
-        Thread.startVirtualThread(this);
+        eventPollThread = Thread.startVirtualThread(this);
     }
 
     @Override
     public void stop() {
-        this.stopped = true;
+        eventPollThread.interrupt();
+        log.info("ChannelEventExecutor stoped.");
     }
 }

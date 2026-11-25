@@ -75,7 +75,7 @@ public class JmqttBroker {
         this.channelEventListener = new DefaultChannelEventListener(this.sessionStore, this.messageStore, this.messageDispatcher);
         this.nettyServer = new NettyServer(jmqttConfig.getNetty(), this.channelEventListener);
         // 注册mqtt控制指令报文处理器
-        initCtrl();
+        registerCtrl();
         // 上下文工具
         JmqttContext.setBroker(this);
     }
@@ -91,7 +91,7 @@ public class JmqttBroker {
         return config;
     }
 
-    private void initCtrl() {
+    private void registerCtrl() {
         JmqttContext.registerCtrl(MqttMessageType.CONNECT,
                 new ConnectCtrl(this.jmqttAuth, this.jmqttConfig.getBroker(), this.jmqttConfig.getCluster(),
                         this.sessionStore, this.messageStore, this.subscriptionMatcher, this.messageDispatcher));
@@ -129,6 +129,8 @@ public class JmqttBroker {
         DB.startDB(dataSource);
         // 启动集群，若配置未开启，则不启动
         JmqttCluster.start(this.jmqttConfig.getCluster());
+        // 启动消息分发器
+        this.messageDispatcher.start();
         // 调度任务管理
         TimerUtil.start();
         // 启动网络通信
