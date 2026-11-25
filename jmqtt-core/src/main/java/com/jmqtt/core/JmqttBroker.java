@@ -14,7 +14,7 @@ import com.jmqtt.core.mqtt.store.LocalMessageStore;
 import com.jmqtt.core.mqtt.store.LocalSessionStore;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
-import com.jmqtt.core.mqtt.store.persist.LocalDB;
+import com.jmqtt.core.mqtt.store.persist.DB;
 import com.jmqtt.core.mqtt.subscribe.DefaultSubscriptionTreeMatcher;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
 import com.jmqtt.core.mqtt.timer.TimerUtil;
@@ -126,7 +126,7 @@ public class JmqttBroker {
 
     public void startJmqtt() throws Exception {
         // 启动存储
-        LocalDB.startDB(dataSource);
+        DB.startDB(dataSource);
         // 启动集群，若配置未开启，则不启动
         JmqttCluster.start(this.jmqttConfig.getCluster());
         // 调度任务管理

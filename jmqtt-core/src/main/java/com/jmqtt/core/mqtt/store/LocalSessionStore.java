@@ -10,7 +10,7 @@ import com.jmqtt.core.mqtt.JmqttContext;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
-import com.jmqtt.core.mqtt.store.persist.LocalDB;
+import com.jmqtt.core.mqtt.store.persist.DB;
 import com.jmqtt.core.mqtt.store.persist.mapper.OfflineMessageMapper;
 import com.jmqtt.core.mqtt.store.persist.mapper.SessionMapper;
 import com.jmqtt.core.mqtt.store.persist.mapper.SubscriptionMapper;
@@ -57,7 +57,7 @@ public class LocalSessionStore implements SessionStore {
         }
         SessionState s = sessionCache.get(clientId);
         if (s == null) {
-            Session session = LocalDB.getInstance().operate(sqlSession -> sqlSession.getMapper(SessionMapper.class).selectById(clientId));
+            Session session = DB.getInstance().operate(sqlSession -> sqlSession.getMapper(SessionMapper.class).selectById(clientId));
             if (session == null) {
                 return new SessionState(clientId, SessionState.StateEnum.NEVER_CONNECTED);
             }
@@ -71,14 +71,14 @@ public class LocalSessionStore implements SessionStore {
 
     @Override
     public List<Session> getSessionList(Collection<String> clientIds) {
-        return LocalDB.getInstance().operate(sqlSession -> sqlSession.getMapper(SessionMapper.class).selectByIds(clientIds));
+        return DB.getInstance().operate(sqlSession -> sqlSession.getMapper(SessionMapper.class).selectByIds(clientIds));
     }
 
     @Override
     public boolean storeSession(SessionState sessionState) {
         String clientId = sessionState.getClientId();
         sessionCache.remove(clientId);
-        return LocalDB.getInstance().operate(sqlSession -> {
+        return DB.getInstance().operate(sqlSession -> {
             Session session = Session.builder().clientId(clientId)
                     .brokerId(sessionState.getBrokerId())
                     .state(sessionState.getState().getCode())
@@ -99,7 +99,7 @@ public class LocalSessionStore implements SessionStore {
 
     @Override
     public boolean storeSubscription(Subscription subscription) {
-        return LocalDB.getInstance().operate(sqlSession -> {
+        return DB.getInstance().operate(sqlSession -> {
             SubscriptionDO subscriptionDO = SubscriptionDO.builder()
                     .id(IdWorker.getId())
                     .brokerId(subscription.getBrokerId())
@@ -118,7 +118,7 @@ public class LocalSessionStore implements SessionStore {
 
     @Override
     public boolean delSubscription(String clientId, String topic) {
-        return LocalDB.getInstance().operate(sqlSession ->
+        return DB.getInstance().operate(sqlSession ->
                 sqlSession.getMapper(SubscriptionMapper.class)
                         .delete(
                                 Wrappers.lambdaUpdate(SubscriptionDO.class)
@@ -130,7 +130,7 @@ public class LocalSessionStore implements SessionStore {
 
     @Override
     public boolean clearSubscription(String clientId) {
-        return LocalDB.getInstance().operate(sqlSession ->
+        return DB.getInstance().operate(sqlSession ->
                 sqlSession.getMapper(SubscriptionMapper.class).delete(
                         Wrappers.lambdaUpdate(SubscriptionDO.class)
                                 .eq(SubscriptionDO::getClientId, clientId)
@@ -140,7 +140,7 @@ public class LocalSessionStore implements SessionStore {
 
     @Override
     public Set<Subscription> getSubscriptions(String clientId) {
-        List<SubscriptionDO> subscriptionDOList = LocalDB.getInstance().operate(sqlSession ->
+        List<SubscriptionDO> subscriptionDOList = DB.getInstance().operate(sqlSession ->
                 sqlSession.getMapper(SubscriptionMapper.class).selectList(Wrappers.lambdaQuery(SubscriptionDO.class).eq(SubscriptionDO::getClientId, clientId))
         );
         return subscriptionDOList.stream().map(Subscription::of).collect(Collectors.toSet());
@@ -148,7 +148,7 @@ public class LocalSessionStore implements SessionStore {
 
     @Override
     public Subscription getOneSubscription(String clientId, String topic) {
-        SubscriptionDO subscriptionDO = LocalDB.getInstance().operate(sqlSession ->
+        SubscriptionDO subscriptionDO = DB.getInstance().operate(sqlSession ->
                 sqlSession.getMapper(SubscriptionMapper.class).selectOne(Wrappers.lambdaQuery(SubscriptionDO.class)
                         .eq(SubscriptionDO::getClientId, clientId).eq(SubscriptionDO::getTopic, topic))
         );
@@ -157,7 +157,7 @@ public class LocalSessionStore implements SessionStore {
 
     @Override
     public Set<Subscription> getAllSubscription() {
-        List<SubscriptionDO> subscriptionDOList = LocalDB.getInstance().operate(sqlSession ->
+        List<SubscriptionDO> subscriptionDOList = DB.getInstance().operate(sqlSession ->
                 sqlSession.getMapper(SubscriptionMapper.class).selectList(Wrappers.lambdaQuery(SubscriptionDO.class))
         );
         return subscriptionDOList.stream().map(Subscription::of).collect(Collectors.toSet());
@@ -296,7 +296,7 @@ public class LocalSessionStore implements SessionStore {
 
     @Override
     public boolean storeOfflineMsg(String clientId, Message message) {
-        return LocalDB.getInstance().operate(sqlSession -> {
+        return DB.getInstance().operate(sqlSession -> {
             OfflineMessage offlineMessage = OfflineMessage.builder()
                     .id(IdWorker.getId())
                     .clientId(clientId)
@@ -309,7 +309,7 @@ public class LocalSessionStore implements SessionStore {
 
     @Override
     public Collection<Message> getAllOfflineMsg(String clientId) {
-        List<OfflineMessage> offlineMessageList = LocalDB.getInstance().operate(sqlSession ->
+        List<OfflineMessage> offlineMessageList = DB.getInstance().operate(sqlSession ->
                 sqlSession.getMapper(OfflineMessageMapper.class).selectList(Wrappers.lambdaQuery(OfflineMessage.class).eq(OfflineMessage::getClientId, clientId))
         );
         return offlineMessageList.stream().map(off -> JSONUtil.toBean(off.getContent(), Message.class)).collect(Collectors.toList());
@@ -317,7 +317,7 @@ public class LocalSessionStore implements SessionStore {
 
     @Override
     public boolean clearOfflineMsg(String clientId) {
-        return LocalDB.getInstance().operate(sqlSession ->
+        return DB.getInstance().operate(sqlSession ->
                 sqlSession.getMapper(OfflineMessageMapper.class).delete(Wrappers.lambdaUpdate(OfflineMessage.class).eq(OfflineMessage::getClientId, clientId))
         ) > 0;
     }

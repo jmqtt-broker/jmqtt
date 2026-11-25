@@ -11,4 +11,6 @@ public class DBConfig {
 
     private Boolean useLocal = true;
 
+    private String dataPath = "/opt/jmqtt";
+
 }

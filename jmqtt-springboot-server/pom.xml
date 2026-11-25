@@ -29,30 +29,7 @@
         </dependency>
 
         <!-- MyBatis Plus -->
-        <dependency>
-            <groupId>com.baomidou</groupId>
-            <artifactId>mybatis-plus-spring-boot4-starter</artifactId>
-            <version>${mybatis-plus.version}</version>
-        </dependency>
-        <!-- MyBatis Plus 分页插件 -->
-        <dependency>
-            <groupId>com.baomidou</groupId>
-            <artifactId>mybatis-plus-jsqlparser</artifactId>
-            <version>${mybatis-plus.version}</version>
-        </dependency>
-        <!-- MyBatis Plus 关联查询插件 -->
-        <!--<dependency>
-            <groupId>com.github.yulichang</groupId>
-            <artifactId>mybatis-plus-join-boot-starter</artifactId>
-            <version>1.5.8</version>
-        </dependency>-->
 
-        <!-- SaToken -->
-        <dependency>
-            <groupId>cn.dev33</groupId>
-            <artifactId>sa-token-spring-boot3-starter</artifactId>
-            <version>1.40.0</version>
-        </dependency>
 
         <dependency>
             <groupId>com.github.jmqtt-broker</groupId>

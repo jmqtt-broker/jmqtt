@@ -23,17 +23,17 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
 @Slf4j
-public class LocalDB {
+public class DB {
 
     private final String localStoreUrl = "jdbc:h2:file:/opt/jmqtt/jmqtt;AUTO_SERVER=true;MODE=MYSQL;DATABASE_TO_LOWER=TRUE;WRITE_DELAY=1000";
     private final String localStoreUsername = "root";
     private final String localStorePassword = "123456";
 
-    private static final LocalDB localStore;
+    private static final DB localStore;
 
     private DataSource dataSource;
 
-    private LocalDB() {
+    private DB() {
     }
 
     private SqlSessionFactory sqlSessionFactory;
@@ -41,10 +41,10 @@ public class LocalDB {
     private final AtomicBoolean start = new AtomicBoolean(false);
 
     static {
-        localStore = new LocalDB();
+        localStore = new DB();
     }
 
-    public static LocalDB getInstance() {
+    public static DB getInstance() {
         return localStore;
     }
 
@@ -54,22 +54,39 @@ public class LocalDB {
 
     private void start(DataSource dataSource) {
         if (this.start.compareAndSet(false, true)) {
+            DbType dbType;
             if (dataSource != null) {
                 this.dataSource = dataSource;
                 log.info("user dataSource starting...");
+                try (Connection conn = dataSource.getConnection()) {
+                    String dbName = conn.getMetaData().getDatabaseProductName();
+                    if ("H2".equalsIgnoreCase(dbName)) {
+                        dbType = DbType.H2;
+                    } else if ("MySQL".equalsIgnoreCase(dbName)) {
+                        dbType = DbType.MYSQL;
+                    } else if ("PostgreSQL".equalsIgnoreCase(dbName)) {
+                        dbType = DbType.POSTGRE_SQL;
+                    } else {
+                        throw new RuntimeException("db type not support: " + dbName);
+                    }
+                } catch (Exception e) {
+                    log.error("get db name error.", e);
+                    throw new RuntimeException("get db name error.");
+                }
             } else {
                 this.dataSource = JdbcConnectionPool.create(localStoreUrl, localStoreUsername, localStorePassword);
                 log.info("local dataSource starting...");
+                dbType = DbType.H2;
             }
 
             TransactionFactory transactionFactory = new JdbcTransactionFactory();
-            Environment environment = new Environment("development", transactionFactory, this.dataSource);
+            Environment environment = new Environment("jmqtt_development", transactionFactory, this.dataSource);
 
             MybatisConfiguration configuration = new MybatisConfiguration(environment);
             configuration.setMapUnderscoreToCamelCase(true);
 
             MybatisPlusInterceptor mpInterceptor = new MybatisPlusInterceptor();
-            mpInterceptor.addInnerInterceptor(new PaginationInnerInterceptor(DbType.H2));
+            mpInterceptor.addInnerInterceptor(new PaginationInnerInterceptor(dbType));
             configuration.addInterceptor(mpInterceptor);
 
             registerMappers(configuration);
@@ -98,6 +115,7 @@ public class LocalDB {
     }
 
     private void initSqlScript(DataSource dataSource) throws Exception {
+        InputStream is = null;
         try (Connection conn = dataSource.getConnection()) {
             String dbName = conn.getMetaData().getDatabaseProductName();
             String initSql;
@@ -109,7 +127,7 @@ public class LocalDB {
                 log.warn("unSupport db type: {}", dbName);
                 throw new RuntimeException("unSupport db type: " + dbName);
             }
-            InputStream is = this.getClass().getClassLoader().getResourceAsStream(initSql);
+            is = this.getClass().getClassLoader().getResourceAsStream(initSql);
             if (is == null) {
                 throw new RuntimeException("sql script not found!");
             }
@@ -118,6 +136,10 @@ public class LocalDB {
             runner.setAutoCommit(true);
             runner.runScript(new InputStreamReader(is));
             is.close();
+        } finally {
+            if (is != null) {
+                is.close();
+            }
         }
     }
 
@@ -131,6 +153,16 @@ public class LocalDB {
         try (SqlSession sqlSession = this.sqlSessionFactory.openSession(true)) {
             return func.apply(sqlSession.getMapper(clazz));
         }
+    }
+
+    public <T> T getMapper(Class<T> clazz) {
+        try (SqlSession sqlSession = this.sqlSessionFactory.openSession(true)) {
+            return sqlSession.getMapper(clazz);
+        }
+    }
+
+    public SqlSessionFactory getSqlSessionFactory() {
+        return sqlSessionFactory;
     }
 
 }

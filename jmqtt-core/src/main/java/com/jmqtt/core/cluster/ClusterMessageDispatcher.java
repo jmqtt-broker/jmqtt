@@ -146,6 +146,7 @@ public class ClusterMessageDispatcher implements Control {
             registerKeeperBroadcastListener();
         }
         registerUnicastListener();
+        log.info("cluster message dispatcher started.");
     }
 
     @Override
@@ -158,5 +159,6 @@ public class ClusterMessageDispatcher implements Control {
             unicastQueue.destroy();
         } catch (Exception ignored) {
         }
+        log.info("cluster message dispatcher stopped.");
     }
 }

@@ -33,6 +33,10 @@ public class JmqttCluster {
 
     private static ClusterMessageDispatcher clusterMessageDispatcher;
 
+    private JmqttCluster() {
+
+    }
+
     public static synchronized void start(ClusterConfig config) throws Exception {
         if (CLUSTER != null) {
             return;
@@ -42,7 +46,7 @@ public class JmqttCluster {
             return;
         }
         String localBrokerId = config.getCurrentNodeName();
-        CLUSTER = createCluster(config);
+        createCluster(config);
         clusterMessageDispatcher = new ClusterMessageDispatcher(localBrokerId, ClusterConfig.Role.keeper.equals(config.getRole()),
                 CLUSTER.getTopic(JmqttCluster.BROADCAST_TOPIC), CLUSTER.getTopic(JmqttCluster.KEEPER_BROADCAST_TOPIC), CLUSTER.getQueue(localBrokerId));
         clusterMessageDispatcher.start();
@@ -64,10 +68,10 @@ public class JmqttCluster {
                 memberMap.remove(m.getAttribute(INSTANCE_NAME));
             }
         });
-        log.info("jmqtt cluster initialized, localBrokerId = {}", localBrokerId);
+        log.info("jmqtt cluster started, currentNodeName = {}, members = {}", config.getCurrentNodeName(), CLUSTER.getCluster().getMembers());
     }
 
-    private static HazelcastInstance createCluster(ClusterConfig config) throws Exception {
+    private static void createCluster(ClusterConfig config) throws Exception {
         if (CLUSTER == null) {
             System.setProperty("hazelcast.logging.type", "slf4j");
             Config hazelcastConfig = new Config();
@@ -105,10 +109,8 @@ public class JmqttCluster {
             hazelcastConfig.setProperty("hazelcast.shutdownhook.enabled", "false");
 
             CLUSTER = Hazelcast.newHazelcastInstance(hazelcastConfig);
-            log.info("jmqtt cluster started, currentNodeName = {}, members = {}",
-                    config.getCurrentNodeName(), CLUSTER.getCluster().getMembers());
+
         }
-        return CLUSTER;
     }
 
     public static void shutdown() {
