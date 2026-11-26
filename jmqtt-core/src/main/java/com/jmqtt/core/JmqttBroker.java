@@ -121,10 +121,10 @@ public class JmqttBroker {
         String configPath = Arrays.stream(args).filter(a -> a.startsWith("--config"))
                 .findAny().map(s -> s.replace("--config=", "").trim()).orElse(null);
         JmqttBroker broker = new JmqttBroker(loadConfig(configPath));
-        broker.startJmqtt();
+        broker.startup();
     }
 
-    public void startJmqtt() throws Exception {
+    public void startup() throws Exception {
         // 启动存储
         DB.startDB(dataSource);
         // 启动集群，若配置未开启，则不启动

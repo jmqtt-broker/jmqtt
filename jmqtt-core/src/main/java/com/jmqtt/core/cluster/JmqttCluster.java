@@ -180,4 +180,8 @@ public class JmqttCluster {
         }
     }
 
+    public static boolean isKeeper() {
+        return clusterMessageDispatcher.isKeeper();
+    }
+
 }

@@ -8,8 +8,9 @@ module.exports = (env, argv) => {
     mode: isDev ? 'development' : 'production',
     entry: './src/index.tsx',
     output: {
-      path: path.resolve(__dirname, 'dist'),
-      filename: 'bundle.js'
+      path: path.resolve(__dirname, '../jmqtt-springboot-starter/src/main/resources/static/jmqtt'),
+      filename: 'bundle.js',
+      publicPath: isDev ? '/' : '/jmqtt/'
     },
     module: {
       rules: [

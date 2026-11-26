@@ -20,7 +20,7 @@ public class AutoStart {
     @ConditionalOnBean(DataSource.class)
     public JmqttBroker startBrokerWithDataSource(StarterConfig config, DataSource dataSource) throws Exception {
         JmqttBroker broker = new JmqttBroker(config.getConfig(), dataSource);
-        broker.startJmqtt();
+        broker.startup();
         return broker;
     }
 
@@ -28,7 +28,7 @@ public class AutoStart {
     @ConditionalOnMissingBean(value = {JmqttBroker.class, DataSource.class})
     public JmqttBroker startBroker(StarterConfig config) throws Exception {
         JmqttBroker broker = new JmqttBroker(config.getConfig());
-        broker.startJmqtt();
+        broker.startup();
         return broker;
     }
 

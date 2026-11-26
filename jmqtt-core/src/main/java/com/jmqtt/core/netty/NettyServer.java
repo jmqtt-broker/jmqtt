@@ -4,6 +4,7 @@ import com.jmqtt.core.common.Control;
 import com.jmqtt.core.common.JmqttConst;
 import com.jmqtt.core.common.ThreadFactoryImpl;
 import com.jmqtt.core.mqtt.JmqttContext;
+import com.jmqtt.core.mqtt.control.BaseCtrl;
 import com.jmqtt.core.netty.coder.WebSocketDecoder;
 import com.jmqtt.core.netty.coder.WebSocketEncoder;
 import com.jmqtt.core.netty.config.NettyConfig;
@@ -192,7 +193,14 @@ public class NettyServer implements Control {
             MqttMessage mqttMessage = (MqttMessage) obj;
             if (mqttMessage != null && mqttMessage.decoderResult().isSuccess()) {
                 MqttMessageType messageType = mqttMessage.fixedHeader().messageType();
-                executorService.submit(() -> JmqttContext.getCtrl(messageType).processCtrl(ctx, mqttMessage));
+                executorService.submit(() -> {
+                    BaseCtrl ctrl = JmqttContext.getCtrl(messageType);
+                    if (ctrl != null) {
+                        ctrl.processCtrl(ctx, mqttMessage);
+                    } else {
+                        log.warn("Mqtt ctrl not found,  type: {}", messageType);
+                    }
+                });
             } else {
                 log.warn("Mqtt decode failure.");
                 ctx.close();

@@ -5,6 +5,7 @@ import com.hazelcast.topic.ITopic;
 import com.hazelcast.topic.MessageListener;
 import com.jmqtt.core.cluster.handler.*;
 import com.jmqtt.core.common.Control;
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
@@ -20,6 +21,7 @@ public class ClusterMessageDispatcher implements Control {
 
     private final String localBrokerId;
 
+    @Getter
     private final boolean isKeeper;
 
     /**

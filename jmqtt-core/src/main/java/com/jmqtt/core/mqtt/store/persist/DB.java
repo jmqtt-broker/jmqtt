@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
 import com.jmqtt.core.mqtt.store.persist.mapper.*;
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.ibatis.jdbc.ScriptRunner;
 import org.apache.ibatis.mapping.Environment;
@@ -33,15 +34,16 @@ public class DB {
 
     private DataSource dataSource;
 
-    private DB() {
-    }
-
+    @Getter
     private SqlSessionFactory sqlSessionFactory;
 
     private final AtomicBoolean start = new AtomicBoolean(false);
 
     static {
         localStore = new DB();
+    }
+
+    private DB() {
     }
 
     public static DB getInstance() {
@@ -153,16 +155,6 @@ public class DB {
         try (SqlSession sqlSession = this.sqlSessionFactory.openSession(true)) {
             return func.apply(sqlSession.getMapper(clazz));
         }
-    }
-
-    public <T> T getMapper(Class<T> clazz) {
-        try (SqlSession sqlSession = this.sqlSessionFactory.openSession(true)) {
-            return sqlSession.getMapper(clazz);
-        }
-    }
-
-    public SqlSessionFactory getSqlSessionFactory() {
-        return sqlSessionFactory;
     }
 
 }
