@@ -10,7 +10,7 @@ module.exports = (env, argv) => {
     output: {
       path: path.resolve(__dirname, '../jmqtt-springboot-starter/src/main/resources/static/jmqtt'),
       filename: 'bundle.js',
-      publicPath: isDev ? '/' : '/jmqtt/'
+      publicPath: '/'
     },
     module: {
       rules: [

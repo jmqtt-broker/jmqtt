@@ -11,7 +11,7 @@ public class IndexController {
         return "forward:/index.html";
     }
 
-    @GetMapping(value = "/{path:[^\\.]*}")
+    @GetMapping(value = "/{path:[^.]*}")
     public String forward() {
         return "forward:/index.html";
     }

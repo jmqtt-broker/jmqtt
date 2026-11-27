@@ -21,7 +21,7 @@ public class ClusterConfig {
 
     private String currentNodeName;
 
-    private Role role = Role.normal;
+    private Role role = Role.worker;
 
     private Integer port = 5701;
 
@@ -45,9 +45,9 @@ public class ClusterConfig {
          */
         keeper,
          /**
-         * normal节点
+         * worker节点
          */
-        normal
+        worker
 
     }
 

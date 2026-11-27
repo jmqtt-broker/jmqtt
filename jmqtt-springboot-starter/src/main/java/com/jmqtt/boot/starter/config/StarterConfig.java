@@ -10,8 +10,6 @@ import org.springframework.context.annotation.Configuration;
 @Getter
 @Setter
 @ConfigurationProperties(prefix = "jmqtt")
-public class StarterConfig {
-
-    private JmqttConfig config;
+public class StarterConfig extends JmqttConfig {
 
 }

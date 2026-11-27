@@ -17,7 +17,7 @@ public class CacheHelper {
             .removalListener((String key, Object val, RemovalCause cause) -> {
                 log.debug("CacheHelper缓存过期，key: {}, value: {}, reason: {}", key, val, cause);
             })
-            .expireAfterWrite(1, TimeUnit.MINUTES)
+            .expireAfterWrite(30, TimeUnit.SECONDS)
             // 过期时间到后立即触发，默认key过期后不触发回调，等下次调用或者缓存空间不足时才清理过期的key
             .scheduler(Scheduler.forScheduledExecutorService(new ScheduledThreadPoolExecutor(1)))
             // 最大key个数

@@ -95,7 +95,7 @@ function AppContent() {
 
 function App() {
   return (
-    <BrowserRouter basename={process.env.NODE_ENV === 'production' ? '/jmqtt' : '/'}>
+    <BrowserRouter basename='/'>
       <AppContent />
     </BrowserRouter>
   );

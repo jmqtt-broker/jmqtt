@@ -7,6 +7,7 @@ import com.hazelcast.collection.IQueue;
 import com.hazelcast.config.*;
 import com.hazelcast.core.Hazelcast;
 import com.hazelcast.core.HazelcastInstance;
+import com.hazelcast.map.IMap;
 import com.jmqtt.core.cluster.seria.KryoSerializer;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -182,6 +183,10 @@ public class JmqttCluster {
 
     public static boolean isKeeper() {
         return clusterMessageDispatcher.isKeeper();
+    }
+
+    public static HazelcastInstance getCluster() {
+        return CLUSTER;
     }
 
 }

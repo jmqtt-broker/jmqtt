@@ -1,5 +1,6 @@
 package com.jmqtt.core.mqtt.store.persist;
 
+import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.annotation.DbType;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
@@ -26,12 +27,9 @@ import java.util.function.Function;
 @Slf4j
 public class DB {
 
-    private final String localStoreUrl = "jdbc:h2:file:/opt/jmqtt/jmqtt;AUTO_SERVER=true;MODE=MYSQL;DATABASE_TO_LOWER=TRUE;WRITE_DELAY=1000";
-    private final String localStoreUsername = "root";
-    private final String localStorePassword = "123456";
-
     private static final DB localStore;
 
+    @Getter
     private DataSource dataSource;
 
     @Getter
@@ -50,11 +48,11 @@ public class DB {
         return localStore;
     }
 
-    public static void startDB(DataSource dataSource) {
-        localStore.start(dataSource);
+    public static void startDB(DataSource dataSource, String dbFilePath) {
+        localStore.start(dataSource, dbFilePath);
     }
 
-    private void start(DataSource dataSource) {
+    private void start(DataSource dataSource, String dbFilePath) {
         if (this.start.compareAndSet(false, true)) {
             DbType dbType;
             if (dataSource != null) {
@@ -76,6 +74,9 @@ public class DB {
                     throw new RuntimeException("get db name error.");
                 }
             } else {
+                String localStoreUrl = StrUtil.format("jdbc:h2:file:{}/jmqtt;AUTO_SERVER=true;MODE=MYSQL;DATABASE_TO_LOWER=TRUE;WRITE_DELAY=500", dbFilePath);
+                String localStoreUsername = "root";
+                String localStorePassword = "123456";
                 this.dataSource = JdbcConnectionPool.create(localStoreUrl, localStoreUsername, localStorePassword);
                 log.info("local dataSource starting...");
                 dbType = DbType.H2;
