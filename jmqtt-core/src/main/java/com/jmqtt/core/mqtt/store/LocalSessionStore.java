@@ -77,24 +77,22 @@ public class LocalSessionStore implements SessionStore {
     @Override
     public boolean storeSession(SessionState sessionState) {
         String clientId = sessionState.getClientId();
-        sessionCache.remove(clientId);
-        return DB.getInstance().operate(sqlSession -> {
-            Session session = Session.builder().clientId(clientId)
-                    .brokerId(sessionState.getBrokerId())
-                    .state(sessionState.getState().getCode())
-                    .onlineTime(sessionState.getOnlineTime())
-                    .offlineTime(sessionState.getOfflineTime())
-                    .version(sessionState.getVersion())
-                    .address(sessionState.getAddress())
-                    .cleanStart(sessionState.getCleanStart())
-                    .keepalive(sessionState.getKeepalive())
-                    .build();
-            Map<Integer, Object> propertyMap = sessionState.getPropertyMap();
-            if (propertyMap != null) {
-                session.setProperty(JSONUtil.toJsonStr(propertyMap));
-            }
-            return sqlSession.getMapper(SessionMapper.class).insertOrUpdate(session);
-        });
+        Session session = Session.builder().clientId(clientId)
+                .brokerId(sessionState.getBrokerId())
+                .state(sessionState.getState().getCode())
+                .onlineTime(sessionState.getOnlineTime())
+                .offlineTime(sessionState.getOfflineTime())
+                .version(sessionState.getVersion())
+                .address(sessionState.getAddress())
+                .cleanStart(sessionState.getCleanStart())
+                .keepalive(sessionState.getKeepalive())
+                .build();
+        Map<Integer, Object> propertyMap = sessionState.getPropertyMap();
+        if (propertyMap != null) {
+            session.setProperty(JSONUtil.toJsonStr(propertyMap));
+        }
+        sessionCache.put(clientId, sessionState);
+        return DB.getInstance().operate(sqlSession -> sqlSession.getMapper(SessionMapper.class).insertOrUpdate(session));
     }
 
     @Override
@@ -195,7 +193,7 @@ public class LocalSessionStore implements SessionStore {
             return null;
         } else {
             if (v == null) {
-                log.warn("inflow message: [{}] does not exist", msgId);
+                log.debug("inflow message cache does not exist. client: {}", clientId);
                 return null;
             }
             return v.remove(msgId);
@@ -243,10 +241,14 @@ public class LocalSessionStore implements SessionStore {
             return null;
         } else {
             if (v == null) {
-                log.warn("outflow message: [{}] does not exist", msgId);
+                log.debug("outflow message cache does not exist. client: {}", clientId);
                 return null;
             } else {
-                return v.remove(msgId);
+                Message removed = v.remove(msgId);
+                if (removed == null) {
+                    log.debug("outflow message: [{}] not found for client: {}", msgId, clientId);
+                }
+                return removed;
             }
         }
     }
@@ -274,13 +276,10 @@ public class LocalSessionStore implements SessionStore {
             return true;
         } else {
             if (v == null) {
-                log.warn("outflow cache does not exist. client: {}", clientId);
+                log.debug("outflow sec cache does not exist. client: {}", clientId);
                 return false;
             }
             Object os = v.remove(msgId);
-            if (os == null) {
-                log.warn("outflow sec message: [{}] does not exist", msgId);
-            }
             return os != null;
         }
     }

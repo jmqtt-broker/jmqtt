@@ -75,7 +75,12 @@ public class LocalMessageStore implements MessageStore {
             if (topic.contains("+") || topic.contains("#")) {
                 return mapper.selectList(Wrappers.lambdaQuery(RetainMessage.class).like(RetainMessage::getTopic, topic.replace("+", "%").replace("#", "%")));
             } else {
-                return List.of(mapper.selectById(topic));
+                RetainMessage msg = mapper.selectById(topic);
+                if (msg != null) {
+                    return List.of(msg);
+                } else {
+                    return List.of();
+                }
             }
         });
         return messageList.stream().map(messageDo -> JSONUtil.toBean(messageDo.getContent(), Message.class)).collect(Collectors.toList());

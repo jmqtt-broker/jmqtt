@@ -20,6 +20,8 @@ import io.netty.handler.codec.mqtt.*;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Map;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 @Slf4j
 public class ConnectCtrl extends BaseCtrl {
@@ -27,6 +29,8 @@ public class ConnectCtrl extends BaseCtrl {
     protected final Map<Byte, ConnectHandler> connectHandlerMap;
 
     private final ReSendMessageService reSendMessageService;
+
+    private final Semaphore connectSemaphore;
 
     public ConnectCtrl(JmqttAuth jmqttAuth, BrokerConfig brokerConfig, ClusterConfig clusterConfig, SessionStore sessionStore,
                        MessageStore messageStore, SubscriptionMatcher subscriptionMatcher, MessageDispatcher messageDispatcher) {
@@ -39,6 +43,9 @@ public class ConnectCtrl extends BaseCtrl {
                 MqttVersion.MQTT_5.protocolLevel(), mqtt_5_connect
         );
         this.reSendMessageService = new ReSendMessageService(sessionStore, messageStore);
+        int permits = brokerConfig.getConnectConcurrency() != null ? brokerConfig.getConnectConcurrency() : 1000;
+        this.connectSemaphore = new Semaphore(permits);
+        log.info("ConnectCtrl initialized with max concurrent CONNECT = {}", permits);
     }
 
     @Override
@@ -52,7 +59,21 @@ public class ConnectCtrl extends BaseCtrl {
         byte[] password = connectMessage.payload().passwordInBytes();
         boolean sessionPresent = false;
         String remoteAddress = ChannelHelper.getRemoteAddr(ctx.channel());
+
+        boolean acquired = false;
         try {
+            acquired = connectSemaphore.tryAcquire(100, TimeUnit.MILLISECONDS);
+            if (!acquired) {
+                log.warn("CONNECT dropped — broker busy (permits={}). remoteAddr={}, clientId={}",
+                        connectSemaphore.availablePermits(), remoteAddress, clientId);
+                MqttConnectReturnCode busyCode = (mqttVersion == MqttVersion.MQTT_5.protocolLevel())
+                        ? MqttConnectReturnCode.CONNECTION_REFUSED_SERVER_BUSY
+                        : MqttConnectReturnCode.CONNECTION_REFUSED_UNSPECIFIED_ERROR;
+                ctx.writeAndFlush(MessageUtil.getConnectAckMessage(busyCode, false, null))
+                        .addListener(future -> { if (future.isDone()) ctx.close(); });
+                return;
+            }
+
             ConnectHandler handler = connectHandlerMap.get((byte) mqttVersion);
             if (handler == null) {
                 throw ConnectException.of(MqttConnectReturnCode.CONNECTION_REFUSED_UNACCEPTABLE_PROTOCOL_VERSION, "authentication failed! protocol version not supported.");
@@ -63,7 +84,6 @@ public class ConnectCtrl extends BaseCtrl {
                     .authentication(clientId, userName, password, brokerConfig.getUser(), brokerConfig.getPassword(), brokerConfig.getAnonymous())
                     .keepAliveVerify(clientId, ctx, variableHeader.keepAliveTimeSeconds())
                     .verifySuccess(ctx, clientId, cleanStart, remoteAddress, connectMessage);
-            // 重新发送未确认的消息报文
             reconnectAndSendUnConfirmMessage(clientId);
         } catch (ConnectException e) {
             log.warn("connect failure, remoteAddress = {}, clientId = {}, returnCode = {}, reasonString = {}", remoteAddress, clientId, e.getReasonCode(), e.getReasonString());
@@ -83,6 +103,10 @@ public class ConnectCtrl extends BaseCtrl {
                 }
             });
             ClientManager.removeClient(clientId);
+        } finally {
+            if (acquired) {
+                connectSemaphore.release();
+            }
         }
     }
 

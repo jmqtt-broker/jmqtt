@@ -15,37 +15,61 @@ import DataBridge from './pages/DataBridge';
 import DelayedMessages from './pages/DelayedMessages';
 import BlacklistManagement from './pages/BlacklistManagement';
 import Login from './pages/Login';
+import { login as apiLogin, logout as apiLogout, getMe, UserInfo } from './api';
 
 const BROKER_NAME = 'JMqtt';
 
 function AppContent() {
   const [selectedVersion, setSelectedVersion] = useState('5.0');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [isLoggedIn, setIsLoggedIn] = useState<boolean | null>(null);
   const navigate = useNavigate();
 
   useEffect(() => {
-    const loggedIn = localStorage.getItem('jmqtt_logged_in') === 'true';
-    setIsLoggedIn(loggedIn);
+    getMe()
+      .then((user: UserInfo) => {
+        localStorage.setItem('jmqtt_username', user.username);
+        setIsLoggedIn(true);
+      })
+      .catch(() => setIsLoggedIn(false));
   }, []);
 
-  const handleLogin = (username: string, password: string): boolean => {
-    if (username === 'admin' && password === 'admin') {
-      localStorage.setItem('jmqtt_logged_in', 'true');
-      localStorage.setItem('jmqtt_username', username);
+  const handleLogin = async (username: string, password: string): Promise<string | null> => {
+    try {
+      const userInfo: UserInfo = await apiLogin(username, password);
+      localStorage.setItem('jmqtt_username', userInfo.username);
       setIsLoggedIn(true);
       navigate('/monitor/dashboard');
-      return true;
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : '登录失败';
     }
-    return false;
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem('jmqtt_logged_in');
+  const handleLogout = async () => {
+    try {
+      await apiLogout();
+    } catch {
+      // ignore
+    }
     localStorage.removeItem('jmqtt_username');
     setIsLoggedIn(false);
     navigate('/login');
   };
+
+  if (isLoggedIn === null) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center">
+        <div className="flex items-center gap-3 text-slate-400">
+          <svg className="animate-spin h-6 w-6" viewBox="0 0 24 24">
+            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+          </svg>
+          <span>加载中...</span>
+        </div>
+      </div>
+    );
+  }
 
   if (!isLoggedIn) {
     return (

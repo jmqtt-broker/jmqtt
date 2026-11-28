@@ -36,7 +36,7 @@ public class PubAckCtrl extends BaseCtrl {
             log.info("[PubAck] -> Recieve PubAck message,clientId={},msgId={}", clientId, messageId);
             ReceiveMaximumManager.releaseOutbound(clientId);
         } else {
-            log.warn("[PubAck] -> The message is not in flow cache,clientId={},msgId={}", clientId, messageId);
+            log.debug("[PubAck] -> Outbound message not found (may be duplicate ack),clientId={},msgId={}", clientId, messageId);
         }
     }
 }

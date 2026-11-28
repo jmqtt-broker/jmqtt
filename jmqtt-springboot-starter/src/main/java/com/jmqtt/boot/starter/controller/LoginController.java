@@ -16,6 +16,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -47,8 +48,13 @@ public class LoginController {
         UserInfo userInfo = UserInfo.of(username, "管理员", token);
         webSessionCache.put(token, userInfo);
         ResponseCookie cookie = ResponseCookie.from(JConst.JMQ_TOKEN_NAME, token)
-                .path("/").maxAge(60).sameSite("Lax").httpOnly(true).build();
+                .path("/").maxAge(86400).sameSite("Lax").httpOnly(true).build();
         return ResponseEntity.ok().header(HttpHeaders.SET_COOKIE, cookie.toString()).body(userInfo);
+    }
+
+    @GetMapping("/me")
+    public UserInfo me() {
+        return CurrentUser.get();
     }
 
     @PostMapping({"logout"})

@@ -74,7 +74,7 @@ public class DB {
                     throw new RuntimeException("get db name error.");
                 }
             } else {
-                String localStoreUrl = StrUtil.format("jdbc:h2:file:{}/jmqtt;AUTO_SERVER=true;MODE=MYSQL;DATABASE_TO_LOWER=TRUE;WRITE_DELAY=500", dbFilePath);
+                String localStoreUrl = StrUtil.format("jdbc:h2:file:{}/jmqtt;AUTO_SERVER=true;MODE=MYSQL;DATABASE_TO_LOWER=TRUE;WRITE_DELAY=500;LOCK_MODE=0;CACHE_SIZE=131072", dbFilePath);
                 String localStoreUsername = "root";
                 String localStorePassword = "123456";
                 this.dataSource = JdbcConnectionPool.create(localStoreUrl, localStoreUsername, localStorePassword);

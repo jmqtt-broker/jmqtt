@@ -3,7 +3,7 @@ import { motion } from 'framer-motion';
 import { Activity, Lock, User, Eye, EyeOff, AlertCircle, Check } from 'lucide-react';
 
 interface LoginProps {
-  onLogin: (username: string, password: string) => boolean;
+  onLogin: (username: string, password: string) => Promise<string | null>;
 }
 
 export default function Login({ onLogin }: LoginProps) {
@@ -41,22 +41,22 @@ export default function Login({ onLogin }: LoginProps) {
     }
 
     setLoading(true);
-    await new Promise(resolve => setTimeout(resolve, 500));
-    const success = onLogin(username, password);
+    const errMsg = await onLogin(username, password);
     setLoading(false);
 
-    if (success) {
-      if (rememberPassword) {
-        localStorage.setItem('jmqtt_remember_username', username);
-        localStorage.setItem('jmqtt_remember_password', password);
-        localStorage.setItem('jmqtt_remember', 'true');
-      } else {
-        localStorage.removeItem('jmqtt_remember_username');
-        localStorage.removeItem('jmqtt_remember_password');
-        localStorage.removeItem('jmqtt_remember');
-      }
+    if (errMsg) {
+      setError(errMsg);
+      return;
+    }
+
+    if (rememberPassword) {
+      localStorage.setItem('jmqtt_remember_username', username);
+      localStorage.setItem('jmqtt_remember_password', password);
+      localStorage.setItem('jmqtt_remember', 'true');
     } else {
-      setError('账号或密码错误');
+      localStorage.removeItem('jmqtt_remember_username');
+      localStorage.removeItem('jmqtt_remember_password');
+      localStorage.removeItem('jmqtt_remember');
     }
   };
 

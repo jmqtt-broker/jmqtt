@@ -42,14 +42,14 @@ public interface SessionStore {
             clearOfflineMsg(clientId);
             clearSubscriptionAndSubTree(clientId);
             update.setState(SessionState.StateEnum.NEVER_CONNECTED);
+            releaseInboundMsg(clientId, null);
+            releaseOutboundMsg(clientId, null);
+            releaseOutboundSecMsgId(clientId, null);
         } else {
             update.setState(SessionState.StateEnum.OFFLINE);
         }
         storeSession(update);
         ClientManager.removeClient(clientId);
-        releaseInboundMsg(clientId, null);
-        releaseOutboundMsg(clientId, null);
-        releaseOutboundSecMsgId(clientId, null);
     }
 
     /**

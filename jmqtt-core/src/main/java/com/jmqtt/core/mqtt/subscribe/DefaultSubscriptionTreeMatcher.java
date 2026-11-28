@@ -5,8 +5,8 @@ import com.jmqtt.core.mqtt.model.Subscription;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.*;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentHashMap.KeySetView;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -14,17 +14,15 @@ import java.util.regex.Pattern;
 public class DefaultSubscriptionTreeMatcher implements SubscriptionMatcher {
 
     private static final String GROUP_STR = JmqttConst.SHARE_IDENTIFIERS;
-    private static final String SYS_STR = JmqttConst.SYS_IDENTIFIERS;
-    private static final String FILE_STR = JmqttConst.FILE_IDENTIFIERS;
     private static final Pattern SHARE_PATTERN = Pattern.compile("(\\" + GROUP_STR + ")(/\\w+)/(\\S+)");
-    private final Object lock = new Object();
-    private TreeNode root = new TreeNode(new Token("root"));
-    private Token EMPTY = new Token("");
-    private Token SINGLE = new Token(JmqttConst.WILDCARD_SINGLE);
-    private Token MULTY = new Token(JmqttConst.WILDCARD_MULTY);
-    private Token GROUP = new Token(GROUP_STR);
 
-    //TODO 共享订阅均衡策略（提取到配置文件）
+    private final TreeNode root = new TreeNode(new Token("root"));
+
+    private static final Token EMPTY = new Token("");
+    private static final Token SINGLE = new Token(JmqttConst.WILDCARD_SINGLE);
+    private static final Token MULTY = new Token(JmqttConst.WILDCARD_MULTY);
+    private static final Token GROUP = new Token(GROUP_STR);
+
     private String sharedSubscriptionStrategy = "random";
 
     public DefaultSubscriptionTreeMatcher() {
@@ -35,28 +33,25 @@ public class DefaultSubscriptionTreeMatcher implements SubscriptionMatcher {
         try {
             String topic = subscription.getTopic();
             TreeNode currentNode = recursionGetTreeNode(topic, root);
-            Set<Subscription> subscriptions = currentNode.getSubscribers();
-            if (subscriptions.contains(subscription)) {
-                for (Subscription sub : subscriptions) {
-                    if (sub.equals(subscription)) {
-                        if (sub.getQos() != subscription.getQos()) {
-                            sub.setQos(subscription.getQos());
-                        }
-                        if (subscription.getSubRes() == null) {
-                            subscription.setSubRes(false);
-                            sub.setSubRes(false);
-                        } else {
-                            sub.setSubRes(subscription.getSubRes());
-                        }
-                        return;
+            KeySetView<Subscription, Boolean> subscribers = currentNode.getSubscribers();
+            for (Subscription sub : subscribers) {
+                if (sub.equals(subscription)) {
+                    if (sub.getQos() != subscription.getQos()) {
+                        sub.setQos(subscription.getQos());
                     }
+                    if (subscription.getSubRes() == null) {
+                        subscription.setSubRes(false);
+                        sub.setSubRes(false);
+                    } else {
+                        sub.setSubRes(subscription.getSubRes());
+                    }
+                    return;
                 }
-            } else {
-                if (subscription.getSubRes() == null) {
-                    subscription.setSubRes(true);
-                }
-                currentNode.addSubscriber(subscription);
             }
+            if (subscription.getSubRes() == null) {
+                subscription.setSubRes(true);
+            }
+            subscribers.add(subscription);
         } catch (Exception ex) {
             log.warn("[Subscription] -> Subscribe failed,clientId={},topic={},qos={}",
                     subscription.getClientId(), subscription.getTopic(), subscription.getQos());
@@ -72,16 +67,7 @@ public class DefaultSubscriptionTreeMatcher implements SubscriptionMatcher {
     private TreeNode recursionGetTreeNode(String topic, TreeNode node) {
         String[] tokens = topic.split("/");
         Token token = new Token(tokens[0]);
-        TreeNode matchNode = node.getChildNodeByToken(token);
-        if (Objects.isNull(matchNode)) {
-            synchronized (lock) {
-                matchNode = node.getChildNodeByToken(token);
-                if (Objects.isNull(matchNode)) {
-                    matchNode = new TreeNode(token);
-                    node.addChild(matchNode);
-                }
-            }
-        }
+        TreeNode matchNode = node.children.computeIfAbsent(token, TreeNode::new);
         if (tokens.length > 1) {
             String childTopic = topic.substring(topic.indexOf("/") + 1);
             return recursionGetTreeNode(childTopic, matchNode);
@@ -135,7 +121,7 @@ public class DefaultSubscriptionTreeMatcher implements SubscriptionMatcher {
             //按策略从不同订阅组选取订阅者
             Collection<Set<Subscription>> groups = groupSharedSubs.values();
             for (Set<Subscription> group : groups) {
-                Subscription sub = selectOneByStrategy(group, clientId, "random");
+                Subscription sub = selectOneByStrategy(group, clientId, sharedSubscriptionStrategy);
                 if (sub != null) {
                     filteredSubs.add(sub);
                     if (shareSubscriptions != null) {
@@ -224,37 +210,36 @@ public class DefaultSubscriptionTreeMatcher implements SubscriptionMatcher {
         }
         String[] topics = topic.split("/");
         Token token = new Token(topics[0]);
-        List<TreeNode> childNodes = node.getChildren();
+        Collection<TreeNode> childNodes = node.children.values();
         if (topics.length > 1) {
             String nextTopic = topic.substring(topic.indexOf("/") + 1);
             for (TreeNode itemNode : childNodes) {
-
                 if (isGroupToken) {
                     recursionMatch(topic, itemNode, false, subscriptions);
                 }
-                if (itemNode.getToken().equals(token) || itemNode.getToken().equals(SINGLE)) {
+                if (itemNode.token.equals(token) || itemNode.token.equals(SINGLE)) {
                     recursionMatch(nextTopic, itemNode, false, subscriptions);
                 }
-                if (itemNode.getToken().equals(GROUP)) {
+                if (itemNode.token.equals(GROUP)) {
                     recursionMatch(topic, itemNode, true, subscriptions);
                 }
-                if (itemNode.getToken().equals(MULTY)) {
-                    subscriptions.addAll(itemNode.getSubscribers());
+                if (itemNode.token.equals(MULTY)) {
+                    subscriptions.addAll(itemNode.subscribers);
                 }
             }
         } else {
             for (TreeNode itemNode : childNodes) {
-                if (itemNode.getToken().equals(token) || itemNode.getToken().equals(SINGLE)
-                        || itemNode.getToken().equals(MULTY)) {
-                    subscriptions.addAll(itemNode.getSubscribers());
+                if (itemNode.token.equals(token) || itemNode.token.equals(SINGLE)
+                        || itemNode.token.equals(MULTY)) {
+                    subscriptions.addAll(itemNode.subscribers);
                 }
             }
         }
     }
 
-    class Token {
+    static class Token {
 
-        String token;
+        final String token;
 
         public Token(String token) {
             this.token = token;
@@ -280,43 +265,22 @@ public class DefaultSubscriptionTreeMatcher implements SubscriptionMatcher {
 
     class TreeNode {
 
-        private Token token;
-        private Set<Subscription> subscribers = new CopyOnWriteArraySet<>();
-        private List<TreeNode> children = new CopyOnWriteArrayList<>();
+        final Token token;
+
+        final ConcurrentHashMap<Token, TreeNode> children = new ConcurrentHashMap<>();
+
+        final KeySetView<Subscription, Boolean> subscribers = ConcurrentHashMap.newKeySet();
 
         public TreeNode(Token token) {
             this.token = token;
         }
 
-        public void addSubscriber(Subscription subscription) {
-            this.subscribers.add(subscription);
-        }
-
-        public void addChild(TreeNode treeNode) {
-            this.children.add(treeNode);
+        public KeySetView<Subscription, Boolean> getSubscribers() {
+            return subscribers;
         }
 
         public Token getToken() {
             return token;
-        }
-
-        public Set<Subscription> getSubscribers() {
-            return subscribers;
-        }
-
-        public List<TreeNode> getChildren() {
-            return this.children;
-        }
-
-        ;
-
-        public TreeNode getChildNodeByToken(Token token) {
-            for (TreeNode childNode : this.children) {
-                if (childNode.getToken().equals(token)) {
-                    return childNode;
-                }
-            }
-            return null;
         }
     }
 

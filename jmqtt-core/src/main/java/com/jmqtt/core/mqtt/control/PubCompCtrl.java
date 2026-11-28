@@ -35,7 +35,7 @@ public class PubCompCtrl extends BaseCtrl {
             log.debug("[PubComp] -> Receive PubCom and remove the flow message,clientId={},msgId={}", clientId, messageId);
             ReceiveMaximumManager.releaseOutbound(clientId);
         } else {
-            log.warn("[PubComp] -> The message is not in flow cache,clientId={},msgId={}", clientId, messageId);
+            log.debug("[PubComp] -> Outbound sec msg not found (may be duplicate),clientId={},msgId={}", clientId, messageId);
         }
     }
 }

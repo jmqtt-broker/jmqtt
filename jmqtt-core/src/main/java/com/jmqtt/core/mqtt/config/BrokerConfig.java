@@ -42,4 +42,7 @@ public class BrokerConfig {
     // 支持的最大QOS等级
     private Integer maximumQos = MqttQoS.EXACTLY_ONCE.value();
 
+    // CONNECT 全局并发处理上限，防止重连风暴压垮 broker，默认 1000
+    private Integer connectConcurrency = 1000;
+
 }

@@ -8,7 +8,7 @@ import lombok.Setter;
 @Setter
 @NoArgsConstructor
 public class NettyConfig {
-    private int tcpBackLog = 1024;
+    private int tcpBackLog = 8192;
     private Boolean noDelay = true;
     private Boolean soKeepAlive = true;
     private int tcpSndBuf = 65536;

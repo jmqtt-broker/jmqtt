@@ -133,24 +133,20 @@ public class Mqtt_3_4_connect implements ConnectHandler {
 
     protected boolean handlePreviousClient(ChannelHandlerContext ctx, String clientId, boolean cleanStart, int version) {
         boolean present;
-        // 检查当前节点查询是否存在该clientId，存在则踢下线
         ClientSession previous = ClientManager.getClient(clientId);
         if (previous != null) {
             MessageUtil.sendDisconnect(previous, Reason.SESSION_TAKEN_OVER);
-            this.sessionStore.clearSession(clientId, true);
+            ClientManager.removeClient(clientId);
         }
-        // 检查集群中其他节点是否存在该clientId，存在则踢下线
         SessionState state = sessionStore.getSession(clientId);
         ClientSession clientSession;
         if (SessionState.StateEnum.NEVER_CONNECTED.equals(state.getState())) {
             clientSession = new ClientSession(clientId, cleanStart, version, ctx);
             present = false;
-            // notifyClearOtherSession = false;
         } else {
             if (cleanStart) {
                 clientSession = newSession(clientId, version, ctx);
                 present = false;
-                // notifyClearOtherSession = false;
             } else {
                 clientSession = reloadSession(ctx, clientId, version);
                 present = true;

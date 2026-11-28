@@ -38,10 +38,9 @@ public class PubRecCtrl extends BaseCtrl {
             MqttMessage pubRelMessage = MessageUtil.getPubReplyMessage(messageId, MqttMessageType.PUBREL, (byte) 0x00, null, false);
             ctx.writeAndFlush(pubRelMessage);
         } else {
-            // 重发pubRel, 不转发消息、不释放配额
             MqttMessage pubRelMessage = MessageUtil.getPubReplyMessage(messageId, MqttMessageType.PUBREL, (byte) 0x00, null, true);
             ctx.writeAndFlush(pubRelMessage);
-            log.warn("pubRec message,clientId={},msgId={},message is null", clientId, messageId);
+            log.debug("pubRec message,clientId={},msgId={},outbound msg not found (may be duplicate)", clientId, messageId);
         }
     }
 }
