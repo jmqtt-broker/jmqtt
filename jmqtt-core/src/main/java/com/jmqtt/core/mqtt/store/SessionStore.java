@@ -103,9 +103,7 @@ public interface SessionStore {
             subscriptions.forEach(s -> getSubscriptionMatcher().unSubscribe(s.getTopic(), clientId));
         }
         clearSubscription(clientId);
-        if (JmqttCluster.isClusterEnabled()) {
-            JmqttCluster.clearSubscriptionsOfClient(clientId);
-        }
+        JmqttCluster.clearSubscriptionsOfClient(clientId);
     }
 
     SubscriptionMatcher getSubscriptionMatcher();

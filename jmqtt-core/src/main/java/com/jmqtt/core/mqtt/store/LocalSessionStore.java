@@ -45,8 +45,8 @@ public class LocalSessionStore implements SessionStore {
             return;
         }
         flushThread = Thread.startVirtualThread(this::flushLoop);
-        log.info("Session H2 batch flush thread started, batchSize={}, interval={}ms, queueCapacity={}",
-                H2_FLUSH_BATCH_SIZE, H2_FLUSH_INTERVAL_MS, H2_FLUSH_QUEUE_CAPACITY);
+        log.info("Session H2 batch flush thread started, batchSize={}, queueCapacity={}",
+                H2_FLUSH_BATCH_SIZE, H2_FLUSH_QUEUE_CAPACITY);
         startSubFlushThread();
     }
 
@@ -55,8 +55,8 @@ public class LocalSessionStore implements SessionStore {
             return;
         }
         subFlushThread = Thread.startVirtualThread(this::subFlushLoop);
-        log.info("Subscription H2 batch flush thread started, batchSize={}, interval={}ms, queueCapacity={}",
-                SUB_FLUSH_BATCH_SIZE, SUB_FLUSH_INTERVAL_MS, SUB_FLUSH_QUEUE_CAPACITY);
+        log.info("Subscription H2 batch flush thread started, batchSize={}, queueCapacity={}",
+                SUB_FLUSH_BATCH_SIZE, SUB_FLUSH_QUEUE_CAPACITY);
     }
 
     /**
@@ -72,12 +72,12 @@ public class LocalSessionStore implements SessionStore {
     private final Map<String, ConcurrentHashMap<Integer, Object>> outboundSecCache = new ConcurrentHashMap<>(128);
 
     private static final int H2_FLUSH_BATCH_SIZE = 100;
-    private static final long H2_FLUSH_INTERVAL_MS = 50;
     private static final int H2_FLUSH_QUEUE_CAPACITY = 8192;
+    private static final long H2_BATCH_WINDOW_MS = 10;
 
     private static final int SUB_FLUSH_BATCH_SIZE = 200;
-    private static final long SUB_FLUSH_INTERVAL_MS = 50;
     private static final int SUB_FLUSH_QUEUE_CAPACITY = 65536;
+    private static final long SUB_BATCH_WINDOW_MS = 10;
 
     private final BlockingQueue<SessionState> h2FlushQueue = new LinkedBlockingQueue<>(H2_FLUSH_QUEUE_CAPACITY);
     private final AtomicBoolean flushRunning = new AtomicBoolean(false);
@@ -180,16 +180,23 @@ public class LocalSessionStore implements SessionStore {
         log.info("H2 batch flush thread started.");
         try {
             while (flushRunning.get()) {
+                SessionState first = h2FlushQueue.take();
                 List<SessionState> batch = new ArrayList<>(H2_FLUSH_BATCH_SIZE);
-                SessionState first = h2FlushQueue.poll(H2_FLUSH_INTERVAL_MS, TimeUnit.MILLISECONDS);
-                if (first == null) {
-                    continue;
-                }
                 batch.add(first);
                 h2FlushQueue.drainTo(batch, H2_FLUSH_BATCH_SIZE - 1);
+                SessionState next = h2FlushQueue.poll(H2_BATCH_WINDOW_MS, TimeUnit.MILLISECONDS);
+                if (next != null) {
+                    batch.add(next);
+                    h2FlushQueue.drainTo(batch, H2_FLUSH_BATCH_SIZE - batch.size());
+                }
                 flushBatch(batch);
             }
         } catch (InterruptedException e) {
+            if (flushRunning.get()) {
+                log.warn("H2 batch flush thread interrupted unexpectedly, restarting...");
+                startFlushThread();
+                return;
+            }
             Thread.currentThread().interrupt();
         } catch (Throwable t) {
             log.error("H2 batch flush loop crashed, restarting...", t);
@@ -197,10 +204,10 @@ public class LocalSessionStore implements SessionStore {
                 startFlushThread();
             }
         }
-        log.info("H2 batch flush thread exited, draining remaining {} items...", h2FlushQueue.size());
         List<SessionState> remaining = new ArrayList<>();
         h2FlushQueue.drainTo(remaining);
         if (!remaining.isEmpty()) {
+            log.info("H2 batch flush thread exited, draining remaining {} items...", remaining.size());
             flushBatch(remaining);
         }
     }
@@ -350,6 +357,10 @@ public class LocalSessionStore implements SessionStore {
 
     @Override
     public Set<Subscription> getSubscriptions(String clientId) {
+        Set<Subscription> clusterResult = JmqttCluster.getSubscriptionsOfClient(clientId);
+        if (clusterResult != null && !clusterResult.isEmpty()) {
+            return clusterResult;
+        }
         List<SubscriptionDO> subscriptionDOList = DB.getInstance().operate(sqlSession ->
                 sqlSession.getMapper(SubscriptionMapper.class).selectList(Wrappers.lambdaQuery(SubscriptionDO.class).eq(SubscriptionDO::getClientId, clientId))
         );
@@ -358,6 +369,10 @@ public class LocalSessionStore implements SessionStore {
 
     @Override
     public Subscription getOneSubscription(String clientId, String topic) {
+        Subscription clusterResult = JmqttCluster.getOneSubscriptionOfClient(clientId, topic);
+        if (clusterResult != null) {
+            return clusterResult;
+        }
         SubscriptionDO subscriptionDO = DB.getInstance().operate(sqlSession ->
                 sqlSession.getMapper(SubscriptionMapper.class).selectOne(Wrappers.lambdaQuery(SubscriptionDO.class)
                         .eq(SubscriptionDO::getClientId, clientId).eq(SubscriptionDO::getTopic, topic))
@@ -537,22 +552,35 @@ public class LocalSessionStore implements SessionStore {
         log.info("Subscription H2 batch flush thread started.");
         try {
             while (subFlushRunning.get()) {
+                SubFlushTask first = subFlushQueue.take();
                 List<SubFlushTask> batch = new ArrayList<>(SUB_FLUSH_BATCH_SIZE);
-                SubFlushTask first = subFlushQueue.poll(SUB_FLUSH_INTERVAL_MS, TimeUnit.MILLISECONDS);
-                if (first == null) {
-                    continue;
-                }
                 batch.add(first);
                 subFlushQueue.drainTo(batch, SUB_FLUSH_BATCH_SIZE - 1);
+                SubFlushTask next = subFlushQueue.poll(SUB_BATCH_WINDOW_MS, TimeUnit.MILLISECONDS);
+                if (next != null) {
+                    batch.add(next);
+                    subFlushQueue.drainTo(batch, SUB_FLUSH_BATCH_SIZE - batch.size());
+                }
                 subFlushBatch(batch);
             }
         } catch (InterruptedException e) {
+            if (subFlushRunning.get()) {
+                log.warn("Subscription H2 batch flush thread interrupted unexpectedly, restarting...");
+                startSubFlushThread();
+                return;
+            }
             Thread.currentThread().interrupt();
         } catch (Throwable t) {
             log.error("Subscription H2 batch flush loop crashed, restarting...", t);
             if (subFlushRunning.get()) {
                 startSubFlushThread();
             }
+        }
+        List<SubFlushTask> remaining = new ArrayList<>();
+        subFlushQueue.drainTo(remaining);
+        if (!remaining.isEmpty()) {
+            log.info("Subscription H2 batch flush thread exited, draining remaining {} items...", remaining.size());
+            subFlushBatch(remaining);
         }
     }
 

@@ -22,9 +22,9 @@ public class RetainMessageHandler implements ClusterMessageHandler<RetainMessage
         String topic = record.topic();
         Message message = record.message();
         if (message != null) {
-            JmqttContext.getMessageStore().storeRetainMessage(topic, message);
+            JmqttContext.getMessageStore().storeRetainMessageLocalOnlyAsync(topic, message);
         } else {
-            JmqttContext.getMessageStore().clearRetainMessage(topic);
+            JmqttContext.getMessageStore().clearRetainMessageLocalOnlyAsync(topic);
         }
     }
 

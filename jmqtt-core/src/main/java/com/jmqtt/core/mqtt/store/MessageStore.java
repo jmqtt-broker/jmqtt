@@ -80,6 +80,14 @@ public interface MessageStore {
         return false;
     }
 
+    default void storeRetainMessageLocalOnlyAsync(String topic, Message message) {
+        storeRetainMessage(topic, message);
+    }
+
+    default void clearRetainMessageLocalOnlyAsync(String topic) {
+        clearRetainMessage(topic);
+    }
+
     /**
      * 获取所有retain消息
      *
@@ -106,10 +114,10 @@ public interface MessageStore {
                 byte[] payload = message.getPayload();
                 String topic = (String) message.getHeader(MessageHeader.TOPIC);
                 if (qos == 0 || payload == null || payload.length == 0) {
-                    clearRetainMessage(topic);
+                    clearRetainMessageLocalOnlyAsync(topic);
                     JmqttCluster.broadcast(ClusterMessage.of(ClusterMessage.EventType.RETAIN, RetainMessageRecord.of(topic, null)));
                 } else {
-                    storeRetainMessage(topic, message);
+                    storeRetainMessageLocalOnlyAsync(topic, message);
                     JmqttCluster.broadcast(ClusterMessage.of(ClusterMessage.EventType.RETAIN, RetainMessageRecord.of(topic, message)));
                 }
             });

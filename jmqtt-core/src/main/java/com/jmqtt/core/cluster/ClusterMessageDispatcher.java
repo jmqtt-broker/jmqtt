@@ -114,7 +114,6 @@ public class ClusterMessageDispatcher implements Control {
                         });
                     }
                 } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
                     log.debug("Unicast queue consumer exited.");
                     break;
                 } catch (Exception e) {

@@ -10,6 +10,7 @@ import com.hazelcast.core.EntryEvent;
 import com.hazelcast.core.Hazelcast;
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.map.IMap;
+import com.hazelcast.query.Predicates;
 import com.jmqtt.core.cluster.seria.KryoSerializer;
 import com.jmqtt.core.mqtt.JmqttContext;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
@@ -21,7 +22,10 @@ import com.jmqtt.core.netty.session.ClientSession;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -33,6 +37,8 @@ public class JmqttCluster {
     private static final String KEEPER_BROADCAST_TOPIC = "jmqtt-keeper-broadcast";
     private static final String SESSION_IMAP_NAME = "jmqtt-session";
     private static final String SUBSCRIPTION_IMAP_NAME = "jmqtt-subscription";
+    private static final String SUBSCRIPTION_INDEX_IMAP_NAME = "jmqtt-subscription-index";
+    private static final String SUBSCRIPTION_BROKER_INDEX_IMAP_NAME = "jmqtt-subscription-broker-index";
 
     private static final String INSTANCE_NAME = "instanceName";
     private static final String INSTANCE_ROLE = "instanceRole";
@@ -46,6 +52,10 @@ public class JmqttCluster {
     private static IMap<String, SessionState> sessionMap;
 
     private static IMap<String, Subscription> subscriptionMap;
+
+    private static IMap<String, Set<String>> subscriptionIndexMap;
+
+    private static IMap<String, Set<String>> subscriptionBrokerIndexMap;
 
     private static ClusterMessageDispatcher clusterMessageDispatcher;
 
@@ -67,6 +77,8 @@ public class JmqttCluster {
         sessionMap.addEntryListener(new SessionEntryListener(), true);
         subscriptionMap = CLUSTER.getMap(SUBSCRIPTION_IMAP_NAME);
         subscriptionMap.addEntryListener(new SubscriptionEntryListener(), true);
+        subscriptionIndexMap = CLUSTER.getMap(SUBSCRIPTION_INDEX_IMAP_NAME);
+        subscriptionBrokerIndexMap = CLUSTER.getMap(SUBSCRIPTION_BROKER_INDEX_IMAP_NAME);
         clusterMessageDispatcher = new ClusterMessageDispatcher(localBrokerId, ClusterConfig.Role.keeper.equals(config.getRole()),
                 CLUSTER.getTopic(JmqttCluster.BROADCAST_TOPIC), CLUSTER.getTopic(JmqttCluster.KEEPER_BROADCAST_TOPIC), CLUSTER.getQueue(localBrokerId));
         clusterMessageDispatcher.start();
@@ -139,6 +151,14 @@ public class JmqttCluster {
             MapConfig subscriptionMapConfig = new MapConfig(SUBSCRIPTION_IMAP_NAME);
             subscriptionMapConfig.setBackupCount(1);
             hazelcastConfig.addMapConfig(subscriptionMapConfig);
+
+            MapConfig subscriptionIndexMapConfig = new MapConfig(SUBSCRIPTION_INDEX_IMAP_NAME);
+            subscriptionIndexMapConfig.setBackupCount(1);
+            hazelcastConfig.addMapConfig(subscriptionIndexMapConfig);
+
+            MapConfig subscriptionBrokerIndexMapConfig = new MapConfig(SUBSCRIPTION_BROKER_INDEX_IMAP_NAME);
+            subscriptionBrokerIndexMapConfig.setBackupCount(1);
+            hazelcastConfig.addMapConfig(subscriptionBrokerIndexMapConfig);
 
             CLUSTER = Hazelcast.newHazelcastInstance(hazelcastConfig);
 
@@ -233,7 +253,7 @@ public class JmqttCluster {
             return;
         }
         try {
-            sessionMap.entrySet().removeIf(e -> brokerId.equals(e.getValue().getBrokerId()));
+            sessionMap.removeAll(Predicates.equal("brokerId", brokerId));
             log.info("Cleaned up sessions for departed node: {}", brokerId);
         } catch (Exception e) {
             log.warn("Failed to cleanup sessions for departed node: {}", brokerId, e);
@@ -241,12 +261,31 @@ public class JmqttCluster {
     }
 
     private static void cleanupSubscriptionsOfNode(String brokerId) {
-        if (subscriptionMap == null || brokerId == null) {
+        if (brokerId == null) {
             return;
         }
         try {
-            subscriptionMap.entrySet().removeIf(e -> brokerId.equals(e.getValue().getBrokerId()));
-            log.info("Cleaned up subscriptions for departed node: {}", brokerId);
+            if (subscriptionBrokerIndexMap != null) {
+                Set<String> clientIds = subscriptionBrokerIndexMap.remove(brokerId);
+                if (clientIds != null && !clientIds.isEmpty()) {
+                    int count = 0;
+                    for (String clientId : clientIds) {
+                        Set<String> topics = subscriptionIndexMap != null ? subscriptionIndexMap.remove(clientId) : null;
+                        if (topics != null) {
+                            for (String topic : topics) {
+                                if (subscriptionMap != null) {
+                                    subscriptionMap.remove(subscriptionKey(clientId, topic));
+                                }
+                                count++;
+                            }
+                        }
+                    }
+                    log.info("Cleaned up {} subscriptions for departed node: {}", count, brokerId);
+                }
+            } else if (subscriptionMap != null) {
+                subscriptionMap.removeAll(Predicates.equal("brokerId", brokerId));
+                log.info("Cleaned up subscriptions for departed node (brokerIndexMap disabled): {}", brokerId);
+            }
         } catch (Exception e) {
             log.warn("Failed to cleanup subscriptions for departed node: {}", brokerId, e);
         }
@@ -292,6 +331,20 @@ public class JmqttCluster {
         if (subscriptionMap != null && clientId != null && subscription != null) {
             try {
                 subscriptionMap.put(subscriptionKey(clientId, subscription.getTopic()), subscription);
+                if (subscriptionIndexMap != null) {
+                    subscriptionIndexMap.compute(clientId, (k, topics) -> {
+                        Set<String> set = topics != null ? topics : new HashSet<>();
+                        set.add(subscription.getTopic());
+                        return set;
+                    });
+                }
+                if (subscriptionBrokerIndexMap != null && subscription.getBrokerId() != null) {
+                    subscriptionBrokerIndexMap.compute(subscription.getBrokerId(), (k, ids) -> {
+                        Set<String> set = ids != null ? ids : new HashSet<>();
+                        set.add(clientId);
+                        return set;
+                    });
+                }
             } catch (Exception e) {
                 log.debug("putSubscription to cluster IMap failed, clientId={}, topic={}", clientId, subscription.getTopic(), e);
             }
@@ -301,7 +354,24 @@ public class JmqttCluster {
     public static void removeSubscription(String clientId, String topic) {
         if (subscriptionMap != null && clientId != null && topic != null) {
             try {
-                subscriptionMap.remove(subscriptionKey(clientId, topic));
+                String key = subscriptionKey(clientId, topic);
+                Subscription existing = subscriptionMap.get(key);
+                subscriptionMap.remove(key);
+                if (subscriptionIndexMap != null) {
+                    subscriptionIndexMap.computeIfPresent(clientId, (k, topics) -> {
+                        topics.remove(topic);
+                        return topics.isEmpty() ? null : topics;
+                    });
+                }
+                if (existing != null && subscriptionBrokerIndexMap != null && existing.getBrokerId() != null) {
+                    Set<String> remaining = subscriptionIndexMap != null ? subscriptionIndexMap.get(clientId) : null;
+                    if (remaining == null || remaining.isEmpty()) {
+                        subscriptionBrokerIndexMap.computeIfPresent(existing.getBrokerId(), (k, ids) -> {
+                            ids.remove(clientId);
+                            return ids.isEmpty() ? null : ids;
+                        });
+                    }
+                }
             } catch (Exception e) {
                 log.debug("removeSubscription from cluster IMap failed, clientId={}, topic={}", clientId, topic, e);
             }
@@ -309,13 +379,75 @@ public class JmqttCluster {
     }
 
     public static void clearSubscriptionsOfClient(String clientId) {
-        if (subscriptionMap == null || clientId == null) {
+        if (clientId == null) {
             return;
         }
         try {
-            subscriptionMap.entrySet().removeIf(e -> clientId.equals(e.getValue().getClientId()));
+            if (subscriptionIndexMap != null && subscriptionMap != null) {
+                Set<String> topics = subscriptionIndexMap.remove(clientId);
+                if (topics != null && !topics.isEmpty()) {
+                    for (String topic : topics) {
+                        subscriptionMap.remove(subscriptionKey(clientId, topic));
+                    }
+                }
+            } else if (subscriptionMap != null) {
+                subscriptionMap.entrySet().removeIf(e -> clientId.equals(e.getValue().getClientId()));
+            }
+            if (subscriptionBrokerIndexMap != null) {
+                for (Map.Entry<String, Set<String>> entry : subscriptionBrokerIndexMap.entrySet()) {
+                    entry.getValue().remove(clientId);
+                }
+                subscriptionBrokerIndexMap.entrySet().removeIf(e -> e.getValue().isEmpty());
+            }
         } catch (Exception e) {
             log.debug("clearSubscriptionsOfClient from cluster IMap failed, clientId={}", clientId, e);
+        }
+    }
+
+    public static Set<Subscription> getSubscriptionsOfClient(String clientId) {
+        if (clientId == null) {
+            return null;
+        }
+        try {
+            if (subscriptionIndexMap != null) {
+                Set<String> topics = subscriptionIndexMap.get(clientId);
+                if (topics != null && !topics.isEmpty()) {
+                    Set<Subscription> result = new HashSet<>(topics.size());
+                    for (String topic : topics) {
+                        Subscription sub = subscriptionMap != null ? subscriptionMap.get(subscriptionKey(clientId, topic)) : null;
+                        if (sub != null) {
+                            result.add(sub);
+                        }
+                    }
+                    return result;
+                }
+                return new HashSet<>();
+            }
+            if (subscriptionMap != null) {
+                Set<Subscription> result = new HashSet<>();
+                for (Subscription subscription : subscriptionMap.values()) {
+                    if (clientId.equals(subscription.getClientId())) {
+                        result.add(subscription);
+                    }
+                }
+                return result;
+            }
+            return null;
+        } catch (Exception e) {
+            log.debug("getSubscriptionsOfClient from cluster IMap failed, clientId={}", clientId, e);
+            return null;
+        }
+    }
+
+    public static Subscription getOneSubscriptionOfClient(String clientId, String topic) {
+        if (subscriptionMap == null || clientId == null || topic == null) {
+            return null;
+        }
+        try {
+            return subscriptionMap.get(subscriptionKey(clientId, topic));
+        } catch (Exception e) {
+            log.debug("getOneSubscriptionOfClient from cluster IMap failed, clientId={}, topic={}", clientId, topic, e);
+            return null;
         }
     }
 
