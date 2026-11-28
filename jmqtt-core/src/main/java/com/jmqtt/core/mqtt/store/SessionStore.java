@@ -72,6 +72,14 @@ public interface SessionStore {
      */
     boolean storeSubscription(Subscription subscription);
 
+    default boolean storeSubscriptionLocalOnlyAsync(Subscription subscription) {
+        return storeSubscription(subscription);
+    }
+
+    default boolean delSubscriptionLocalOnlyAsync(String clientId, String topic) {
+        return delSubscription(clientId, topic);
+    }
+
     /**
      * 移除订阅
      *
@@ -95,6 +103,9 @@ public interface SessionStore {
             subscriptions.forEach(s -> getSubscriptionMatcher().unSubscribe(s.getTopic(), clientId));
         }
         clearSubscription(clientId);
+        if (JmqttCluster.isClusterEnabled()) {
+            JmqttCluster.clearSubscriptionsOfClient(clientId);
+        }
     }
 
     SubscriptionMatcher getSubscriptionMatcher();

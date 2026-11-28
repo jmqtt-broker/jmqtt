@@ -7,6 +7,7 @@ import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
+import com.jmqtt.core.mqtt.helper.Reason;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
@@ -49,16 +50,10 @@ public class UnSubscribeCtrl extends BaseCtrl {
         byte reasonCode = 0;
         for (String topic : topics) {
             if (!subscriptionMatcher.unSubscribe(topic, clientId)) {
-                // 取消订阅没有发现匹配的订阅
-                reasonCode = 0x11;
+                reasonCode = Reason.NO_SUBSCRIPTION_EXISTED.getReasonCode();
             }
-            Thread.startVirtualThread(() -> {
-                Subscription subscription = sessionStore.getOneSubscription(clientId, topic);
-                if (subscription != null) {
-                    sessionStore.delSubscription(clientId, topic);
-                    JmqttCluster.broadcast(ClusterMessage.of(ClusterMessage.EventType.UNSUBSCRIBE_SYNC, subscription));
-                }
-            });
+            this.sessionStore.delSubscriptionLocalOnlyAsync(clientId, topic);
+            JmqttCluster.removeSubscription(clientId, topic);
             log.debug("unSubscribe topic success, clientId: {}, topic: {}.", clientId, topic);
         }
         MqttUnsubAckMessage unsubAckMessage = MessageUtil.getUnSubAckMessage(MessageUtil.getMessageId(mqttMessage), reasonCode);

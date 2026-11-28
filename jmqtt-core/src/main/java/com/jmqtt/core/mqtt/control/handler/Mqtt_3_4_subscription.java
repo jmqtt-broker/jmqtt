@@ -74,10 +74,8 @@ public class Mqtt_3_4_subscription implements SubscriptionHandler {
             SubscriptionOption option = topic.getOption();
             subscription.setOption(option);
             this.subscriptionMatcher.subscribe(subscription);
-            this.sessionStore.storeSubscription(subscription);
-            // 将订阅广播给其他节点
-            JmqttCluster.broadcast(ClusterMessage.of(ClusterMessage.EventType.SUBSCRIBE_SYNC, subscription));
-            // 发送保留消息
+            this.sessionStore.storeSubscriptionLocalOnlyAsync(subscription);
+            JmqttCluster.putSubscription(clientId, subscription);
             Collection<Message> retainList = messageStore.getRetainMsg(subTopic);
             if (!retainList.isEmpty()) {
                 retainList.forEach(m -> messageDispatcher.send(subscription, m));

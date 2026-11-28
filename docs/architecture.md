@@ -395,48 +395,43 @@ CREATE TABLE schedule_task (
 │  └────────┬────────┘  │                          │  └────────┬────────┘  │
 │           │            │                          │           │            │
 │  ┌────────┴────────┐  │                          │  ┌────────┴────────┐  │
-│  │  MessageHandler │  │  Publish / Subscribe     │  │  MessageHandler │  │
-│  │  RetainHandler  │  │  / Retain (4 个)        │  │  RetainHandler  │  │
+│  │  MessageHandler │  │  Publish / Retain        │  │  MessageHandler │  │
+│  │  RetainHandler  │  │  (共 2 个)               │  │  RetainHandler  │  │
 │  └─────────────────┘  │                          │  └─────────────────┘  │
 │                        │                          │                        │
 │  ┌─────────────────┐  │   ┌──────────────────┐  │  ┌─────────────────┐  │
 │  │  sessionMap     │◄─┼───┤ Hazelcast IMap    │──┼►│  sessionMap     │  │
-│  │  (IMap)         │  │   │ EntryListener     │  │  │  (IMap)         │  │
+│  │  subscriptionMap│  │   │ EntryListener × 2 │  │  │  subscriptionMap│  │
 │  └────────┬────────┘  │   └──────────────────┘  │  └────────┬────────┘  │
 │           │ put/remove │                          │           │ put/remove │
 │  ┌────────┴────────┐  │                          │  ┌────────┴────────┐  │
 │  │  SessionEntry   │  │  自动跨节点事件           │  │  SessionEntry   │  │
-│  │  Listener       │──┼──────(Hazelcast 分发)────┼─►│  Listener       │  │
+│  │  SubscriptionEntry│──┼──────(Hazelcast 分发)────┼─►│  SubscriptionEntry│  │
+│  │  Listener       │  │                          │  │  Listener       │  │
 │  └────────┬────────┘  │                          │  └────────┬────────┘  │
 │           │            │                          │           │            │
 │           ▼            │                          │           ▼            │
-│  storeSessionLocalOnly │                          │  storeSessionLocalOnly │
-│  (cache + H2 落盘)     │                          │  (cache + H2 落盘)     │
+│  本地 H2 (flush 队列)  │                          │  本地 H2 (flush 队列) │
 └───────────────────────┘                          └───────────────────────┘
 ```
 
-**Session 同步机制说明**：
-- 旧方案：CONNECT/DISCONNECT 时手动调 `broadcast(SESSION_CONNECT)` → Topic → 其他节点 Handler → 再 `storeSession`（有循环写 IMap 风险 + 风暴）
-- **新方案**（当前）：节点 A `storeSession` → 本地 H2（同步）+ `sessionMap.put` → Hazelcast 自动触发 EntryListener → 节点 B/C 收到事件 → 过滤本节点 → `storeSessionLocalOnlyAsync`（只写 cache + 入 H2 flush 队列，不碰 IMap，不阻塞 Hazelcast 事件线程）→ `flushThread` 单线程批量 upsert（100 条/批，50ms 超时）
-- **好处**：零手动广播、无循环风险、EntryListener 微秒级返回不阻塞集群事件分发、H2 写从单条 2000×SQL 降到批量 20×batch、每个节点 H2 都有完整 session 数据供 Web 管理端查询
+**核心同步机制**：Session 和 Subscription 均通过 IMap EntryListener 自动跨节点同步，完全废弃手动 Topic 广播。详见 §8.5 Session EntryListener 和 §8.6 Subscription EntryListener。
 
 ### 8.2 消息类型（ClusterMessage.EventType）
 
 | 类型 | 数据 Record | 说明 |
 |------|------------|------|
 | PUBLISH | ClusterMessageRecord | 跨节点 PUBLISH |
-| SUBSCRIBE | ClusterMessageRecord | 订阅关系同步 |
-| UNSUBSCRIBE | ClusterMessageRecord | 取消订阅同步 |
+| ~~SUBSCRIBE~~ | ~~ClusterMessageRecord~~ | ⚠️ **已废弃**，由 `jmqtt-subscription` IMap EntryListener 替代 |
+| ~~UNSUBSCRIBE~~ | ~~ClusterMessageRecord~~ | ⚠️ **已废弃**，由 `jmqtt-subscription` IMap EntryListener 替代 |
 | SESSION_CONNECT | ~~ClusterSessionRecord~~ | ⚠️ **已废弃**，由 IMap EntryListener 替代 |
 | SESSION_DISCONNECT | ~~ClusterSessionRecord~~ | ⚠️ **已废弃**，由 IMap EntryListener 替代 |
 | RETAIN | RetainMessageRecord | 保留消息跨节点同步 |
 
 ### 8.3 Handler 注册表
 
-每个 Node 启动时向 ClusterMessageDispatcher 注册 **4 个** Handler（Session 相关已由 IMap EntryListener 接管）：
+每个 Node 启动时向 ClusterMessageDispatcher 注册 **2 个** Handler（Session 和 Subscription 均已由 IMap EntryListener 接管）：
 - `PublishMessageHandler`
-- `SubscriptionHandler`
-- `UnSubscriptionHandler`
 - `RetainMessageHandler`
 
 ### 8.4 Unicast 消费线程批量设计
@@ -645,6 +640,121 @@ Broker-B EntryListener.entryRemoved:
   ⑮ → 本地清理完毕
 ```
 
+### 8.6 Subscription EntryListener 跨节点同步
+
+#### 8.6.1 设计动机
+
+与 Session 同步改造**完全一致**的架构思路，解决订阅场景下的两个核心问题：
+
+| 问题 | 旧方案（手动 broadcast） | 新方案（IMap EntryListener） |
+|------|------------------------|------------------------------|
+| 3 节点 2000 client × 5 topic 重连 | 10000 Topic 消息 × 2 节点 × VT = 20000 VT 风暴 | Hazelcast 自动分发 EntryEvent，无额外 VT |
+| 循环写 IMap 风险 | 其他节点收到 broadcast 后再 storeSubscription → 又 broadcast | EntryListener 调 `storeSubscriptionLocalOnlyAsync`（不碰 IMap） |
+| EntryListener 阻塞集群线程 | N/A | EntryListener 只做 matcher.subscribe + queue.offer（微秒级） |
+| H2 写放大 | 每条订阅同步单条 upsert → 10000 次 SQL | 异步批量 flush：10000 条 → ~50 次 batch upsert（200条/批），SQL 降 200× |
+| brokerId 归属校验 | SubscriptionDO 存 brokerId，远端节点无法自动判断归属 | subscriptionMap 的 entryRemoved 事件里 brokerId == event.getOldValue().getBrokerId() 直接比对 |
+
+#### 8.6.2 写入分层（与 Session 同步风格一致）
+
+```
+客户端 SUBSCRIBE / UNSUBSCRIBE
+    │
+    ▼
+本节点 SubscribeCtrl / UnSubscribeCtrl
+    ├─① subscriptionMatcher.subscribe/unSubscribe（本节点内存）
+    ├─② sessionStore.storeSubscriptionLocalOnlyAsync  ← 异步队列 offer
+    │      └─ 队列满 → 降级同步写（零数据丢失）
+    └─③ JmqttCluster.putSubscription / removeSubscription   ← 仅本节点触发 EntryEvent
+           │
+           ▼
+    Hazelcast subscriptionMap (key="clientId:topic", value=Subscription)
+           │
+    ┌──────┴──────────────────────────────────────────────────┐
+    ▼                                                          ▼
+本地 EntryListener 收到事件                 远端节点 EntryListener 收到事件
+    │                                                          │
+    ├─ filter: thisBrokerId == event.brokerId?            ├─ filter: thisBrokerId == event.brokerId?
+    │   YES → return（自触发，远端才是我）                  │   NO  → 远端才是我 → 继续
+    │                                                          │
+    ├─ UPSERT → matcher.subscribe + queue.offer           ├─ UPSERT → matcher.subscribe + queue.offer
+    └─ REMOVE → matcher.unSubscribe + queue.offer         └─ REMOVE → matcher.unSubscribe + queue.offer
+```
+
+#### 8.6.3 Subscription EntryListener 源码片段
+
+```java
+// JmqttCluster.java:SubscriptionEntryListener
+@Override public void entryAdded(EntryEvent<String, Subscription> event) {
+    handleRemoteSubscriptionAddOrUpdate(event);
+}
+@Override public void entryUpdated(EntryEvent<String, Subscription> event) {
+    handleRemoteSubscriptionAddOrUpdate(event);
+}
+@Override public void entryRemoved(EntryEvent<String, Subscription> event) {
+    if (thisBrokerId.equals(event.getOldValue().getBrokerId())) {
+        return;
+    }
+    // 远端节点：从 matcher 里移除 + 入 H2 flush 队列
+    // 注意：这里不能调 delSubscription()（它会同步删 H2 + 再 remove IMap，产生循环）
+    subscriptionMatcher.unSubscribe(event.getOldValue().getTopic(), event.getOldValue().getClientId());
+    sessionStore.delSubscriptionLocalOnlyAsync(event.getOldValue().getClientId(), event.getOldValue().getTopic());
+}
+```
+
+#### 8.6.4 subscriptionMap IMap 配置
+
+| 配置项 | 值 | 说明 |
+|--------|-----|------|
+| name | `jmqtt-subscription` | 与 `jmqtt-session` 并列 |
+| backup-count | 1 | 1 个备份 |
+| TTL | 无 | 订阅关系长期存在，直到客户端取消/离线或 cleanStart |
+| key | `"clientId:topic"` | 例如 `"client-001:home/temp"` |
+| value | `Subscription` | 完整 Subscription POJO，含 brokerId/qos/topic/clientId |
+
+#### 8.6.5 H2 异步批量 flush（独立队列）
+
+Subscription H2 flush 和 Session H2 flush **完全独立**（两个队列、两个 flush 线程），互不影响：
+
+| 参数 | Subscription | Session |
+|------|--------------|---------|
+| 队列容量 | 65536 | 32768 |
+| 单批最大条数 | 200 | 100 |
+| flush 间隔 | 50ms | 50ms |
+| 线程名 | `jmqtt-sub-h2-flush` | `jmqtt-session-h2-flush` |
+| 失败降级 | 单条重试 upsert/delete | 单条重试 upsert |
+
+#### 8.6.6 完整生命周期
+
+**订阅**：
+```
+① 客户端 SUBSCRIBE → SubscribeCtrl
+② matcher.subscribe (本节点内存)
+③ JmqttCluster.putSubscription → subscriptionMap.put(key, subscription)
+④ Hazelcast 分发 EntryEvent 到所有节点（含本节点）
+⑤ 本节点 SubscriptionEntryListener: brokerId 匹配 → 跳过（自己已经做了）
+⑥ 远端节点 SubscriptionEntryListener: brokerId 不匹配 → matcher.subscribe + queue.offer
+⑦ 远端 subFlushThread 批量 upsert 到 H2
+⑧ 保留消息：本节点直接 send（matcher 已订阅，retain 消息 match）
+```
+
+**取消订阅**：
+```
+① 客户端 UNSUBSCRIBE → UnSubscribeCtrl
+② matcher.unSubscribe (本节点内存)
+③ sessionStore.delSubscription (同步删 H2)
+④ JmqttCluster.removeSubscription → subscriptionMap.remove(key)
+⑤ Hazelcast 分发 entryRemoved 到所有节点
+⑥ 远端节点 SubscriptionEntryListener: brokerId 不匹配 → matcher.unSubscribe + queue.offer
+⑦ 远端 subFlushThread 批量 delete 到 H2
+```
+
+**cleanStart / 节点 crash 清理**：
+```
+① cleanStart=true: clearSubscriptionAndSubTree → 删 matcher + clearSubscription(H2) + clearSubscriptionsOfClient(subscriptionMap.removeAll)
+② 节点 crash: Hazelcast memberRemoved → cleanupSubscriptionsOfNode → 遍历 subscriptionMap.removeIf(key, brokerId match)
+③ subscriptionMap.entryRemoved → 远端节点自动 unSubscribe + 清 matcher + H2 flush
+```
+
 ---
 
 ## 9. 存储架构
@@ -675,7 +785,7 @@ Broker-B EntryListener.entryRemoved:
 | 数据 | 内存缓存 | H2 持久化 | IMap 分布式 | 创建时机 | 清理时机 |
 |------|----------|----------|------------|----------|----------|
 | 会话状态 | SessionState | Session (PO) | ✅ `sessionMap` TTL=86400s | CONNECT | DISCONNECT / Session Expiry / IMap TTL |
-| 订阅关系 | SubscriptionMatcher 树 | SubscriptionDO | ❌ | SUBSCRIBE | UNSUBSCRIBE / 会话过期 |
+| 订阅关系 | SubscriptionMatcher 树 | SubscriptionDO | ✅ `subscriptionMap` 无 TTL | SUBSCRIBE | UNSUBSCRIBE / cleanStart / 节点 crash 清理 |
 | QoS 1/2 Inflow | recCache | ❌ | ❌ | PUBREC 后 | PUBREL 后 |
 | QoS 1 Outflow | sendCache | ❌ | ❌ | PUBLISH 发出 | PUBACK 后 |
 | QoS 2 Outflow | sendCache + secTwoCache | ❌ | ❌ | PUBLISH 发出 / PUBREL 发出 | PUBREC 后 / PUBCOMP 后 |

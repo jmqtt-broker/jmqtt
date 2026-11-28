@@ -14,6 +14,7 @@ import com.jmqtt.core.cluster.seria.KryoSerializer;
 import com.jmqtt.core.mqtt.JmqttContext;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.helper.Reason;
+import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.store.SessionState;
 import com.jmqtt.core.netty.session.ClientManager;
 import com.jmqtt.core.netty.session.ClientSession;
@@ -31,6 +32,7 @@ public class JmqttCluster {
     private static final String BROADCAST_TOPIC = "jmqtt-broadcast";
     private static final String KEEPER_BROADCAST_TOPIC = "jmqtt-keeper-broadcast";
     private static final String SESSION_IMAP_NAME = "jmqtt-session";
+    private static final String SUBSCRIPTION_IMAP_NAME = "jmqtt-subscription";
 
     private static final String INSTANCE_NAME = "instanceName";
     private static final String INSTANCE_ROLE = "instanceRole";
@@ -42,6 +44,8 @@ public class JmqttCluster {
     private static final Map<String, Member> memberMap = new ConcurrentHashMap<>();
 
     private static IMap<String, SessionState> sessionMap;
+
+    private static IMap<String, Subscription> subscriptionMap;
 
     private static ClusterMessageDispatcher clusterMessageDispatcher;
 
@@ -61,6 +65,8 @@ public class JmqttCluster {
         createCluster(config);
         sessionMap = CLUSTER.getMap(SESSION_IMAP_NAME);
         sessionMap.addEntryListener(new SessionEntryListener(), true);
+        subscriptionMap = CLUSTER.getMap(SUBSCRIPTION_IMAP_NAME);
+        subscriptionMap.addEntryListener(new SubscriptionEntryListener(), true);
         clusterMessageDispatcher = new ClusterMessageDispatcher(localBrokerId, ClusterConfig.Role.keeper.equals(config.getRole()),
                 CLUSTER.getTopic(JmqttCluster.BROADCAST_TOPIC), CLUSTER.getTopic(JmqttCluster.KEEPER_BROADCAST_TOPIC), CLUSTER.getQueue(localBrokerId));
         clusterMessageDispatcher.start();
@@ -79,9 +85,10 @@ public class JmqttCluster {
             public void memberRemoved(MembershipEvent event) {
                 Member m = event.getMember();
                 String removedNodeName = m.getAttribute(INSTANCE_NAME);
-                log.warn("member {} left cluster, cleaning its sessions from IMap.", removedNodeName);
+                log.warn("member {} left cluster, cleaning its sessions & subscriptions from IMap.", removedNodeName);
                 memberMap.remove(removedNodeName);
                 cleanupSessionsOfNode(removedNodeName);
+                cleanupSubscriptionsOfNode(removedNodeName);
             }
         });
         log.info("jmqtt cluster started, currentNodeName = {}, members = {}", config.getCurrentNodeName(), CLUSTER.getCluster().getMembers());
@@ -128,6 +135,10 @@ public class JmqttCluster {
             sessionMapConfig.setTimeToLiveSeconds(86400);
             sessionMapConfig.setBackupCount(1);
             hazelcastConfig.addMapConfig(sessionMapConfig);
+
+            MapConfig subscriptionMapConfig = new MapConfig(SUBSCRIPTION_IMAP_NAME);
+            subscriptionMapConfig.setBackupCount(1);
+            hazelcastConfig.addMapConfig(subscriptionMapConfig);
 
             CLUSTER = Hazelcast.newHazelcastInstance(hazelcastConfig);
 
@@ -229,6 +240,18 @@ public class JmqttCluster {
         }
     }
 
+    private static void cleanupSubscriptionsOfNode(String brokerId) {
+        if (subscriptionMap == null || brokerId == null) {
+            return;
+        }
+        try {
+            subscriptionMap.entrySet().removeIf(e -> brokerId.equals(e.getValue().getBrokerId()));
+            log.info("Cleaned up subscriptions for departed node: {}", brokerId);
+        } catch (Exception e) {
+            log.warn("Failed to cleanup subscriptions for departed node: {}", brokerId, e);
+        }
+    }
+
     public static void putSession(String clientId, SessionState sessionState) {
         if (sessionMap != null && clientId != null && sessionState != null) {
             try {
@@ -258,6 +281,41 @@ public class JmqttCluster {
             } catch (Exception e) {
                 log.debug("removeSession from cluster IMap failed, clientId={}", clientId, e);
             }
+        }
+    }
+
+    public static String subscriptionKey(String clientId, String topic) {
+        return clientId + ":" + topic;
+    }
+
+    public static void putSubscription(String clientId, Subscription subscription) {
+        if (subscriptionMap != null && clientId != null && subscription != null) {
+            try {
+                subscriptionMap.put(subscriptionKey(clientId, subscription.getTopic()), subscription);
+            } catch (Exception e) {
+                log.debug("putSubscription to cluster IMap failed, clientId={}, topic={}", clientId, subscription.getTopic(), e);
+            }
+        }
+    }
+
+    public static void removeSubscription(String clientId, String topic) {
+        if (subscriptionMap != null && clientId != null && topic != null) {
+            try {
+                subscriptionMap.remove(subscriptionKey(clientId, topic));
+            } catch (Exception e) {
+                log.debug("removeSubscription from cluster IMap failed, clientId={}, topic={}", clientId, topic, e);
+            }
+        }
+    }
+
+    public static void clearSubscriptionsOfClient(String clientId) {
+        if (subscriptionMap == null || clientId == null) {
+            return;
+        }
+        try {
+            subscriptionMap.entrySet().removeIf(e -> clientId.equals(e.getValue().getClientId()));
+        } catch (Exception e) {
+            log.debug("clearSubscriptionsOfClient from cluster IMap failed, clientId={}", clientId, e);
         }
     }
 
@@ -308,6 +366,60 @@ public class JmqttCluster {
                 ClientManager.removeClient(clientId);
             } catch (Exception e) {
                 log.warn("EntryListener removeClient failed, clientId={}", clientId, e);
+            }
+        }
+    }
+
+    static class SubscriptionEntryListener extends EntryAdapter<String, Subscription> {
+
+        @Override
+        public void entryAdded(EntryEvent<String, Subscription> event) {
+            handleRemoteSubscriptionAddOrUpdate(event);
+        }
+
+        @Override
+        public void entryUpdated(EntryEvent<String, Subscription> event) {
+            handleRemoteSubscriptionAddOrUpdate(event);
+        }
+
+        @Override
+        public void entryRemoved(EntryEvent<String, Subscription> event) {
+            handleRemoteSubscriptionRemoved(event);
+        }
+
+        private void handleRemoteSubscriptionAddOrUpdate(EntryEvent<String, Subscription> event) {
+            Subscription subscription = event.getValue();
+            if (subscription == null) {
+                return;
+            }
+            if (JmqttContext.currentNodeName().equals(subscription.getBrokerId())) {
+                return;
+            }
+            String clientId = subscription.getClientId();
+            String topic = subscription.getTopic();
+            try {
+                JmqttContext.getSubscriptionMatcher().subscribe(subscription);
+                JmqttContext.getSessionStore().storeSubscriptionLocalOnlyAsync(subscription);
+            } catch (Exception e) {
+                log.warn("EntryListener subscription add/update failed, clientId={}, topic={}", clientId, topic, e);
+            }
+        }
+
+        private void handleRemoteSubscriptionRemoved(EntryEvent<String, Subscription> event) {
+            Subscription subscription = event.getOldValue();
+            if (subscription == null) {
+                return;
+            }
+            if (JmqttContext.currentNodeName().equals(subscription.getBrokerId())) {
+                return;
+            }
+            String clientId = subscription.getClientId();
+            String topic = subscription.getTopic();
+            try {
+                JmqttContext.getSubscriptionMatcher().unSubscribe(topic, clientId);
+                JmqttContext.getSessionStore().delSubscriptionLocalOnlyAsync(clientId, topic);
+            } catch (Exception e) {
+                log.warn("EntryListener subscription remove failed, clientId={}, topic={}", clientId, topic, e);
             }
         }
     }

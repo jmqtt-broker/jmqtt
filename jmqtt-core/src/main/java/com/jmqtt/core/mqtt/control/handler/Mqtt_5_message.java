@@ -70,7 +70,7 @@ public class Mqtt_5_message extends Mqtt_3_4_message {
             // broker没有开启保留消息功能，禁止发布保留消息
             log.warn("retain not available, clientId: {}", clientId);
             throw BrokerException.of(Reason.RETAIN_NOT_SUPPORTED);
-        }  else if (checkPackageSize(clientSession, fixedHeader.remainingLength())) {
+        }  else if ((fixedHeader.remainingLength() + 5) > brokerConfig.getMaximumPacketSize()) {
             // 消息超出约定的大小
             log.warn("exceeding message, clientId: {}", clientId);
             throw BrokerException.of(Reason.PACKET_TOO_LARGE);
@@ -81,12 +81,6 @@ public class Mqtt_5_message extends Mqtt_3_4_message {
     private boolean checkAlias(String clientId, Integer alias) {
         Integer maxAlias = (Integer) sessionStore.getClientProperty(clientId, MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM.value());
         return alias > 0 && maxAlias != null && alias <= maxAlias;
-    }
-
-    private boolean checkPackageSize(ClientSession clientSession, int remainingLength) {
-        String clientId = clientSession.getClientId();
-        Integer receiveMaximum = (Integer) sessionStore.getClientProperty(clientId, MqttProperties.MqttPropertyType.RECEIVE_MAXIMUM.value());
-        return receiveMaximum != null && (remainingLength + 5) > receiveMaximum;
     }
 
     @Override

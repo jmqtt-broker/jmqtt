@@ -18,6 +18,7 @@ import com.jmqtt.core.mqtt.store.SessionStore;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
 import com.jmqtt.core.netty.session.ClientManager;
 import com.jmqtt.core.netty.session.ClientSession;
+import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import lombok.extern.slf4j.Slf4j;
 
@@ -169,6 +170,12 @@ public class MessageDispatcher implements Control {
                         }
                     }
                 } else {
+                    Object remainingLength = message.getHeader(MessageHeader.REMAINING_LENGTH);
+                    if (remainingLength != null && checkPackageSize(clientSession, (int) remainingLength)) {
+                        // 消息大小超过client声明的最大包大小，不能发送，直接丢弃
+                        log.warn("message size exceeds max package size. clientId: {}, remainingLength: {}", subClientId, remainingLength);
+                        return;
+                    }
                     // 消息未设置过期间隔，发送
                     write(clientSession, subscription, message);
                 }
@@ -200,6 +207,12 @@ public class MessageDispatcher implements Control {
                 ReceiveMaximumManager.releaseOutbound(subscription.getClientId());
             }
         }
+    }
+
+    private boolean checkPackageSize(ClientSession clientSession, int remainingLength) {
+        String clientId = clientSession.getClientId();
+        Integer maxPackageSize = (Integer) sessionStore.getClientProperty(clientId, MqttProperties.MqttPropertyType.MAXIMUM_PACKET_SIZE.value());
+        return maxPackageSize != null && (remainingLength + 5) > maxPackageSize;
     }
 
     private void storeOffline(String clientId, Message message) {

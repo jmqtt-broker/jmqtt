@@ -47,6 +47,18 @@ public class LocalSessionStore implements SessionStore {
         flushThread.start();
         log.info("Session H2 batch flush thread started, batchSize={}, interval={}ms, queueCapacity={}",
                 H2_FLUSH_BATCH_SIZE, H2_FLUSH_INTERVAL_MS, H2_FLUSH_QUEUE_CAPACITY);
+        startSubFlushThread();
+    }
+
+    private void startSubFlushThread() {
+        if (!subFlushRunning.compareAndSet(false, true)) {
+            return;
+        }
+        subFlushThread = new Thread(this::subFlushLoop, "jmqtt-sub-h2-flush");
+        subFlushThread.setDaemon(true);
+        subFlushThread.start();
+        log.info("Subscription H2 batch flush thread started, batchSize={}, interval={}ms, queueCapacity={}",
+                SUB_FLUSH_BATCH_SIZE, SUB_FLUSH_INTERVAL_MS, SUB_FLUSH_QUEUE_CAPACITY);
     }
 
     /**
@@ -65,9 +77,20 @@ public class LocalSessionStore implements SessionStore {
     private static final long H2_FLUSH_INTERVAL_MS = 50;
     private static final int H2_FLUSH_QUEUE_CAPACITY = 8192;
 
+    private static final int SUB_FLUSH_BATCH_SIZE = 200;
+    private static final long SUB_FLUSH_INTERVAL_MS = 50;
+    private static final int SUB_FLUSH_QUEUE_CAPACITY = 65536;
+
     private final BlockingQueue<SessionState> h2FlushQueue = new LinkedBlockingQueue<>(H2_FLUSH_QUEUE_CAPACITY);
     private final AtomicBoolean flushRunning = new AtomicBoolean(false);
     private Thread flushThread;
+
+    private final BlockingQueue<SubFlushTask> subFlushQueue = new LinkedBlockingQueue<>(SUB_FLUSH_QUEUE_CAPACITY);
+    private final AtomicBoolean subFlushRunning = new AtomicBoolean(false);
+    private Thread subFlushThread;
+
+    enum SubFlushTaskType { UPSERT, DELETE }
+    record SubFlushTask(SubFlushTaskType type, Subscription subscription) {}
 
     @Override
     public SessionState getSession(String clientId) {
@@ -229,26 +252,78 @@ public class LocalSessionStore implements SessionStore {
             log.info("Draining {} remaining session states to H2 before shutdown.", remaining.size());
             flushBatch(remaining);
         }
-        log.info("H2 flush queue drained, shutdown complete.");
+        drainSubscriptions();
+        log.info("H2 flush queues drained, shutdown complete.");
+    }
+
+    private void drainSubscriptions() {
+        if (!subFlushRunning.compareAndSet(true, false)) {
+            return;
+        }
+        if (subFlushThread != null) {
+            subFlushThread.interrupt();
+        }
+        try {
+            Thread.sleep(100);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        List<SubFlushTask> remaining = new ArrayList<>();
+        subFlushQueue.drainTo(remaining);
+        if (!remaining.isEmpty()) {
+            log.info("Draining {} remaining subscription tasks to H2 before shutdown.", remaining.size());
+            subFlushBatch(remaining);
+        }
     }
 
     @Override
     public boolean storeSubscription(Subscription subscription) {
-        return DB.getInstance().operate(sqlSession -> {
-            SubscriptionDO subscriptionDO = SubscriptionDO.builder()
-                    .id(IdWorker.getId())
-                    .brokerId(subscription.getBrokerId())
-                    .clientId(subscription.getClientId())
-                    .topic(subscription.getTopic())
-                    .qos(subscription.getQos())
-                    .subRes(subscription.getSubRes())
-                    .build();
-            SubscriptionOption option = subscription.getOption();
-            if (option != null) {
-                subscriptionDO.setOpt(JSONUtil.toJsonStr(option));
-            }
-            return sqlSession.getMapper(SubscriptionMapper.class).upsert(subscriptionDO);
-        });
+        return DB.getInstance().operate(sqlSession ->
+                sqlSession.getMapper(SubscriptionMapper.class).upsert(buildSubscriptionDO(subscription))
+        );
+    }
+
+    @Override
+    public boolean storeSubscriptionLocalOnlyAsync(Subscription subscription) {
+        if (!subFlushRunning.get()) {
+            return storeSubscription(subscription);
+        }
+        if (!subFlushQueue.offer(new SubFlushTask(SubFlushTaskType.UPSERT, subscription))) {
+            log.warn("Subscription H2 flush queue full ({}), fallback to sync write, clientId={}, topic={}",
+                    SUB_FLUSH_QUEUE_CAPACITY, subscription.getClientId(), subscription.getTopic());
+            return storeSubscription(subscription);
+        }
+        return true;
+    }
+
+    @Override
+    public boolean delSubscriptionLocalOnlyAsync(String clientId, String topic) {
+        if (!subFlushRunning.get()) {
+            return delSubscription(clientId, topic);
+        }
+        Subscription fake = new Subscription(null, clientId, topic, 0, null);
+        if (!subFlushQueue.offer(new SubFlushTask(SubFlushTaskType.DELETE, fake))) {
+            log.warn("Subscription H2 flush queue full ({}), fallback to sync delete, clientId={}, topic={}",
+                    SUB_FLUSH_QUEUE_CAPACITY, clientId, topic);
+            return delSubscription(clientId, topic);
+        }
+        return true;
+    }
+
+    private SubscriptionDO buildSubscriptionDO(Subscription subscription) {
+        SubscriptionDO subscriptionDO = SubscriptionDO.builder()
+                .id(IdWorker.getId())
+                .brokerId(subscription.getBrokerId())
+                .clientId(subscription.getClientId())
+                .topic(subscription.getTopic())
+                .qos(subscription.getQos())
+                .subRes(subscription.getSubRes())
+                .build();
+        SubscriptionOption option = subscription.getOption();
+        if (option != null) {
+            subscriptionDO.setOpt(JSONUtil.toJsonStr(option));
+        }
+        return subscriptionDO;
     }
 
     @Override
@@ -456,6 +531,69 @@ public class LocalSessionStore implements SessionStore {
         return DB.getInstance().operate(sqlSession ->
                 sqlSession.getMapper(OfflineMessageMapper.class).delete(Wrappers.lambdaUpdate(OfflineMessage.class).eq(OfflineMessage::getClientId, clientId))
         ) > 0;
+    }
+
+    private void subFlushLoop() {
+        log.info("Subscription H2 batch flush thread started.");
+        try {
+            while (subFlushRunning.get()) {
+                List<SubFlushTask> batch = new ArrayList<>(SUB_FLUSH_BATCH_SIZE);
+                SubFlushTask first = subFlushQueue.poll(SUB_FLUSH_INTERVAL_MS, TimeUnit.MILLISECONDS);
+                if (first == null) {
+                    continue;
+                }
+                batch.add(first);
+                subFlushQueue.drainTo(batch, SUB_FLUSH_BATCH_SIZE - 1);
+                subFlushBatch(batch);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Throwable t) {
+            log.error("Subscription H2 batch flush loop crashed, restarting...", t);
+            if (subFlushRunning.get()) {
+                startSubFlushThread();
+            }
+        }
+    }
+
+    private void subFlushBatch(List<SubFlushTask> batch) {
+        if (batch.isEmpty()) {
+            return;
+        }
+        long start = System.nanoTime();
+        try {
+            DB.getInstance().operate(sqlSession -> {
+                SubscriptionMapper mapper = sqlSession.getMapper(SubscriptionMapper.class);
+                for (SubFlushTask task : batch) {
+                    if (task.type() == SubFlushTaskType.UPSERT) {
+                        mapper.upsert(buildSubscriptionDO(task.subscription()));
+                    } else {
+                        mapper.delete(Wrappers.lambdaUpdate(SubscriptionDO.class)
+                                .eq(SubscriptionDO::getClientId, task.subscription().getClientId())
+                                .eq(SubscriptionDO::getTopic, task.subscription().getTopic()));
+                    }
+                }
+                return null;
+            });
+            long elapsed = (System.nanoTime() - start) / 1_000_000;
+            if (elapsed > 100) {
+                log.warn("Subscription H2 batch flush slow: {}ms for {} items", elapsed, batch.size());
+            }
+        } catch (Throwable t) {
+            log.error("Subscription H2 batch flush failed for {} items", batch.size(), t);
+            for (SubFlushTask task : batch) {
+                try {
+                    if (task.type() == SubFlushTaskType.UPSERT) {
+                        storeSubscription(task.subscription());
+                    } else {
+                        delSubscription(task.subscription().getClientId(), task.subscription().getTopic());
+                    }
+                } catch (Throwable e) {
+                    log.error("Single-item subscription H2 flush fallback failed, clientId={}, topic={}",
+                            task.subscription().getClientId(), task.subscription().getTopic(), e);
+                }
+            }
+        }
     }
 
 }

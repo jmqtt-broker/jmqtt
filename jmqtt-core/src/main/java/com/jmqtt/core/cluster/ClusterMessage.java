@@ -20,14 +20,6 @@ public class ClusterMessage<T> implements Serializable {
 
     public enum EventType {
 
-        SESSION_CONNECT,
-
-        SESSION_DISCONNECT,
-
-        SUBSCRIBE_SYNC,
-
-        UNSUBSCRIBE_SYNC,
-
         MESSAGE_DISPATCH,
 
         RETAIN,

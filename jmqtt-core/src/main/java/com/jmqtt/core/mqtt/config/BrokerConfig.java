@@ -25,8 +25,8 @@ public class BrokerConfig {
     private int defaultKeepalive = 60;
     // 服务端能同时处理的非qos0最大消息数
     private Integer receiveMaximum = 65535;
-    // 服务端能处理的最大packet长度，默认256M，也是mqtt报文数据最大长度（可变头 + payload）
-    private Integer maximumPacketSize = 1024 * 1024 * 256;
+    // 服务端能处理的最大packet长度，默认10M，mqtt协议报文最大长度为256M
+    private Integer maximumPacketSize = 1024 * 1024 * 10;
     // 主题别名最大值
     private Integer topicAliasMaximum = 65535;
     // 服务端生成的clientId默认前缀
