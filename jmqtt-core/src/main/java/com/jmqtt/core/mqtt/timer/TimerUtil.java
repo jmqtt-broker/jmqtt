@@ -2,9 +2,6 @@ package com.jmqtt.core.mqtt.timer;
 
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
-import com.jmqtt.core.cluster.ClusterMessage;
-import com.jmqtt.core.cluster.JmqttCluster;
-import com.jmqtt.core.cluster.record.ClusterSessionRecord;
 import com.jmqtt.core.mqtt.JmqttContext;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.MessageHeader;
@@ -25,7 +22,6 @@ public class TimerUtil {
             String clientId = task.getData();
             log.info("session timeout, clientId: {}", clientId);
             JmqttContext.getSessionStore().clearSession(clientId, true);
-            JmqttCluster.broadcast(ClusterMessage.of(ClusterMessage.EventType.SESSION_DISCONNECT, ClusterSessionRecord.of(clientId, true)));
         });
         scheduler.registerHandler(TimerType.WILL, task -> {
             try {

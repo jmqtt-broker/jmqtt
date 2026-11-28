@@ -142,6 +142,9 @@ public class JmqttBroker {
         this.nettyServer.stop();
         this.messageDispatcher.stop();
         TimerUtil.stop();
+        if (this.sessionStore instanceof LocalSessionStore) {
+            ((LocalSessionStore) this.sessionStore).drainAndFlushAll();
+        }
         JmqttCluster.shutdown();
         log.info("Jmqtt broker shutdown!");
     }

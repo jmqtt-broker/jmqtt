@@ -60,6 +60,8 @@
 | 依赖 Hazelcast 自动 shutdown hook | 5.x 在 shutdown 期间仍投递消息，consumer 会崩溃 |
 | Hazelcast 分布式操作不 try-catch | shutdown 期间抛 `HazelcastInstanceNotActiveException` 导致线程崩溃 |
 | catch(Exception) | Hazelcast 在 shutdown hook 上抛的是 `AssertionError`；**用 `catch(Throwable)`** |
+| EntryListener 回调里再写 IMap | 会导致无限 EntryEvent 循环；**EntryListener 收到事件后只调 `storeSessionLocalOnly`** |
+| 在 EntryListener 回调里做耗时操作 | EntryListener 是 Hazelcast 内部线程，耗时会阻塞集群其他事件分发 |
 
 ### 2.5 其他
 
@@ -166,10 +168,10 @@ jmqtt-core/src/main/java/com/jmqtt/core/
 ├── JmqttBroker.java               ⭐ 启动入口
 ├── JmqttContext.java              ⭐ 静态上下文（所有单例从这里拿）
 ├── cluster/                       Hazelcast 集群
-│   ├── JmqttCluster.java          启停 + broadcast
+│   ├── JmqttCluster.java          启停 + sessionMap IMap + SessionEntryListener
 │   ├── ClusterConfig.java         seedNodes / port / nodeName
-│   ├── ClusterMessageDispatcher   消息收发
-│   ├── handler/                   集群消息处理器（6 个）
+│   ├── ClusterMessageDispatcher   消息收发（4 Handler，Session 已由 EntryListener 接管）
+│   ├── handler/                   集群消息处理器（4 个：Publish / Subscription / UnSubscription / Retain）
 │   └── seria/                     Kryo 序列化
 ├── config/JmqttConfig.java        顶层配置对象
 ├── netty/                         网络层（TCP/WS/SSL 四端口）
@@ -192,8 +194,8 @@ jmqtt-core/src/main/java/com/jmqtt/core/
     │   ├── dispatcher/MessageDispatcher.java
     │   └── resend/ReSendMessageService.java
     ├── store/
-    │   ├── SessionStore.java      ⭐ 会话存储接口
-    │   ├── LocalSessionStore.java   内存 + H2 实现
+    │   ├── SessionStore.java      ⭐ 会话存储接口（storeSession + storeSessionLocalOnly）
+    │   ├── LocalSessionStore.java   内存 + H2 + IMap 分层写入
     │   ├── MessageStore.java      ⭐ 遗嘱/保留消息
     │   └── persist/               LocalDB + Mapper + PO
     ├── subscribe/
@@ -229,6 +231,9 @@ jmqtt-core/src/main/java/com/jmqtt/core/
 - [ ] 分布式操作 try-catch Throwable 了吗？
 - [ ] 没有依赖自动 shutdown hook？
 - [ ] AtomicBoolean 并发关闭守卫加了吗？
+- [ ] EntryListener 回调里有没有再写 IMap？（**禁止**，会循环触发）
+- [ ] EntryListener 有没有过滤本节点的事件？（`brokerId == localNodeName` 跳过）
+- [ ] `storeSessionLocalOnly` 不写 IMap，只写 cache + H2？
 
 ### 6.4 改了 MessageDispatcher
 
@@ -267,6 +272,9 @@ jmqtt-core/src/main/java/com/jmqtt/core/
 | 7 | PUBREL 重发导致异常 PUBCOMP 逻辑 | PubRelCtrl 应该**直接发 PUBCOMP**，不做 release | releaseInboundMsg 返回 null → 跳过 release，直接 PUBCOMP |
 | 8 | Windows 上 H2 连接失败 | 硬编码路径 `/opt/jmqtt/jmqtt` | 改成本地相对路径 |
 | 9 | JVM 关闭顺序随机崩溃 | 禁用了 Hazelcast auto hook 但自己的 shutdown 顺序错 | JmqttBroker.shutdown()：netty → dispatcher → timer → hazelcast |
+| 10 | EntryListener 无限循环触发 | 回调里又调 IMap.put / IMap.remove | EntryListener 只调 `storeSessionLocalOnly`（不碰 IMap）+ 过滤本节点 brokerId |
+| 11 | 新增节点后 sessionCache 为空 | 只靠 IMap EntryListener 从 put 事件预热 cache，remove 事件不会还原 | getSession 查询顺序：cache → IMap → H2（H2 兜底读取） |
+| 12 | Session 广播风暴 | 多个节点同时重连，每个都 broadcast SESSION_CONNECT | 已废弃 broadcast，统一用 IMap EntryListener 自动同步 |
 
 ---
 

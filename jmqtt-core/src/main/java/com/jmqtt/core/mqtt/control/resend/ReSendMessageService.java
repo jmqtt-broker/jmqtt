@@ -13,49 +13,52 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.Collection;
 import java.util.concurrent.*;
-import java.util.concurrent.locks.LockSupport;
-import java.util.function.Function;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Slf4j
 public class ReSendMessageService {
 
-    private final Thread thread;
-    private boolean stoped = false;
+    private final Thread dispatcherThread;
+    private final AtomicBoolean stopped = new AtomicBoolean(false);
     private final BlockingQueue<String> clients = new LinkedBlockingQueue<>();
     private final SessionStore sessionStore;
     private final MessageStore messageStore;
 
     private final ExecutorService sendMessageExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
+    private static final int QUEUE_HIGH_WATERMARK = 10000;
+
     public ReSendMessageService(SessionStore sessionStore, MessageStore messageStore) {
         this.sessionStore = sessionStore;
         this.messageStore = messageStore;
-        this.thread = new Thread(new PutClient());
+        this.dispatcherThread = new Thread(new DispatcherLoop(), "ReSendMessageService-Dispatcher");
+        this.dispatcherThread.setDaemon(true);
     }
 
     public boolean put(String clientId) {
-        if (this.clients.size() > 10000) {
-            log.warn("ReSend message busy! the client queue size is over {}", 10000);
+        if (clients.size() > QUEUE_HIGH_WATERMARK) {
+            log.warn("ReSend message busy! client queue size = {}", clients.size());
             return false;
         }
-        return this.clients.offer(clientId);
+        return clients.offer(clientId);
     }
 
     public void wakeUp() {
-        LockSupport.unpark(thread);
+        dispatcherThread.interrupt();
     }
 
     public void start() {
-        thread.start();
+        dispatcherThread.start();
     }
 
     public void stop() {
-        if (!stoped) {
-            stoped = true;
+        if (stopped.compareAndSet(false, true)) {
+            dispatcherThread.interrupt();
+            sendMessageExecutor.shutdownNow();
         }
     }
 
-    public boolean dispatcherMessage(String clientId, Message message, Function<Message, MqttMessage> func) {
+    public boolean dispatcherMessage(String clientId, Message message, java.util.function.Function<Message, MqttMessage> func) {
         ClientSession clientSession = ClientManager.getClient(clientId);
         if (clientSession == null) {
             log.warn("offline again: {}", clientId);
@@ -65,90 +68,87 @@ public class ReSendMessageService {
         return clientSession.getCtx().writeAndFlush(mqttMessage).isSuccess();
     }
 
-    class ResendMessageTask implements Callable<Boolean> {
+    class ResendMessageTask implements Runnable {
 
         private final String clientId;
 
-        public ResendMessageTask(String clientId) {
+        ResendMessageTask(String clientId) {
             this.clientId = clientId;
         }
 
         @Override
-        public Boolean call() {
+        public void run() {
+            try {
+                resendAll();
+            } catch (Exception e) {
+                log.error("ReSendMessageService error, clientId={}", clientId, e);
+            }
+        }
 
-            // 入栈报文：未处理的pubRec报文
+        private void resendAll() {
+            ClientSession clientSession = ClientManager.getClient(clientId);
+            if (clientSession == null) {
+                return;
+            }
+
             Collection<Message> waitPubRecMsgs = sessionStore.getAllInboundMsg(clientId);
             if (CollUtil.isNotEmpty(waitPubRecMsgs)) {
-                for (Message waitPubRecMsg : waitPubRecMsgs) {
-                    if (!dispatcherMessage(clientId, waitPubRecMsg, message -> MessageUtil.getPubReplyMessage(message.getMsgId(), MqttMessageType.PUBREC, (byte) 0x00, null, true))) {
-                        log.warn("ReSendMessageService resend inflow error,{}", waitPubRecMsg);
+                for (Message msg : waitPubRecMsgs) {
+                    if (!dispatcherMessage(clientId, msg, m -> MessageUtil.getPubReplyMessage(m.getMsgId(), MqttMessageType.PUBREC, (byte) 0x00, null, true))) {
+                        log.warn("resend inbound PUBREC failed, clientId={}, msgId={}", clientId, msg.getMsgId());
                     }
                 }
             }
 
-            // 出栈报文-qos1,qos2第一阶段：
             Collection<Message> outflowMsgs = sessionStore.getAllOutboundMsg(clientId);
             if (CollUtil.isNotEmpty(outflowMsgs)) {
-                for (Message message : outflowMsgs) {
-                    if (!dispatcherMessage(clientId, message, msg -> MessageUtil.getPubMessage(msg, false))) {
-                        log.warn("ReSendMessageService resend outflow error,{}", message);
+                for (Message msg : outflowMsgs) {
+                    if (!dispatcherMessage(clientId, msg, m -> MessageUtil.getPubMessage(m, false))) {
+                        log.warn("resend outbound PUBLISH failed, clientId={}, msgId={}", clientId, msg.getMsgId());
                     }
                 }
             }
 
-            // 出栈报文-qos2第二阶段：
             Collection<Integer> qos2MsgIds = sessionStore.getAllOutboundSecMsgId(clientId);
             if (CollUtil.isNotEmpty(qos2MsgIds)) {
                 for (Integer msgId : qos2MsgIds) {
                     Message temp = new Message();
                     temp.setMsgId(msgId);
-                    if (!dispatcherMessage(clientId, temp, message ->
+                    if (!dispatcherMessage(clientId, temp, m ->
                             MessageUtil.getPubReplyMessage(msgId, MqttMessageType.PUBREL, (byte) 0x00, null, true))) {
-                        return false;
+                        log.warn("resend QoS2 PUBREL failed, clientId={}, msgId={}", clientId, msgId);
                     }
                 }
             }
 
-            /*if (!ClusterHelper.lightning()) {
-                // 出栈消息：离线消息，未分发的publish消息
-                Collection<Message> messages = sessionStore.getAllOfflineMsg(clientId);
-                if (CollUtil.isNotEmpty(messages)) {
-                    for (Message message : messages) {
-                        if (!dispatcherMessage(clientId, message, publishMqttMsg)) {
-                            return false;
-                        }
+            Collection<Message> offlineMsgs = sessionStore.getAllOfflineMsg(clientId);
+            if (CollUtil.isNotEmpty(offlineMsgs)) {
+                for (Message msg : offlineMsgs) {
+                    if (!dispatcherMessage(clientId, msg, m -> MessageUtil.getPubMessage(m, false))) {
+                        log.warn("resend offline PUBLISH failed, clientId={}, msgId={}", clientId, msg.getMsgId());
                     }
                 }
                 sessionStore.clearOfflineMsg(clientId);
-            }*/
-            return true;
+            }
         }
     }
 
-    class PutClient implements Runnable {
+    class DispatcherLoop implements Runnable {
         @Override
         public void run() {
-            while (!stoped) {
-                if (clients.isEmpty()) {
-                    LockSupport.park(thread);
-                }
-                String clientId = clients.poll();
-                ResendMessageTask resendMessageTask = new ResendMessageTask(clientId);
-                long start = System.currentTimeMillis();
+            while (!stopped.get()) {
                 try {
-                    Boolean rs = sendMessageExecutor.submit(resendMessageTask).get(2000, TimeUnit.MILLISECONDS);
-                    if (rs == null || !rs) {
-                        log.warn("ReSend message is interrupted,the client offline again,clientId={}", clientId);
+                    String clientId = clients.poll(500, TimeUnit.MILLISECONDS);
+                    if (clientId == null) {
+                        continue;
                     }
-                    long cost = System.currentTimeMillis() - start;
-                    log.debug("ReSend message clientId:{} cost time:{}", clientId, cost);
+                    sendMessageExecutor.submit(new ResendMessageTask(clientId));
+                } catch (InterruptedException e) {
+                    if (stopped.get()) {
+                        break;
+                    }
                 } catch (Exception e) {
-                    log.error("ReSend message failure,clientId:{}", clientId, e);
-                    try {
-                        Thread.sleep(1000);
-                    } catch (InterruptedException e1) {
-                        log.error("resend interrupted", e1);
-                    }
+                    log.error("ReSend dispatcher error", e);
                 }
             }
         }

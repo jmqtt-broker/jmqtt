@@ -6,6 +6,7 @@ import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.mqtt.JmqttContext;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.Subscription;
@@ -21,11 +22,9 @@ import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
-import java.util.Collection;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -36,6 +35,18 @@ public class LocalSessionStore implements SessionStore {
 
     public LocalSessionStore(SubscriptionMatcher subscriptionMatcher) {
         this.subscriptionMatcher = subscriptionMatcher;
+        startFlushThread();
+    }
+
+    private void startFlushThread() {
+        if (!flushRunning.compareAndSet(false, true)) {
+            return;
+        }
+        flushThread = new Thread(this::flushLoop, "jmqtt-session-h2-flush");
+        flushThread.setDaemon(true);
+        flushThread.start();
+        log.info("Session H2 batch flush thread started, batchSize={}, interval={}ms, queueCapacity={}",
+                H2_FLUSH_BATCH_SIZE, H2_FLUSH_INTERVAL_MS, H2_FLUSH_QUEUE_CAPACITY);
     }
 
     /**
@@ -50,6 +61,14 @@ public class LocalSessionStore implements SessionStore {
     private final Map<String, ConcurrentHashMap<Integer, Message>> outboundCache = new ConcurrentHashMap<>(128);
     private final Map<String, ConcurrentHashMap<Integer, Object>> outboundSecCache = new ConcurrentHashMap<>(128);
 
+    private static final int H2_FLUSH_BATCH_SIZE = 100;
+    private static final long H2_FLUSH_INTERVAL_MS = 50;
+    private static final int H2_FLUSH_QUEUE_CAPACITY = 8192;
+
+    private final BlockingQueue<SessionState> h2FlushQueue = new LinkedBlockingQueue<>(H2_FLUSH_QUEUE_CAPACITY);
+    private final AtomicBoolean flushRunning = new AtomicBoolean(false);
+    private Thread flushThread;
+
     @Override
     public SessionState getSession(String clientId) {
         if (StrUtil.isBlank(clientId)) {
@@ -57,14 +76,23 @@ public class LocalSessionStore implements SessionStore {
         }
         SessionState s = sessionCache.get(clientId);
         if (s == null) {
-            Session session = DB.getInstance().operate(sqlSession -> sqlSession.getMapper(SessionMapper.class).selectById(clientId));
-            if (session == null) {
-                return new SessionState(clientId, SessionState.StateEnum.NEVER_CONNECTED);
+            if (JmqttCluster.isClusterEnabled()) {
+                s = JmqttCluster.getSession(clientId);
+                if (s != null) {
+                    sessionCache.put(clientId, s);
+                    log.debug("getSession hit cluster IMap, clientId={}, brokerId={}", clientId, s.getBrokerId());
+                }
             }
-            s = new SessionState(session);
-            if (JmqttContext.isLocal(session.getBrokerId())) {
-                sessionCache.put(clientId, s);
+            if (s == null) {
+                Session session = DB.getInstance().operate(sqlSession -> sqlSession.getMapper(SessionMapper.class).selectById(clientId));
+                if (session != null) {
+                    s = new SessionState(session);
+                    sessionCache.put(clientId, s);
+                }
             }
+        }
+        if (s == null) {
+            s = new SessionState(clientId, SessionState.StateEnum.NEVER_CONNECTED);
         }
         return s;
     }
@@ -76,6 +104,37 @@ public class LocalSessionStore implements SessionStore {
 
     @Override
     public boolean storeSession(SessionState sessionState) {
+        String clientId = sessionState.getClientId();
+        boolean result = storeSessionLocalOnlyAsync(sessionState);
+        if (result && JmqttCluster.isClusterEnabled()) {
+            JmqttCluster.putSession(clientId, sessionState);
+        }
+        return result;
+    }
+
+    @Override
+    public boolean storeSessionLocalOnly(SessionState sessionState) {
+        String clientId = sessionState.getClientId();
+        Session session = buildPO(sessionState);
+        sessionCache.put(clientId, sessionState);
+        return DB.getInstance().operate(sqlSession -> sqlSession.getMapper(SessionMapper.class).insertOrUpdate(session));
+    }
+
+    @Override
+    public boolean storeSessionLocalOnlyAsync(SessionState sessionState) {
+        String clientId = sessionState.getClientId();
+        sessionCache.put(clientId, sessionState);
+        if (!flushRunning.get()) {
+            return storeSessionLocalOnly(sessionState);
+        }
+        if (!h2FlushQueue.offer(sessionState)) {
+            log.warn("H2 flush queue full ({}), fallback to sync write, clientId={}", H2_FLUSH_QUEUE_CAPACITY, clientId);
+            return storeSessionLocalOnly(sessionState);
+        }
+        return true;
+    }
+
+    private Session buildPO(SessionState sessionState) {
         String clientId = sessionState.getClientId();
         Session session = Session.builder().clientId(clientId)
                 .brokerId(sessionState.getBrokerId())
@@ -91,8 +150,86 @@ public class LocalSessionStore implements SessionStore {
         if (propertyMap != null) {
             session.setProperty(JSONUtil.toJsonStr(propertyMap));
         }
-        sessionCache.put(clientId, sessionState);
-        return DB.getInstance().operate(sqlSession -> sqlSession.getMapper(SessionMapper.class).insertOrUpdate(session));
+        return session;
+    }
+
+    private void flushLoop() {
+        log.info("H2 batch flush thread started.");
+        try {
+            while (flushRunning.get()) {
+                List<SessionState> batch = new ArrayList<>(H2_FLUSH_BATCH_SIZE);
+                SessionState first = h2FlushQueue.poll(H2_FLUSH_INTERVAL_MS, TimeUnit.MILLISECONDS);
+                if (first == null) {
+                    continue;
+                }
+                batch.add(first);
+                h2FlushQueue.drainTo(batch, H2_FLUSH_BATCH_SIZE - 1);
+                flushBatch(batch);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Throwable t) {
+            log.error("H2 batch flush loop crashed, restarting...", t);
+            if (flushRunning.get()) {
+                startFlushThread();
+            }
+        }
+        log.info("H2 batch flush thread exited, draining remaining {} items...", h2FlushQueue.size());
+        List<SessionState> remaining = new ArrayList<>();
+        h2FlushQueue.drainTo(remaining);
+        if (!remaining.isEmpty()) {
+            flushBatch(remaining);
+        }
+    }
+
+    private void flushBatch(List<SessionState> batch) {
+        if (batch.isEmpty()) {
+            return;
+        }
+        long start = System.nanoTime();
+        try {
+            DB.getInstance().operate(sqlSession -> {
+                SessionMapper mapper = sqlSession.getMapper(SessionMapper.class);
+                for (SessionState state : batch) {
+                    mapper.insertOrUpdate(buildPO(state));
+                }
+                return null;
+            });
+            long elapsed = (System.nanoTime() - start) / 1_000_000;
+            if (elapsed > 100) {
+                log.warn("H2 batch flush slow: {}ms for {} items", elapsed, batch.size());
+            }
+        } catch (Throwable t) {
+            log.error("H2 batch flush failed for {} items", batch.size(), t);
+            for (SessionState state : batch) {
+                try {
+                    storeSessionLocalOnly(state);
+                } catch (Throwable e) {
+                    log.error("Single-item H2 flush fallback failed, clientId={}", state.getClientId(), e);
+                }
+            }
+        }
+    }
+
+    public void drainAndFlushAll() {
+        if (!flushRunning.compareAndSet(true, false)) {
+            return;
+        }
+        if (flushThread != null) {
+            flushThread.interrupt();
+        }
+        try {
+            Thread.sleep(100);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        List<SessionState> remaining = new ArrayList<>();
+        h2FlushQueue.drainTo(remaining);
+        if (!remaining.isEmpty()) {
+            log.info("Draining {} remaining session states to H2 before shutdown.", remaining.size());
+            flushBatch(remaining);
+        }
+        log.info("H2 flush queue drained, shutdown complete.");
     }
 
     @Override

@@ -1,6 +1,6 @@
 # JMQTT 架构设计文档
 
-> 版本：v1.0 | 最后更新：2026-11-19
+> 版本：v1.1 | 最后更新：2026-11-28
 
 ## 1. 系统定位
 
@@ -8,8 +8,8 @@
 
 - **协议支持**：MQTT 3.1、MQTT 3.1.1、MQTT 5.0 三版本统一接入，按协议等级分流处理
 - **传输层**：TCP / WebSocket / SSL-TCP / SSL-WebSocket，四端口独立监听
-- **集群模式**：基于 Hazelcast，支持多节点消息转发、会话同步
-- **持久化**：内置 H2 文件数据库（MyBatis-Plus），会话/消息/订阅可持久化
+- **集群模式**：基于 Hazelcast，支持多节点消息转发、会话同步（Session 通过 IMap EntryListener 自动跨节点传播，无需手动 broadcast）
+- **持久化**：内置 H2 文件数据库（MyBatis-Plus），会话/消息/订阅可持久化；每个节点独立 H2，集群 EntryListener 保证各节点 session 数据一致性
 
 ---
 
@@ -396,11 +396,29 @@ CREATE TABLE schedule_task (
 │           │            │                          │           │            │
 │  ┌────────┴────────┐  │                          │  ┌────────┴────────┐  │
 │  │  MessageHandler │  │  Publish / Subscribe     │  │  MessageHandler │  │
-│  │  SessionHandler │  │  Session / Retain        │  │  SessionHandler │  │
-│  │  RetainHandler  │  │                          │  │  RetainHandler  │  │
+│  │  RetainHandler  │  │  / Retain (4 个)        │  │  RetainHandler  │  │
 │  └─────────────────┘  │                          │  └─────────────────┘  │
+│                        │                          │                        │
+│  ┌─────────────────┐  │   ┌──────────────────┐  │  ┌─────────────────┐  │
+│  │  sessionMap     │◄─┼───┤ Hazelcast IMap    │──┼►│  sessionMap     │  │
+│  │  (IMap)         │  │   │ EntryListener     │  │  │  (IMap)         │  │
+│  └────────┬────────┘  │   └──────────────────┘  │  └────────┬────────┘  │
+│           │ put/remove │                          │           │ put/remove │
+│  ┌────────┴────────┐  │                          │  ┌────────┴────────┐  │
+│  │  SessionEntry   │  │  自动跨节点事件           │  │  SessionEntry   │  │
+│  │  Listener       │──┼──────(Hazelcast 分发)────┼─►│  Listener       │  │
+│  └────────┬────────┘  │                          │  └────────┬────────┘  │
+│           │            │                          │           │            │
+│           ▼            │                          │           ▼            │
+│  storeSessionLocalOnly │                          │  storeSessionLocalOnly │
+│  (cache + H2 落盘)     │                          │  (cache + H2 落盘)     │
 └───────────────────────┘                          └───────────────────────┘
 ```
+
+**Session 同步机制说明**：
+- 旧方案：CONNECT/DISCONNECT 时手动调 `broadcast(SESSION_CONNECT)` → Topic → 其他节点 Handler → 再 `storeSession`（有循环写 IMap 风险 + 风暴）
+- **新方案**（当前）：节点 A `storeSession` → 本地 H2（同步）+ `sessionMap.put` → Hazelcast 自动触发 EntryListener → 节点 B/C 收到事件 → 过滤本节点 → `storeSessionLocalOnlyAsync`（只写 cache + 入 H2 flush 队列，不碰 IMap，不阻塞 Hazelcast 事件线程）→ `flushThread` 单线程批量 upsert（100 条/批，50ms 超时）
+- **好处**：零手动广播、无循环风险、EntryListener 微秒级返回不阻塞集群事件分发、H2 写从单条 2000×SQL 降到批量 20×batch、每个节点 H2 都有完整 session 数据供 Web 管理端查询
 
 ### 8.2 消息类型（ClusterMessage.EventType）
 
@@ -409,18 +427,16 @@ CREATE TABLE schedule_task (
 | PUBLISH | ClusterMessageRecord | 跨节点 PUBLISH |
 | SUBSCRIBE | ClusterMessageRecord | 订阅关系同步 |
 | UNSUBSCRIBE | ClusterMessageRecord | 取消订阅同步 |
-| SESSION_CONNECT | ClusterSessionRecord | 客户端连接（节点广播通知其他节点） |
-| SESSION_DISCONNECT | ClusterSessionRecord | 客户端断开 |
+| SESSION_CONNECT | ~~ClusterSessionRecord~~ | ⚠️ **已废弃**，由 IMap EntryListener 替代 |
+| SESSION_DISCONNECT | ~~ClusterSessionRecord~~ | ⚠️ **已废弃**，由 IMap EntryListener 替代 |
 | RETAIN | RetainMessageRecord | 保留消息跨节点同步 |
 
 ### 8.3 Handler 注册表
 
-每个 Node 启动时向 ClusterMessageDispatcher 注册 6 个 Handler：
+每个 Node 启动时向 ClusterMessageDispatcher 注册 **4 个** Handler（Session 相关已由 IMap EntryListener 接管）：
 - `PublishMessageHandler`
 - `SubscriptionHandler`
 - `UnSubscriptionHandler`
-- `SessionConnectHandler`
-- `SessionDisconnectHandler`
 - `RetainMessageHandler`
 
 ### 8.4 Unicast 消费线程批量设计
@@ -513,6 +529,122 @@ stop() 执行顺序:
   5. unicastQueue.destroy()    ← 销毁分布式队列（try-catch 兜底）
 ```
 
+### 8.5 Session EntryListener 跨节点同步
+
+#### 8.5.1 设计动机
+
+| 问题 | 旧方案（手动 broadcast） | 新方案（IMap EntryListener） |
+|------|------------------------|------------------------------|
+| 3 节点 2000 client 重连风暴 | 2000 Topic 消息 × 2 节点 × VT 处理 = 4000 VT | Hazelcast 自动分发 EntryEvent，无额外 VT 开销 |
+| 循环写 IMap 风险 | 其他节点收到 broadcast 后再 storeSession → 又 IMap.put → 又 broadcast | EntryListener 收到事件后调 `storeSessionLocalOnlyAsync`（**不碰 IMap**），零循环 |
+| EntryListener 阻塞集群线程 | N/A | EntryListener 只做 `cache.put + queue.offer`（微秒级），Hazelcast 事件线程立即释放 |
+| H2 写放大（同步单条 upsert） | 同 IMap 问题 | 异步批量 flush：2000 条 H2 写 → 20 次 batch upsert（100条/批），SQL 量降 100× |
+| 队列满降级 | N/A | `offer()` 失败降级为同步 `storeSessionLocalOnly`，数据零丢失 |
+| flush 线程崩溃 | N/A | `flushLoop` catch-all 后自动 `startFlushThread()` 自愈 |
+| 代码侵入 | Mqtt_3_4_connect、DisconnectCtrl、TimerUtil 三处都要加 broadcast | 仅 JmqttCluster 内注册 EntryListener，业务代码零感知 |
+
+#### 8.5.2 storeSession 分层写入
+
+```
+storeSession(SessionState)   — broker-A 本地 CONNECT/DISCONNECT 场景（同步，必须立即落盘）:
+  [1] storeSessionLocalOnly(SessionState)
+      ├── sessionCache.put(clientId, state)     // 本地内存 cache
+      └── LocalSessionMapper.insertOrUpdate()   // 本地 H2 落盘 ✅ Web 管理端可查
+  [2] JmqttCluster.sessionMap.put(clientId, state)  // Hazelcast IMap（真相源）
+      └── Hazelcast 自动跨节点分发 EntryEvent
+
+storeSessionLocalOnlyAsync(SessionState)   — broker-B/C EntryListener 场景（异步，批量 flush）:
+  [1] sessionCache.put(clientId, state)         // 立即返回（微秒级）
+  [2] h2FlushQueue.offer(state)                 // 有界队列 (容量 8192)
+      └── offer 失败 → 降级 storeSessionLocalOnly() 同步写
+      └── flushThread (单线程守护) 消费:
+          poll(50ms 或满 100 条) → DB.operate { mapper.insertOrUpdate × N } → commit
+          flush 超 100ms 打 warn 日志，失败降级单条重试
+```
+
+#### 8.5.3 SessionEntryListener 事件处理
+
+```java
+static class SessionEntryListener extends EntryAdapter<String, SessionState> {
+
+    // IMap.put (首次) 或 IMap.replace (状态更新) 触发
+    @Override
+    public void entryAdded(EntryEvent<String, SessionState> event) {
+        handleRemoteSession(event);
+    }
+
+    @Override
+    public void entryUpdated(EntryEvent<String, SessionState> event) {
+        handleRemoteSession(event);
+    }
+
+    // IMap.remove 触发 (cleanStart=true 或 TTL 过期)
+    @Override
+    public void entryRemoved(EntryEvent<String, SessionState> event) {
+        handleRemoteSessionRemoved(event);
+    }
+
+    private void handleRemoteSession(EntryEvent<String, SessionState> event) {
+        String clientId = event.getKey();
+        SessionState state = event.getValue();
+        // ⚠️ 过滤：本节点自己写的 IMap 事件跳过，避免自触发循环
+        if (JmqttContext.currentNodeName().equals(state.getBrokerId())) return;
+        // 非本节点：写本地 cache + 入 H2 flush 队列（不碰 IMap，不阻塞 Hazelcast 事件线程）
+        JmqttContext.getSessionStore().storeSessionLocalOnlyAsync(state);
+        // ONLINE 状态：踢掉本地同 clientId 的旧连接（Hazelcast 客户端重连场景）
+        if (state.getState() == SessionState.StateEnum.ONLINE) {
+            ClientManager.closeClientOnThisNode(clientId);
+        }
+    }
+
+    private void handleRemoteSessionRemoved(EntryEvent<String, SessionState> event) {
+        String clientId = event.getKey();
+        // 远端 clearSession 后，本地 ClientManager 也清掉
+        ClientManager.removeClientOnThisNode(clientId);
+    }
+}
+```
+
+#### 8.5.4 IMap 配置
+
+| 配置项 | 值 | 说明 |
+|--------|-----|------|
+| name | `jmqtt:session` | session IMap 名称 |
+| TTL | 86400s (24h) | 防止异常断开后 session 永久残留 |
+| MaxIdle | 未设置 | 由应用层 store/remove 精确控制，不依赖 Hazelcast idle 清理 |
+| 序列化 | Kryo (KryoSerializer) | SessionState 需实现 Kryo 序列化 |
+
+#### 8.5.5 集群 Session 生命周期完整流程
+
+```
+Client 连接 broker-A (CONNECT cleanStart=false):
+  ① broker-A storeSessionLocalOnly → cache A + H2 A (同步，立即落盘)
+  ② broker-A sessionMap.put(clientId, ONLINE) → Hazelcast 分发
+
+Broker-B EntryListener.entryAdded:
+  ③ broker-B handleRemoteSession: brokerId != localNode → storeSessionLocalOnlyAsync
+  ④ → cache B 立即写入 + h2FlushQueue.offer(state) 入队
+  ⑤ flushThread 批量消费 → H2 B batch upsert（IMap 不写，无循环）
+  ⑥ 若 sessionCache B 中已有同 clientId 的旧连接 → closeClientOnThisNode
+
+Client 断开 broker-A (DISCONNECT):
+  ⑦ broker-A storeSessionLocalOnly → cache A + H2 A (OFFLINE)
+  ⑧ broker-A sessionMap.put(clientId, OFFLINE) → Hazelcast 分发
+
+Broker-B EntryListener.entryUpdated:
+  ⑨ broker-B handleRemoteSession → storeSessionLocalOnlyAsync → cache B + 入队
+  ⑩ flushThread 批量消费 → H2 B (OFFLINE)
+
+Client 在 broker-A 上 Session Expire (cleanStart=true):
+  ⑪ broker-A clearSession(clientId, true)
+  ⑫ → sessionCache.remove(clientId) + H2 delete
+  ⑬ → sessionMap.remove(clientId) → Hazelcast 分发 EntryRemoved
+
+Broker-B EntryListener.entryRemoved:
+  ⑭ broker-B handleRemoteSessionRemoved → ClientManager.removeClientOnThisNode
+  ⑮ → 本地清理完毕
+```
+
 ---
 
 ## 9. 存储架构
@@ -526,25 +658,31 @@ stop() 执行顺序:
                          ▼                      ▼
                   LocalSessionStore       LocalMessageStore
                          │                      │
-                   ┌─────┴─────┐           ┌────┴─────┐
-                   ▼           ▼           ▼          ▼
+                   ┌─────┴───────┐         ┌────┴─────┐
+                   ▼             ▼         ▼          ▼
               ConcurrentHashMap  H2      ConcurrentHashMap  H2
               (QoS 过程消息)    (会话)   (保留消息)        (遗嘱消息)
+                       │             │
+                       │   storeSession() 分层写入
+                       │             │
+                       ▼             ▼
+                 sessionMap(IMap)   ← Hazelcast EntryListener 自动跨节点同步
+                 (分布式真相源 TTL=86400s)
 ```
 
 ### 9.2 数据存储策略
 
-| 数据 | 内存缓存 | H2 持久化 | 创建时机 | 清理时机 |
-|------|----------|----------|----------|----------|
-| 会话状态 | SessionState | Session (PO) | CONNECT | DISCONNECT / Session Expiry |
-| 订阅关系 | SubscriptionMatcher 树 | SubscriptionDO | SUBSCRIBE | UNSUBSCRIBE / 会话过期 |
-| QoS 1/2 Inflow | recCache | ❌ | PUBREC 后 | PUBREL 后 |
-| QoS 1 Outflow | sendCache | ❌ | PUBLISH 发出 | PUBACK 后 |
-| QoS 2 Outflow | sendCache + secTwoCache | ❌ | PUBLISH 发出 / PUBREL 发出 | PUBREC 后 / PUBCOMP 后 |
-| 离线消息 | ❌ | OfflineMessage | PUBLISH 时客户端离线 | 客户端重连上线 |
-| 遗嘱消息 | LocalMessageStore.willCache | WillMessage | CONNECT 时 | DISCONNECT / 遗嘱触发 |
-| 保留消息 | LocalMessageStore.retainCache | RetainMessage | PUBLISH retain=1 | 同 topic 覆盖 / 遗嘱触发 |
-| 定时任务 | ❌（时间轮内存） | ScheduleTask | TimerUtil.add | cancel / 执行完成 |
+| 数据 | 内存缓存 | H2 持久化 | IMap 分布式 | 创建时机 | 清理时机 |
+|------|----------|----------|------------|----------|----------|
+| 会话状态 | SessionState | Session (PO) | ✅ `sessionMap` TTL=86400s | CONNECT | DISCONNECT / Session Expiry / IMap TTL |
+| 订阅关系 | SubscriptionMatcher 树 | SubscriptionDO | ❌ | SUBSCRIBE | UNSUBSCRIBE / 会话过期 |
+| QoS 1/2 Inflow | recCache | ❌ | ❌ | PUBREC 后 | PUBREL 后 |
+| QoS 1 Outflow | sendCache | ❌ | ❌ | PUBLISH 发出 | PUBACK 后 |
+| QoS 2 Outflow | sendCache + secTwoCache | ❌ | ❌ | PUBLISH 发出 / PUBREL 发出 | PUBREC 后 / PUBCOMP 后 |
+| 离线消息 | ❌ | OfflineMessage | ❌ | PUBLISH 时客户端离线 | 客户端重连上线 |
+| 遗嘱消息 | LocalMessageStore.willCache | WillMessage | ❌ | CONNECT 时 | DISCONNECT / 遗嘱触发 |
+| 保留消息 | LocalMessageStore.retainCache | RetainMessage | ❌ | PUBLISH retain=1 | 同 topic 覆盖 / 遗嘱触发 |
+| 定时任务 | ❌（时间轮内存） | ScheduleTask | ❌ | TimerUtil.add | cancel / 执行完成 |
 
 ### 9.3 H2 连接
 

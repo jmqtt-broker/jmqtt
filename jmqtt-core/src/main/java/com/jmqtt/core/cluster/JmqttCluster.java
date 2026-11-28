@@ -5,10 +5,18 @@ import com.hazelcast.cluster.MembershipAdapter;
 import com.hazelcast.cluster.MembershipEvent;
 import com.hazelcast.collection.IQueue;
 import com.hazelcast.config.*;
+import com.hazelcast.core.EntryAdapter;
+import com.hazelcast.core.EntryEvent;
 import com.hazelcast.core.Hazelcast;
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.map.IMap;
 import com.jmqtt.core.cluster.seria.KryoSerializer;
+import com.jmqtt.core.mqtt.JmqttContext;
+import com.jmqtt.core.mqtt.helper.MessageUtil;
+import com.jmqtt.core.mqtt.helper.Reason;
+import com.jmqtt.core.mqtt.store.SessionState;
+import com.jmqtt.core.netty.session.ClientManager;
+import com.jmqtt.core.netty.session.ClientSession;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
@@ -22,6 +30,7 @@ public class JmqttCluster {
 
     private static final String BROADCAST_TOPIC = "jmqtt-broadcast";
     private static final String KEEPER_BROADCAST_TOPIC = "jmqtt-keeper-broadcast";
+    private static final String SESSION_IMAP_NAME = "jmqtt-session";
 
     private static final String INSTANCE_NAME = "instanceName";
     private static final String INSTANCE_ROLE = "instanceRole";
@@ -31,6 +40,8 @@ public class JmqttCluster {
     private static final AtomicBoolean SHUTTING_DOWN = new AtomicBoolean(false);
 
     private static final Map<String, Member> memberMap = new ConcurrentHashMap<>();
+
+    private static IMap<String, SessionState> sessionMap;
 
     private static ClusterMessageDispatcher clusterMessageDispatcher;
 
@@ -48,6 +59,8 @@ public class JmqttCluster {
         }
         String localBrokerId = config.getCurrentNodeName();
         createCluster(config);
+        sessionMap = CLUSTER.getMap(SESSION_IMAP_NAME);
+        sessionMap.addEntryListener(new SessionEntryListener(), true);
         clusterMessageDispatcher = new ClusterMessageDispatcher(localBrokerId, ClusterConfig.Role.keeper.equals(config.getRole()),
                 CLUSTER.getTopic(JmqttCluster.BROADCAST_TOPIC), CLUSTER.getTopic(JmqttCluster.KEEPER_BROADCAST_TOPIC), CLUSTER.getQueue(localBrokerId));
         clusterMessageDispatcher.start();
@@ -65,8 +78,10 @@ public class JmqttCluster {
             @Override
             public void memberRemoved(MembershipEvent event) {
                 Member m = event.getMember();
-                log.warn("member {} left cluster.", m);
-                memberMap.remove(m.getAttribute(INSTANCE_NAME));
+                String removedNodeName = m.getAttribute(INSTANCE_NAME);
+                log.warn("member {} left cluster, cleaning its sessions from IMap.", removedNodeName);
+                memberMap.remove(removedNodeName);
+                cleanupSessionsOfNode(removedNodeName);
             }
         });
         log.info("jmqtt cluster started, currentNodeName = {}, members = {}", config.getCurrentNodeName(), CLUSTER.getCluster().getMembers());
@@ -108,6 +123,11 @@ public class JmqttCluster {
             hazelcastConfig.addTopicConfig(broadcastTopic);
 
             hazelcastConfig.setProperty("hazelcast.shutdownhook.enabled", "false");
+
+            MapConfig sessionMapConfig = new MapConfig(SESSION_IMAP_NAME);
+            sessionMapConfig.setTimeToLiveSeconds(86400);
+            sessionMapConfig.setBackupCount(1);
+            hazelcastConfig.addMapConfig(sessionMapConfig);
 
             CLUSTER = Hazelcast.newHazelcastInstance(hazelcastConfig);
 
@@ -187,6 +207,109 @@ public class JmqttCluster {
 
     public static HazelcastInstance getCluster() {
         return CLUSTER;
+    }
+
+    public static IMap<String, SessionState> getSessionMap() {
+        return sessionMap;
+    }
+
+    public static boolean isClusterEnabled() {
+        return CLUSTER != null && sessionMap != null;
+    }
+
+    private static void cleanupSessionsOfNode(String brokerId) {
+        if (sessionMap == null || brokerId == null) {
+            return;
+        }
+        try {
+            sessionMap.entrySet().removeIf(e -> brokerId.equals(e.getValue().getBrokerId()));
+            log.info("Cleaned up sessions for departed node: {}", brokerId);
+        } catch (Exception e) {
+            log.warn("Failed to cleanup sessions for departed node: {}", brokerId, e);
+        }
+    }
+
+    public static void putSession(String clientId, SessionState sessionState) {
+        if (sessionMap != null && clientId != null && sessionState != null) {
+            try {
+                sessionMap.put(clientId, sessionState);
+            } catch (Exception e) {
+                log.debug("putSession to cluster IMap failed, clientId={}", clientId, e);
+            }
+        }
+    }
+
+    public static SessionState getSession(String clientId) {
+        if (sessionMap == null || clientId == null) {
+            return null;
+        }
+        try {
+            return sessionMap.get(clientId);
+        } catch (Exception e) {
+            log.debug("getSession from cluster IMap failed, clientId={}", clientId, e);
+            return null;
+        }
+    }
+
+    public static void removeSession(String clientId) {
+        if (sessionMap != null && clientId != null) {
+            try {
+                sessionMap.remove(clientId);
+            } catch (Exception e) {
+                log.debug("removeSession from cluster IMap failed, clientId={}", clientId, e);
+            }
+        }
+    }
+
+    static class SessionEntryListener extends EntryAdapter<String, SessionState> {
+
+        @Override
+        public void entryAdded(EntryEvent<String, SessionState> event) {
+            handleRemoteSession(event);
+        }
+
+        @Override
+        public void entryUpdated(EntryEvent<String, SessionState> event) {
+            handleRemoteSession(event);
+        }
+
+        @Override
+        public void entryRemoved(EntryEvent<String, SessionState> event) {
+            handleRemoteSessionRemoved(event);
+        }
+
+        private void handleRemoteSession(EntryEvent<String, SessionState> event) {
+            SessionState state = event.getValue();
+            if (state == null) {
+                return;
+            }
+            if (JmqttContext.currentNodeName().equals(state.getBrokerId())) {
+                return;
+            }
+            String clientId = event.getKey();
+            try {
+                JmqttContext.getSessionStore().storeSessionLocalOnlyAsync(state);
+            } catch (Exception e) {
+                log.warn("EntryListener storeSessionLocalOnlyAsync failed, clientId={}", clientId, e);
+            }
+            if (SessionState.StateEnum.ONLINE.equals(state.getState())) {
+                ClientSession local = ClientManager.getClient(clientId);
+                if (local != null) {
+                    log.info("[Cluster] client {} connected to remote broker {}, kicking local connection.", clientId, state.getBrokerId());
+                    MessageUtil.sendDisconnect(local, Reason.SESSION_TAKEN_OVER);
+                    JmqttContext.getSessionStore().clearSession(clientId, true);
+                }
+            }
+        }
+
+        private void handleRemoteSessionRemoved(EntryEvent<String, SessionState> event) {
+            String clientId = event.getKey();
+            try {
+                ClientManager.removeClient(clientId);
+            } catch (Exception e) {
+                log.warn("EntryListener removeClient failed, clientId={}", clientId, e);
+            }
+        }
     }
 
 }

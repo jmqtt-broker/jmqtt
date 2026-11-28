@@ -26,13 +26,15 @@ JmqttBroker.main(String[] args)
        ├─ [2] LocalDB.startDB() → 连接 H2，按需执行 jmqtt_local.sql
        ├─ [3] 初始化三大核心组件：
        │      new DefaultSubscriptionTreeMatcher()
-       │      new LocalSessionStore(matcher)
+       │      new LocalSessionStore(matcher)  ← 构造器内自动启动 H2 批量 flush 线程 (单线程守护)
        │      new LocalMessageStore()
        ├─ [4] MessageDispatcher(sessionStore, messageStore, matcher)
        │      └─ 内部创建 LinkedBlockingQueue + VT Executor + pollThread
        ├─ [5] JmqttCluster.start(clusterConfig) → Hazelcast.newHazelcastInstance()
        │      └─ 设置 System.setProperty("hazelcast.logging.type", "slf4j")
        │      └─ 设置 System.setProperty("hazelcast.shutdownhook.enabled", "false")
+       │      └─ sessionMap = hazelcastInstance.getMap("jmqtt:session")   ← Session 分布式存储
+       │      └─ sessionMap.addEntryListener(new SessionEntryListener())  ← ⭐ 跨节点 Session 同步
        ├─ [6] TimerUtil.start() → ScheduleTaskScheduler
        │      └─ Netty HashedWheelTimer(tick=150ms, wheelSize=512)
        │      └─ LocalDBScheduleTaskStorage.reload() 从 schedule_task 表恢复
@@ -58,7 +60,8 @@ JmqttBroker.shutdown()
   1. nettyServer.stop()       → 停止接收新连接，关闭 channel
   2. messageDispatcher.stop() → pollThread 退出
   3. TimerUtil.stop()         → scheduleTimer.stop()
-  4. JmqttCluster.shutdown()  → HazelcastInstance.shutdown()（try-catch Throwable）
+  4. sessionStore.drainAndFlushAll()  → 停 flushThread + 刷完 h2FlushQueue 剩余数据到 H2
+  5. JmqttCluster.shutdown()  → HazelcastInstance.shutdown()（try-catch Throwable）
 ```
 
 ---
@@ -182,6 +185,14 @@ Hazelcast 5.x 在 shutdown 期间仍会向 consumer 线程投递消息，处理�
 2. JmqttCluster.shutdown() 中 `AtomicBoolean` 守卫并发关闭
 3. 所有 Hazelcast 分布式对象操作 `try-catch Throwable`
 
+### 🔴 P0 — EntryListener 自触发循环
+
+`sessionMap.addEntryListener(SessionEntryListener)` 注册的回调**绝对禁止**再写 `sessionMap`。
+
+正确做法：EntryListener 收到远端事件后调 `storeSessionLocalOnly`（只写本地 cache + H2，不碰 IMap），且通过 `brokerId == localNodeName` 过滤本节点自己产生的事件。
+
+错误风险：如果 EntryListener 回调里调了 `storeSession`（会 IMap.put），会无限产生 EntryEvent → 回调 → 再 put 的循环。
+
 ### 🟡 P1 — ConcurrentHashMap 外层 entry 泄漏
 
 SessionStore 的缓存结构是 `Map<clientId, Map<msgId, Message>>`。内层 Map 会被清理，但外层 `clientId → 内层Map` 的 entry 如果不在 logout / session expiry 时 remove，会永久累积。
@@ -252,11 +263,11 @@ class TreeNode {
 
 ## 7. 存储层
 
-H2 文件数据库 + MyBatis-Plus，共 8 张表：
+H2 文件数据库 + MyBatis-Plus + Hazelcast IMap，共 8 张表 + 1 个分布式 IMap：
 
-| 表 | 说明 | 何时读写 |
-|----|------|---------|
-| jmqtt_session | 会话状态 | CONNECT / DISCONNECT / shutdown 恢复 |
+| 表 / 结构 | 说明 | 何时读写 |
+|-----------|------|---------|
+| jmqtt_session | 会话状态 | storeSession / storeSessionLocalOnly（本地 H2）；EntryListener 自动从 IMap 同步到各节点 H2 |
 | jmqtt_subscription | 订阅关系 | SUBSCRIBE / UNSUBSCRIBE / CONNECT 恢复 |
 | jmqtt_offline_message | 离线消息 | PUBLISH 时对方离线 / CONNECT 时拉取 |
 | jmqtt_will_message | 遗嘱消息 | CONNECT 时注册 / DISCONNECT clean 时删除 / 异常离线触发 |
@@ -264,6 +275,23 @@ H2 文件数据库 + MyBatis-Plus，共 8 张表：
 | jmqtt_broker | 集群节点信息 | 集群 join 时注册 |
 | broker_config | Broker 配置 | 预留 |
 | schedule_task | 定时任务 | TimerUtil 创建/取消/重启恢复 |
+| **IMap `jmqtt:session`** | SessionState 分布式真相源 | storeSession 分层写入的第二步；EntryListener 跨节点自动同步 |
+
+**Session 存储分层写入流程**：
+```
+storeSession(SessionState):
+  [1] storeSessionLocalOnly:
+      sessionCache.put(clientId, state)      // 本地内存（无 isLocal 限制，所有 clientId 都缓存）
+      LocalSessionMapper.insertOrUpdate()   // 本地 H2 落盘（Web 管理端直接查询）
+  [2] JmqttCluster.sessionMap.put(clientId, state)  // Hazelcast IMap
+      → Hazelcast 自动分发 EntryEvent → 其他节点 EntryListener → storeSessionLocalOnly
+```
+
+**getSession 查询优先级**：
+```
+cache → IMap → H2
+（cache miss 时先查 IMap，IMap 没有再查 H2 兜底，查到的结果回填 cache）
+```
 
 DDL：`jmqtt-core/src/main/resources/sql/jmqtt_local.sql`
 

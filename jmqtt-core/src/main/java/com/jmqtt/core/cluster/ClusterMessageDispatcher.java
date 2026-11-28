@@ -54,8 +54,6 @@ public class ClusterMessageDispatcher implements Control {
     }
 
     public void registerHandler() {
-        registerHandler(SessionConnectHandler.of());
-        registerHandler(SessionDisconnectHandler.of());
         registerHandler(PublishMessageHandler.of());
         registerHandler(SubscriptionHandler.of());
         registerHandler(UnSubscriptionHandler.of());

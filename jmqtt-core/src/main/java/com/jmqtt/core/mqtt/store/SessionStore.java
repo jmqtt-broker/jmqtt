@@ -2,6 +2,7 @@
 package com.jmqtt.core.mqtt.store;
 
 import cn.hutool.core.bean.BeanUtil;
+import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.store.persist.po.Session;
@@ -24,6 +25,14 @@ public interface SessionStore {
 
     boolean storeSession(SessionState sessionState);
 
+    default boolean storeSessionLocalOnly(SessionState sessionState) {
+        throw new UnsupportedOperationException();
+    }
+
+    default boolean storeSessionLocalOnlyAsync(SessionState sessionState) {
+        return storeSessionLocalOnly(sessionState);
+    }
+
     default void clearSession(String clientId, boolean cleanStart) {
         SessionState session = getSession(clientId);
         long onlineTime = session.getOnlineTime() != null ? session.getOnlineTime() : 0L;
@@ -45,6 +54,9 @@ public interface SessionStore {
             releaseInboundMsg(clientId, null);
             releaseOutboundMsg(clientId, null);
             releaseOutboundSecMsgId(clientId, null);
+            if (JmqttCluster.isClusterEnabled()) {
+                JmqttCluster.removeSession(clientId);
+            }
         } else {
             update.setState(SessionState.StateEnum.OFFLINE);
         }

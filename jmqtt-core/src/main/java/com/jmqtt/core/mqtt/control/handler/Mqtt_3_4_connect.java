@@ -2,8 +2,6 @@ package com.jmqtt.core.mqtt.control.handler;
 
 import cn.hutool.core.util.StrUtil;
 import com.jmqtt.core.cluster.ClusterConfig;
-import com.jmqtt.core.cluster.ClusterMessage;
-import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.exception.ConnectException;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
@@ -125,8 +123,6 @@ public class Mqtt_3_4_connect implements ConnectHandler {
         connectAck(ctx, sessionPresent, null).addListener(future -> {
             if (future.isSuccess()) {
                 log.info("[CONNECT success: {}] -> {} connect to this mqtt server", remoteAddress, clientId);
-                // 同步会话到其他节点
-                JmqttCluster.broadcast(ClusterMessage.of(ClusterMessage.EventType.SESSION_CONNECT, ss));
             }
         });
     }
