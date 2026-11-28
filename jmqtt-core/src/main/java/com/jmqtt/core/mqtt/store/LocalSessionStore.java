@@ -218,7 +218,7 @@ public class LocalSessionStore implements SessionStore {
         }
         long start = System.nanoTime();
         try {
-            DB.getInstance().operate(sqlSession -> {
+            DB.getInstance().batchOperate(sqlSession -> {
                 SessionMapper mapper = sqlSession.getMapper(SessionMapper.class);
                 for (SessionState state : batch) {
                     mapper.insertOrUpdate(buildPO(state));
@@ -590,7 +590,7 @@ public class LocalSessionStore implements SessionStore {
         }
         long start = System.nanoTime();
         try {
-            DB.getInstance().operate(sqlSession -> {
+            DB.getInstance().batchOperate(sqlSession -> {
                 SubscriptionMapper mapper = sqlSession.getMapper(SubscriptionMapper.class);
                 for (SubFlushTask task : batch) {
                     if (task.type() == SubFlushTaskType.UPSERT) {

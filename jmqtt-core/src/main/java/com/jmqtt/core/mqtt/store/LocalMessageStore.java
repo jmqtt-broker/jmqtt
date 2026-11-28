@@ -82,7 +82,7 @@ public class LocalMessageStore implements MessageStore {
         }
         long start = System.nanoTime();
         try {
-            DB.getInstance().operate(sqlSession -> {
+            DB.getInstance().batchOperate(sqlSession -> {
                 RetainMessageMapper mapper = sqlSession.getMapper(RetainMessageMapper.class);
                 for (RetainFlushTask task : batch) {
                     if (task.type() == RetainFlushTaskType.UPSERT) {

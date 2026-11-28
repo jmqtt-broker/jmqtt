@@ -158,4 +158,15 @@ public class DB {
         }
     }
 
+    public <R> R batchOperate(DBCallback<R> dbCallback) {
+        try (SqlSession sqlSession = this.sqlSessionFactory.openSession(org.apache.ibatis.session.ExecutorType.BATCH, false)) {
+            R result = dbCallback.operate(sqlSession);
+            sqlSession.commit();
+            sqlSession.clearCache();
+            return result;
+        } catch (Exception e) {
+            throw new RuntimeException("Batch DB operate failed", e);
+        }
+    }
+
 }
