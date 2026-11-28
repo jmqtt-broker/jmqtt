@@ -1,6 +1,6 @@
 # JMQTT 架构设计文档
 
-> 版本：v1.1 | 最后更新：2026-11-28
+> 版本：v1.2 | 最后更新：2026-11-28
 
 ## 1. 系统定位
 
@@ -399,23 +399,29 @@ CREATE TABLE schedule_task (
 │  │  RetainHandler  │  │  (共 2 个)               │  │  RetainHandler  │  │
 │  └─────────────────┘  │                          │  └─────────────────┘  │
 │                        │                          │                        │
-│  ┌─────────────────┐  │   ┌──────────────────┐  │  ┌─────────────────┐  │
-│  │  sessionMap     │◄─┼───┤ Hazelcast IMap    │──┼►│  sessionMap     │  │
-│  │  subscriptionMap│  │   │ EntryListener × 2 │  │  │  subscriptionMap│  │
-│  └────────┬────────┘  │   └──────────────────┘  │  └────────┬────────┘  │
-│           │ put/remove │                          │           │ put/remove │
-│  ┌────────┴────────┐  │                          │  ┌────────┴────────┐  │
-│  │  SessionEntry   │  │  自动跨节点事件           │  │  SessionEntry   │  │
-│  │  SubscriptionEntry│──┼──────(Hazelcast 分发)────┼─►│  SubscriptionEntry│  │
-│  │  Listener       │  │                          │  │  Listener       │  │
-│  └────────┬────────┘  │                          │  └────────┬────────┘  │
-│           │            │                          │           │            │
-│           ▼            │                          │           ▼            │
-│  本地 H2 (flush 队列)  │                          │  本地 H2 (flush 队列) │
-└───────────────────────┘                          └───────────────────────┘
+│  ┌────────────────────┴────────────────────┐    │  ┌────────────────────┴────────────────────┐
+│  │           Hazelcast IMap (4 张表)         │◄──┼──┤           Hazelcast IMap (4 张表)         │
+│  │                                          │    │  │                                          │
+│  │  sessionMap           key=clientId       │    │  │  sessionMap           key=clientId       │
+│  │  subscriptionMap      key=clientId:topic │    │  │  subscriptionMap      key=clientId:topic │
+│  │  subscriptionIndexMap key=clientId       │    │  │  subscriptionIndexMap key=clientId       │
+│  │  subscriptionBrokerIndexMap key=brokerId │    │  │  subscriptionBrokerIndexMap key=brokerId │
+│  │                                          │    │  │                                          │
+│  │  EntryListener × 2 (Session + Sub)       │    │  │  EntryListener × 2 (Session + Sub)       │
+│  └────────────────────┬────────────────────┘    │  └────────────────────┬────────────────────┘
+│           │ put/remove                            │           │ put/remove
+│  ┌────────┴────────┐                             │  ┌────────┴────────┐
+│  │  SessionEntry   │  自动跨节点事件              │  │  SubscriptionEntry│
+│  │  SubscriptionEntry│──(Hazelcast 分发)──────────┤─►│  Listener       │
+│  │  Listener       │                             │  └────────┬────────┘
+│  └────────┬────────┘                             │           │
+│           │                                      │           │
+│           ▼                                      │           ▼
+│  本地 H2 (3 个独立 flush 线程 + batchOperate)    │  本地 H2 (3 个独立 flush 线程 + batchOperate)
+└──────────────────────────────────────────────────┘  └──────────────────────────────────────────────────┘
 ```
 
-**核心同步机制**：Session 和 Subscription 均通过 IMap EntryListener 自动跨节点同步，完全废弃手动 Topic 广播。详见 §8.5 Session EntryListener 和 §8.6 Subscription EntryListener。
+**核心同步机制**：Session 和 Subscription 均通过 IMap EntryListener 自动跨节点同步，完全废弃手动 Topic 广播。Subscription 通过 2 张冗余索引 Map 实现 O(1) 聚合查询和 O(1) 成员清理。详见 §8.5 ~ §8.7。
 
 ### 8.2 消息类型（ClusterMessage.EventType）
 
@@ -553,8 +559,33 @@ storeSessionLocalOnlyAsync(SessionState)   — broker-B/C EntryListener 场景�
   [2] h2FlushQueue.offer(state)                 // 有界队列 (容量 8192)
       └── offer 失败 → 降级 storeSessionLocalOnly() 同步写
       └── flushThread (单线程守护) 消费:
-          poll(50ms 或满 100 条) → DB.operate { mapper.insertOrUpdate × N } → commit
+          两阶段批量: take() → drainTo(100) → poll(10ms) 等待窗口内更多消息
+          → DB.batchOperate(BATCH Executor + 单次 commit) { mapper.insertOrUpdate × N }
           flush 超 100ms 打 warn 日志，失败降级单条重试
+```
+
+**flushLoop 三阶段批量消费模式**（与 ClusterMessageDispatcher 同构）：
+
+```java
+// Phase 1: 无限阻塞等第一条，零 CPU 空转
+SessionState first = h2FlushQueue.take();
+List<SessionState> batch = new ArrayList<>(H2_FLUSH_BATCH_SIZE);
+batch.add(first);
+// Phase 1 drain: 捞 take 到达前已积压的
+h2FlushQueue.drainTo(batch, H2_FLUSH_BATCH_SIZE - 1);
+
+// Phase 2: 短窗口等新消息积压（攒批关键）
+SessionState next = h2FlushQueue.poll(H2_BATCH_WINDOW_MS, MILLISECONDS);
+if (next != null) {
+    batch.add(next);
+    h2FlushQueue.drainTo(batch, H2_FLUSH_BATCH_SIZE - batch.size());
+}
+// Phase 3: 真正批量提交（BATCH Executor + 单次 commit）
+DB.batchOperate(sqlSession -> {
+    SessionMapper mapper = sqlSession.getMapper(SessionMapper.class);
+    for (SessionState state : batch) mapper.insertOrUpdate(buildPO(state));
+    return null;
+});
 ```
 
 #### 8.5.3 SessionEntryListener 事件处理
@@ -608,6 +639,7 @@ static class SessionEntryListener extends EntryAdapter<String, SessionState> {
 | TTL | 86400s (24h) | 防止异常断开后 session 永久残留 |
 | MaxIdle | 未设置 | 由应用层 store/remove 精确控制，不依赖 Hazelcast idle 清理 |
 | 序列化 | Kryo (KryoSerializer) | SessionState 需实现 Kryo 序列化 |
+| 成员离开清理 | `Predicates.equal("brokerId", brokerId).removeAll()` | 分片并行过滤，O(匹配数) 删除，无需全量遍历 |
 
 #### 8.5.5 集群 Session 生命周期完整流程
 
@@ -701,29 +733,89 @@ Broker-B EntryListener.entryRemoved:
 }
 ```
 
-#### 8.6.4 subscriptionMap IMap 配置
+#### 8.6.4 三张 IMap 配置（主 Map + 2 张索引 Map）
 
-| 配置项 | 值 | 说明 |
-|--------|-----|------|
-| name | `jmqtt-subscription` | 与 `jmqtt-session` 并列 |
-| backup-count | 1 | 1 个备份 |
-| TTL | 无 | 订阅关系长期存在，直到客户端取消/离线或 cleanStart |
-| key | `"clientId:topic"` | 例如 `"client-001:home/temp"` |
-| value | `Subscription` | 完整 Subscription POJO，含 brokerId/qos/topic/clientId |
+| Map | Key | Value | 作用 | 清理方式 |
+|-----|-----|-------|------|----------|
+| `jmqtt-subscription` | `"clientId:topic"` | `Subscription` | **主 Map**，EntryListener 跨节点同步 + 精确增删 | 逐条 remove / batch clean |
+| `jmqtt-subscription-index` | `clientId` | `Set<topic>` | **正向索引**，O(1) 按 clientId 查全部订阅 | `remove(clientId)` 一把清 |
+| `jmqtt-subscription-broker-index` | `brokerId` | `Set<clientId>` | **反向索引**，O(1) 按 brokerId 清理（成员离开） | `remove(brokerId)` 一把清 |
 
-#### 8.6.5 H2 异步批量 flush（独立队列）
+**所有索引 Map 配置**：backup-count=1，无 TTL。主节点主动双写，Hazelcast 自动跨节点同步，EntryListener 回调**不碰索引 Map**（避免循环）。
 
-Subscription H2 flush 和 Session H2 flush **完全独立**（两个队列、两个 flush 线程），互不影响：
+**查询优先级**：先查索引 Map（O(1)），未命中或索引未初始化时降级主 Map Predicate/遍历。
 
-| 参数 | Subscription | Session |
-|------|--------------|---------|
-| 队列容量 | 65536 | 32768 |
-| 单批最大条数 | 200 | 100 |
-| flush 间隔 | 50ms | 50ms |
-| 线程名 | `jmqtt-sub-h2-flush` | `jmqtt-session-h2-flush` |
-| 失败降级 | 单条重试 upsert/delete | 单条重试 upsert |
+**双写链路**（以 `putSubscription(brokerId, clientId, topic)` 为例）：
+```
+① subscriptionMap.put("c1:t1", sub)                 ← 主 Map，触发跨节点 EntryEvent
+② subscriptionIndexMap.compute("c1", set.add("t1"))  ← 正向索引
+③ subscriptionBrokerIndexMap.compute("brokerA", set.add("c1"))  ← 反向索引
+```
 
-#### 8.6.6 完整生命周期
+#### 8.6.5 成员离开清理（broker 反向索引）
+
+节点 crash 时 Hazelcast `memberRemoved` 回调 → `cleanupSubscriptionsOfNode(brokerId)`：
+```java
+// O(1) 拿所有属于该 broker 的 clientId 集合
+Set<String> clientIds = subscriptionBrokerIndexMap.remove(brokerId);
+for (String clientId : clientIds) {
+    Set<String> topics = subscriptionIndexMap.remove(clientId);  // O(1)
+    for (String topic : topics) {
+        subscriptionMap.remove("clientId:topic");                // O(1)
+    }
+}
+// 三张表同步清理，无需全量遍历
+```
+
+Session 因为只有一张 Map，用 Predicate removeAll 更简洁：
+```java
+sessionMap.removeAll(Predicates.equal("brokerId", brokerId));  // 分片并行过滤
+```
+
+#### 8.6.6 H2 异步批量 flush（独立队列 + 线程自愈）
+
+三个独立的 flush 队列和守护 VirtualThread，互不影响：
+
+| 参数 | Session (`h2FlushQueue`) | Subscription (`subFlushQueue`) | Retain (`retainFlushQueue`) |
+|------|--------------------------|--------------------------------|-----------------------------|
+| 队列容量 | 8192 | 65536 | 4096 |
+| 单批最大条数 | `H2_FLUSH_BATCH_SIZE=100` | `SUB_FLUSH_BATCH_SIZE=200` | `RETAIN_FLUSH_BATCH_SIZE=50` |
+| BATCH_WINDOW_MS | `H2_BATCH_WINDOW_MS=10ms` | `SUB_BATCH_WINDOW_MS=10ms` | `RETAIN_BATCH_WINDOW_MS=50ms` |
+| 消费模式 | take + 两阶段批量 | take + 两阶段批量 | take + 两阶段批量 |
+| DB 写入 | `DB.batchOperate`（BATCH Executor + 单次 commit） | 同左 | 同左 |
+| 慢批次告警 | elapsed > 100ms 打 warn | 同左 | 同左 |
+| 批量失败降级 | 逐单同步重试 `storeSessionLocalOnly()` | 逐单同步重试 `storeSubscription()` / `delSubscription()` | 逐单同步重试 `storeRetainMessage()` / `clearRetainMessage()` |
+| 线程自愈 | catch-all + `startFlushThread()` 重启 | catch-all + `startSubFlushThread()` 重启 | catch-all + `startRetainFlushThread()` 重启 |
+
+**三阶段批量消费**（以 Subscription flush 为例）：
+```java
+// Phase 1: take() 无限阻塞，零 CPU 空转
+SubFlushTask first = subFlushQueue.take();
+List<SubFlushTask> batch = new ArrayList<>(SUB_FLUSH_BATCH_SIZE);
+batch.add(first);
+// Phase 1 drain: 捞 take 前已积压的
+subFlushQueue.drainTo(batch, SUB_FLUSH_BATCH_SIZE - 1);
+
+// Phase 2: poll(10ms) 短窗口攒批
+SubFlushTask next = subFlushQueue.poll(SUB_BATCH_WINDOW_MS, MILLISECONDS);
+if (next != null) {
+    batch.add(next);
+    subFlushQueue.drainTo(batch, SUB_FLUSH_BATCH_SIZE - batch.size());
+}
+// Phase 3: 真正批量提交
+DB.batchOperate(sqlSession -> {
+    SubscriptionMapper mapper = sqlSession.getMapper(SubscriptionMapper.class);
+    for (SubFlushTask task : batch) {
+        if (task.type() == SubFlushTaskType.UPSERT) mapper.upsert(...);
+        else mapper.delete(...);
+    }
+    return null;
+});
+```
+
+**优雅关闭**：`drainAndFlushAll()` 同时 drain Session + Subscription + Retain 三个队列，最后一次批量刷 H2。
+
+#### 8.6.7 完整生命周期
 
 **订阅**：
 ```
@@ -750,10 +842,22 @@ Subscription H2 flush 和 Session H2 flush **完全独立**（两个队列、两
 
 **cleanStart / 节点 crash 清理**：
 ```
-① cleanStart=true: clearSubscriptionAndSubTree → 删 matcher + clearSubscription(H2) + clearSubscriptionsOfClient(subscriptionMap.removeAll)
-② 节点 crash: Hazelcast memberRemoved → cleanupSubscriptionsOfNode → 遍历 subscriptionMap.removeIf(key, brokerId match)
+① cleanStart=true: clearSubscriptionAndSubTree → 删 matcher + clearSubscription(H2) + clearSubscriptionsOfClient(删除 subscriptionIndexMap 一把清 + 主 Map 逐个 remove)
+② 节点 crash: Hazelcast memberRemoved → cleanupSubscriptionsOfNode:
+   - Session: sessionMap.removeAll(Predicates.equal("brokerId", brokerId))  // 分片并行过滤
+   - Subscription: subscriptionBrokerIndexMap.remove(brokerId) → O(1) 拿 clientIds → 逐个删 index + 主 Map（三张表联动）
 ③ subscriptionMap.entryRemoved → 远端节点自动 unSubscribe + 清 matcher + H2 flush
 ```
+
+#### 8.6.8 已修复 Bug 清单
+
+| Bug | 位置 | 修复 |
+|-----|------|------|
+| **UnSubscribe 反向写入**：原取消订阅链路错误调用 `storeSubscription`（upsert）而非 `delSubscription`，导致 UNSUBSCRIBE 反而把订阅关系写回 H2 | `UnSubscribeCtrl` | 改为 matcher.unSubscribe + `delSubscriptionLocalOnlyAsync`（异步批量删 H2）+ `JmqttCluster.removeSubscription`（双删 IMap 三张表） |
+| **SessionStore 接口缺失**：JmqttCluster 改造后需要调用 `storeSubscriptionLocalOnlyAsync` / `delSubscriptionLocalOnlyAsync`，但 SessionStore 接口无此方法 | `SessionStore.java` | 新增 4 个 default 方法：`storeSessionLocalOnlyAsync`、`storeSubscriptionLocalOnlyAsync`、`delSubscriptionLocalOnlyAsync`、`clearSubscriptionsOfClient`，默认回退到同步实现 |
+| **flushBatch 伪批量**：原 flushBatch 内用 `DB.operate`（`openSession(autoCommit=true)`），for 循环内每条 SQL 立即提交——虽包在 lambda 里，本质还是逐条刷 H2 | `LocalSessionStore.flushBatch` / `LocalSessionStore.subFlushBatch` / `LocalMessageStore.retainFlushBatch` | 新增 `DB.batchOperate`：`openSession(BATCH, false)` + 手动 commit，三个 flushBatch 统一替换 |
+| **cleanup 全量遍历**：原 `cleanupSessionsOfNode` 和 `cleanupSubscriptionsOfNode` 均需 O(N) 全量 scan sessionMap / subscriptionMap | `JmqttCluster.java` | Session：`sessionMap.removeAll(Predicates.equal("brokerId", brokerId))` 分片并行过滤；Subscription：新增反向索引 `subscriptionBrokerIndexMap`，O(1) 拿 clientIds |
+| **flush 线程 CPU 空转**：原 flush 线程用 `poll(timeout)` 等待，队列空时定期唤醒检查（即使无消息） | 三个 flushLoop | 改为 `take()` 无限阻塞（零 CPU 唤醒）+ `drainTo` + `poll(短窗口)` 两阶段批量，与 ClusterMessageDispatcher 同构 |
 
 ---
 
@@ -776,8 +880,40 @@ Subscription H2 flush 和 Session H2 flush **完全独立**（两个队列、两
                        │   storeSession() 分层写入
                        │             │
                        ▼             ▼
-                 sessionMap(IMap)   ← Hazelcast EntryListener 自动跨节点同步
-                 (分布式真相源 TTL=86400s)
+           ┌────────────────────────────────────────┐
+           │        Hazelcast IMap (4 张表)           │
+           │                                          │
+           │  sessionMap           key=clientId       │
+           │  subscriptionMap      key=clientId:topic │
+           │  subscriptionIndexMap key=clientId       │
+           │  subscriptionBrokerIndexMap key=brokerId │
+           └────────────────────────────────────────┘
+                       │ EntryListener 自动跨节点同步
+                       │ 不碰索引 Map（避免循环）
+                       ▼
+           ┌────────────────────────────────────────┐
+           │  EntryListener 回调 (微秒级返回)          │
+           │  ┌────────────┐  ┌────────────┐       │
+           │  │ matcher    │  │ queue.offer │       │
+           │  │ .subscribe │  │  (有界队列)  │       │
+           │  └────────────┘  └──────┬─────┘       │
+           └─────────────────────────┼─────────────┘
+                                     │
+                                     ▼
+         ┌───────────────────────────┼───────────────────────────┐
+         ▼                           ▼                           ▼
+  Session flush               Subscription flush             Retain flush
+  (take + 2阶段批量)           (take + 2阶段批量)           (take + 2阶段批量)
+  100条/批  10ms窗口           200条/批  10ms窗口            50条/批  50ms窗口
+         │                           │                           │
+         └───────────────────────────┼───────────────────────────┘
+                                     ▼
+                          DB.batchOperate
+                  (MyBatis BATCH Executor
+                   + 单次 commit)
+                                     │
+                                     ▼
+                                   H2
 ```
 
 ### 9.2 数据存储策略
@@ -786,6 +922,8 @@ Subscription H2 flush 和 Session H2 flush **完全独立**（两个队列、两
 |------|----------|----------|------------|----------|----------|
 | 会话状态 | SessionState | Session (PO) | ✅ `sessionMap` TTL=86400s | CONNECT | DISCONNECT / Session Expiry / IMap TTL |
 | 订阅关系 | SubscriptionMatcher 树 | SubscriptionDO | ✅ `subscriptionMap` 无 TTL | SUBSCRIBE | UNSUBSCRIBE / cleanStart / 节点 crash 清理 |
+| 订阅正向索引 | ❌ | ❌ | ✅ `subscriptionIndexMap` key=clientId | putSubscription 双写 | removeSubscription / clearSubscriptionsOfClient |
+| 订阅反向索引 | ❌ | ❌ | ✅ `subscriptionBrokerIndexMap` key=brokerId | putSubscription 双写 | 节点 crash 清理 / removeSubscription |
 | QoS 1/2 Inflow | recCache | ❌ | ❌ | PUBREC 后 | PUBREL 后 |
 | QoS 1 Outflow | sendCache | ❌ | ❌ | PUBLISH 发出 | PUBACK 后 |
 | QoS 2 Outflow | sendCache + secTwoCache | ❌ | ❌ | PUBLISH 发出 / PUBREL 发出 | PUBREC 后 / PUBCOMP 后 |
@@ -794,7 +932,34 @@ Subscription H2 flush 和 Session H2 flush **完全独立**（两个队列、两
 | 保留消息 | LocalMessageStore.retainCache | RetainMessage | ❌ | PUBLISH retain=1 | 同 topic 覆盖 / 遗嘱触发 |
 | 定时任务 | ❌（时间轮内存） | ScheduleTask | ❌ | TimerUtil.add | cancel / 执行完成 |
 
-### 9.3 H2 连接
+### 9.3 DB.batchOperate — 真正批量
+
+原来的 `DB.operate` 内部是 `openSession(autoCommit=true)`，for 循环内每条 mapper 调用**立即自动提交**——虽包在一个 lambda 里，但本质还是逐条刷 H2。
+
+新增 `DB.batchOperate`：
+```java
+public <R> R batchOperate(DBCallback<R> dbCallback) {
+    try (SqlSession sqlSession = sqlSessionFactory.openSession(
+            ExecutorType.BATCH, false)) {       // BATCH + 非 auto-commit
+        R result = dbCallback.operate(sqlSession);
+        sqlSession.commit();                    // 一次提交所有攒的 SQL
+        sqlSession.clearCache();
+        return result;
+    }
+}
+```
+
+| 对比 | `DB.operate` | `DB.batchOperate` |
+|------|-------------|-------------------|
+| ExecutorType | SIMPLE | BATCH |
+| auto-commit | ✅ true | ❌ false |
+| commit 次数 | 每条 SQL 1 次 | **整个批次 1 次** |
+| H2 WAL 刷盘 | N 次独立事务 | 1 次批量事务 |
+| 使用场景 | 单条查询/写入 | flushBatch 批量刷盘 |
+
+**MyBatis BATCH 底层做了什么**：复用同一个 PreparedStatement，把参数 `addBatch()` 入队，`executeBatch()` 一次性提交。H2 的驱动会把它转成高效的内部批量协议；MySQL/PG 如果开了 `rewriteBatchedStatements=true`，会自动拼成 `INSERT INTO t VALUES (),( ),( )` 单条大 SQL。
+
+### 9.4 H2 连接
 
 ```
 jdbc:h2:file:/opt/jmqtt/jmqtt;AUTO_SERVER=true;MODE=MYSQL
@@ -895,7 +1060,7 @@ executor.submit(new AsyncDispatcher(batch));
 |------|------|------|------|
 | 1 | Session Expiry 定时器 | timer | TimerUtil 已有，业务集成待做 |
 | 2 | Will Delay 定时发送 | timer | TimerUtil.WILL handler 已有，业务集成待做 |
-| 3 | 集群消息转发完整链路 | cluster | Handler 已注册，转发逻辑部分完成 |
+| 3 | 集群跨节点 PUBLISH 转发 | cluster | `PublishMessageHandler` / `RetainMessageHandler` 已注册 Handler，转发逻辑部分完成；SUBSCRIBE/UNSUBSCRIBE/Session 同步已由 IMap EntryListener 完全接管，手动 Topic 广播已废弃 |
 | 4 | BrokerConfig 全量暴露到 jmqtt.yml | config | 大量参数仍硬编码 Java 默认值 |
 | 5 | Session 缓存内存条目主动清理 | store | 依赖会话过期 + 孤儿兜底扫描 |
 | 6 | 测试用例 | 全模块 | 无 src/test 目录 |
