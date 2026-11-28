@@ -4,6 +4,7 @@ import com.jmqtt.core.cluster.ClusterConfig;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
+import com.jmqtt.core.mqtt.helper.Reason;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
@@ -35,13 +36,13 @@ public class DisconnectCtrl extends BaseCtrl {
         ClientSession session = ClientManager.getClient(clientId);
         if (session != null) {
             MqttReasonCodeAndPropertiesVariableHeader header = (MqttReasonCodeAndPropertiesVariableHeader) mqttMessage.variableHeader();
-            if (session.isMqtt5() && header.reasonCode() == 0x04) {
+            if (session.isMqtt5() && header.reasonCode() == Reason.DISCONNECT_WITH_WILL_MESSAGE.getReasonCode()) {
                 // Disconnect with Will Message
                 // 客户端主动正常断开连接，但希望服务端发布遗嘱消息，默认情况下只有异常断开连接时才发布遗嘱
                 ctx.channel().attr(AttributeKey.valueOf("PUBLISH_WILL")).set(true);
             }
             ctx.close().addListener(future -> {
-                if (future.isSuccess()) {
+                if (future.isDone()) {
                     log.info("[DISCONNECT] -> {} disconnect mqtt server", clientId);
                 }
             });

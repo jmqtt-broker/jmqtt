@@ -185,7 +185,7 @@ public class MessageDispatcher implements Control {
             }
         } else {
             SessionState session = sessionStore.getSession(subscription.getClientId());
-            if (!SessionState.StateEnum.ONLINE.equals(session.getState())) {
+            if (SessionState.StateEnum.OFFLINE.equals(session.getState())) {
                 storeOffline(subscription.getClientId(), message);
             }
         }
@@ -195,7 +195,7 @@ public class MessageDispatcher implements Control {
         if (session.getCtx().channel().isActive()) {
             MqttPublishMessage publishMessage = MessageUtil.getPubMessage(message, false, subscription.getOption(), subscription.getClientId());
             session.getCtx().writeAndFlush(publishMessage).addListener(future -> {
-                if (!future.isSuccess() && subscription.getQos() > 0 && session.isMqtt5()) {
+                if (!future.isDone() && subscription.getQos() > 0 && session.isMqtt5()) {
                     ReceiveMaximumManager.releaseOutbound(session.getClientId());
                 }
             });

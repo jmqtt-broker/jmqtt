@@ -136,10 +136,7 @@ public class Mqtt_3_4_message implements MessageHandler {
     @Override
     public void dispatcherMessage(Message message) {
         messageStore.retainHandle(message);
-        byte[] payload = message.getPayload();
-        if (payload != null && payload.length > 0) {
-            messageDispatcher.accept(message);
-        }
+        messageDispatcher.accept(message);
     }
 
 }

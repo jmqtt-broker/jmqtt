@@ -6,6 +6,7 @@ import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
 import com.jmqtt.core.mqtt.control.handler.MessageHandler;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
+import com.jmqtt.core.mqtt.helper.Reason;
 import com.jmqtt.core.mqtt.helper.ReceiveMaximumManager;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.store.MessageStore;
@@ -38,12 +39,12 @@ public class PubRelCtrl extends BaseCtrl {
             if (message != null) {
                 ReceiveMaximumManager.releaseInbound(clientId);
                 MessageHandler handler = messageHandlerMap.get(ChannelUtil.getVersion(ctx.channel()).byteValue());
-                MqttMessage pubComMessage = MessageUtil.getPubReplyMessage(msgId, MqttMessageType.PUBCOMP, (byte) 0x00, null, false);
+                MqttMessage pubComMessage = MessageUtil.getPubReplyMessage(msgId, MqttMessageType.PUBCOMP, Reason.SUCCESS.getReasonCode(), null, false);
                 ctx.writeAndFlush(pubComMessage);
                 handler.dispatcherMessage(message);
             } else {
                 // 重发pubCom, 不转发消息、不释放配额
-                MqttMessage pubComMessage = MessageUtil.getPubReplyMessage(msgId, MqttMessageType.PUBCOMP, (byte) 0x00, null, true);
+                MqttMessage pubComMessage = MessageUtil.getPubReplyMessage(msgId, MqttMessageType.PUBCOMP, Reason.SUCCESS.getReasonCode(), null, true);
                 ctx.writeAndFlush(pubComMessage);
                 log.warn("pubRelMessage error, the message is not exist,clientId={},messageId={}.", clientId, msgId);
             }

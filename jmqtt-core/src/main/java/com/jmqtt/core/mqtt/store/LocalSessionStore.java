@@ -7,7 +7,6 @@ import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.jmqtt.core.cluster.JmqttCluster;
-import com.jmqtt.core.mqtt.JmqttContext;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
@@ -23,7 +22,10 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.*;
-import java.util.concurrent.*;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
@@ -42,9 +44,7 @@ public class LocalSessionStore implements SessionStore {
         if (!flushRunning.compareAndSet(false, true)) {
             return;
         }
-        flushThread = new Thread(this::flushLoop, "jmqtt-session-h2-flush");
-        flushThread.setDaemon(true);
-        flushThread.start();
+        flushThread = Thread.startVirtualThread(this::flushLoop);
         log.info("Session H2 batch flush thread started, batchSize={}, interval={}ms, queueCapacity={}",
                 H2_FLUSH_BATCH_SIZE, H2_FLUSH_INTERVAL_MS, H2_FLUSH_QUEUE_CAPACITY);
         startSubFlushThread();
@@ -54,9 +54,7 @@ public class LocalSessionStore implements SessionStore {
         if (!subFlushRunning.compareAndSet(false, true)) {
             return;
         }
-        subFlushThread = new Thread(this::subFlushLoop, "jmqtt-sub-h2-flush");
-        subFlushThread.setDaemon(true);
-        subFlushThread.start();
+        subFlushThread = Thread.startVirtualThread(this::subFlushLoop);
         log.info("Subscription H2 batch flush thread started, batchSize={}, interval={}ms, queueCapacity={}",
                 SUB_FLUSH_BATCH_SIZE, SUB_FLUSH_INTERVAL_MS, SUB_FLUSH_QUEUE_CAPACITY);
     }
@@ -89,8 +87,10 @@ public class LocalSessionStore implements SessionStore {
     private final AtomicBoolean subFlushRunning = new AtomicBoolean(false);
     private Thread subFlushThread;
 
-    enum SubFlushTaskType { UPSERT, DELETE }
-    record SubFlushTask(SubFlushTaskType type, Subscription subscription) {}
+    enum SubFlushTaskType {UPSERT, DELETE}
+
+    record SubFlushTask(SubFlushTaskType type, Subscription subscription) {
+    }
 
     @Override
     public SessionState getSession(String clientId) {
@@ -129,7 +129,7 @@ public class LocalSessionStore implements SessionStore {
     public boolean storeSession(SessionState sessionState) {
         String clientId = sessionState.getClientId();
         boolean result = storeSessionLocalOnlyAsync(sessionState);
-        if (result && JmqttCluster.isClusterEnabled()) {
+        if (result && JmqttCluster.isClusterEnabled() && !SessionState.StateEnum.NEVER_CONNECTED.equals(sessionState.getState())) {
             JmqttCluster.putSession(clientId, sessionState);
         }
         return result;

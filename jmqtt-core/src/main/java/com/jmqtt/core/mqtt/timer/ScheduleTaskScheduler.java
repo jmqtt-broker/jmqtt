@@ -31,11 +31,7 @@ public class ScheduleTaskScheduler implements Control {
 
     public ScheduleTaskScheduler(ScheduleTaskStorage storage) {
         this.storage = storage;
-        this.wheelTimer = new HashedWheelTimer(r -> {
-            Thread t = new Thread(r, "jmqtt-schedule-wheel");
-            t.setDaemon(true);
-            return t;
-        }, 150, TimeUnit.MILLISECONDS, 512);
+        this.wheelTimer = new HashedWheelTimer(r -> Thread.ofVirtual().unstarted(r), 150, TimeUnit.MILLISECONDS, 512);
     }
 
     public void registerHandler(TimerType type, TaskHandler handler) {

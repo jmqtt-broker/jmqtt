@@ -5,6 +5,7 @@ import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
+import com.jmqtt.core.mqtt.helper.Reason;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
@@ -35,10 +36,10 @@ public class PubRecCtrl extends BaseCtrl {
         if (message != null) {
             sessionStore.cacheOutboundSecMsgId(clientId, messageId);
             log.debug("pubRec message,clientId={},msgId={}", clientId, messageId);
-            MqttMessage pubRelMessage = MessageUtil.getPubReplyMessage(messageId, MqttMessageType.PUBREL, (byte) 0x00, null, false);
+            MqttMessage pubRelMessage = MessageUtil.getPubReplyMessage(messageId, MqttMessageType.PUBREL, Reason.SUCCESS.getReasonCode(), null, false);
             ctx.writeAndFlush(pubRelMessage);
         } else {
-            MqttMessage pubRelMessage = MessageUtil.getPubReplyMessage(messageId, MqttMessageType.PUBREL, (byte) 0x00, null, true);
+            MqttMessage pubRelMessage = MessageUtil.getPubReplyMessage(messageId, MqttMessageType.PUBREL, Reason.SUCCESS.getReasonCode(), null, true);
             ctx.writeAndFlush(pubRelMessage);
             log.debug("pubRec message,clientId={},msgId={},outbound msg not found (may be duplicate)", clientId, messageId);
         }

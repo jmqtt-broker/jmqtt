@@ -1,7 +1,9 @@
 package com.jmqtt.core.mqtt.control.resend;
 
 import cn.hutool.core.collection.CollUtil;
+import com.jmqtt.core.common.Control;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
+import com.jmqtt.core.mqtt.helper.Reason;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
@@ -12,14 +14,16 @@ import io.netty.handler.codec.mqtt.MqttMessageType;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Collection;
-import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.function.Function;
 
 @Slf4j
-public class ReSendMessageService {
+public class ReSendMessageService implements Control {
 
     private final Thread dispatcherThread;
-    private final AtomicBoolean stopped = new AtomicBoolean(false);
     private final BlockingQueue<String> clients = new LinkedBlockingQueue<>();
     private final SessionStore sessionStore;
     private final MessageStore messageStore;
@@ -31,8 +35,8 @@ public class ReSendMessageService {
     public ReSendMessageService(SessionStore sessionStore, MessageStore messageStore) {
         this.sessionStore = sessionStore;
         this.messageStore = messageStore;
-        this.dispatcherThread = new Thread(new DispatcherLoop(), "ReSendMessageService-Dispatcher");
-        this.dispatcherThread.setDaemon(true);
+        this.dispatcherThread = Thread.ofVirtual().unstarted(new DispatcherLoop());
+        start();
     }
 
     public boolean put(String clientId) {
@@ -43,29 +47,25 @@ public class ReSendMessageService {
         return clients.offer(clientId);
     }
 
-    public void wakeUp() {
-        dispatcherThread.interrupt();
-    }
-
+    @Override
     public void start() {
         dispatcherThread.start();
     }
 
+    @Override
     public void stop() {
-        if (stopped.compareAndSet(false, true)) {
-            dispatcherThread.interrupt();
-            sendMessageExecutor.shutdownNow();
-        }
+        dispatcherThread.interrupt();
+        sendMessageExecutor.shutdownNow();
     }
 
-    public boolean dispatcherMessage(String clientId, Message message, java.util.function.Function<Message, MqttMessage> func) {
+    public boolean dispatcherMessage(String clientId, Message message, Function<Message, MqttMessage> func) {
         ClientSession clientSession = ClientManager.getClient(clientId);
         if (clientSession == null) {
             log.warn("offline again: {}", clientId);
             return false;
         }
         MqttMessage mqttMessage = func.apply(message);
-        return clientSession.getCtx().writeAndFlush(mqttMessage).isSuccess();
+        return clientSession.getCtx().writeAndFlush(mqttMessage).isDone();
     }
 
     class ResendMessageTask implements Runnable {
@@ -94,7 +94,7 @@ public class ReSendMessageService {
             Collection<Message> waitPubRecMsgs = sessionStore.getAllInboundMsg(clientId);
             if (CollUtil.isNotEmpty(waitPubRecMsgs)) {
                 for (Message msg : waitPubRecMsgs) {
-                    if (!dispatcherMessage(clientId, msg, m -> MessageUtil.getPubReplyMessage(m.getMsgId(), MqttMessageType.PUBREC, (byte) 0x00, null, true))) {
+                    if (!dispatcherMessage(clientId, msg, m -> MessageUtil.getPubReplyMessage(m.getMsgId(), MqttMessageType.PUBREC, Reason.SUCCESS.getReasonCode(), null, true))) {
                         log.warn("resend inbound PUBREC failed, clientId={}, msgId={}", clientId, msg.getMsgId());
                     }
                 }
@@ -115,7 +115,7 @@ public class ReSendMessageService {
                     Message temp = new Message();
                     temp.setMsgId(msgId);
                     if (!dispatcherMessage(clientId, temp, m ->
-                            MessageUtil.getPubReplyMessage(msgId, MqttMessageType.PUBREL, (byte) 0x00, null, true))) {
+                            MessageUtil.getPubReplyMessage(msgId, MqttMessageType.PUBREL, Reason.SUCCESS.getReasonCode(), null, true))) {
                         log.warn("resend QoS2 PUBREL failed, clientId={}, msgId={}", clientId, msgId);
                     }
                 }
@@ -136,19 +136,15 @@ public class ReSendMessageService {
     class DispatcherLoop implements Runnable {
         @Override
         public void run() {
-            while (!stopped.get()) {
+            while (!Thread.currentThread().isInterrupted()) {
                 try {
-                    String clientId = clients.poll(500, TimeUnit.MILLISECONDS);
-                    if (clientId == null) {
-                        continue;
-                    }
+                    String clientId = clients.take();
                     sendMessageExecutor.submit(new ResendMessageTask(clientId));
                 } catch (InterruptedException e) {
-                    if (stopped.get()) {
-                        break;
-                    }
+                    log.info("ReSendMessageService dispatcher interrupted", e);
+                    break;
                 } catch (Exception e) {
-                    log.error("ReSend dispatcher error", e);
+                    log.warn("ReSend dispatcher error", e);
                 }
             }
         }

@@ -112,7 +112,6 @@ public class ConnectCtrl extends BaseCtrl {
 
     private void reconnectAndSendUnConfirmMessage(String clientId) {
         this.reSendMessageService.put(clientId);
-        this.reSendMessageService.wakeUp();
     }
 
 }

@@ -8,6 +8,7 @@ import com.jmqtt.core.mqtt.helper.TopicAliasManager;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.MessageHeader;
 import com.jmqtt.core.mqtt.store.MessageStore;
+import com.jmqtt.core.mqtt.store.SessionState;
 import com.jmqtt.core.mqtt.store.SessionStore;
 import com.jmqtt.core.mqtt.timer.TimerType;
 import com.jmqtt.core.mqtt.timer.TimerUtil;
@@ -52,7 +53,7 @@ public class DefaultChannelEventListener implements ChannelEventListener {
                     // 收到DISCONNECT报文而断开的连接属于正常断开，不发送遗嘱消息，仅异常断开的连接发送遗嘱消息
                     if (session.publishWill()) {
                         // 正常断开连接，但是收到的DISCONNECT中ReasonCode为0x04，表示客户端希望即使是正常断开也需要发布遗嘱
-                        // publishWill(session);
+                        publishWill(session);
                     } else {
                         messageStore.clearWillAndWillRetain(clientId);
                     }
@@ -99,19 +100,11 @@ public class DefaultChannelEventListener implements ChannelEventListener {
             sessionStore.clearSession(clientId, true);
         } else {
             TimerUtil.add(TimerType.SESSION.name() + "_" + clientId, TimerType.SESSION, clientSession.timeoutSecond(), clientId);
+            SessionState session = sessionStore.getSession(clientId);
+            session.setState(SessionState.StateEnum.OFFLINE);
+            session.setOfflineTime(System.currentTimeMillis());
+            sessionStore.storeSession(session);
         }
-        // SessionState sessionState = new SessionState(SessionState.StateEnum.OFFLINE, System.currentTimeMillis(), clientSession.getVersion());
-        // SessionState exist = BrokerContext.getSessionStore().getSession(clientId);
-        // if (exist != null) {
-        // sessionState.setClientId(clientId);
-        // sessionState.setPropertyMap(exist.getPropertyMap());
-        // sessionState.setAddress(exist.getAddress());
-        // sessionState.setOnlineTime(exist.getOnlineTime());
-        // sessionState.setCleanStart(exist.getCleanStart());
-        // sessionState.setKeepalive(exist.getKeepalive());
-        // sessionStore.storeSession(sessionState);
-        // ClusterHelper.sendSessionToCluster(sessionState);
-        // }
     }
 
     @Override
