@@ -56,6 +56,7 @@ public class ClusterMessageDispatcher implements Control {
     public void registerHandler() {
         registerHandler(PublishMessageHandler.of());
         registerHandler(RetainMessageHandler.of());
+        registerHandler(RetainBatchMessageHandler.of());
     }
 
     private void registerHandler(ClusterMessageHandler<?> handler) {

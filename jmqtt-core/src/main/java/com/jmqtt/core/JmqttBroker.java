@@ -10,6 +10,7 @@ import com.jmqtt.core.mqtt.auth.DefaultJmqttAuth;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.control.*;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
+import com.jmqtt.core.mqtt.control.dispatcher.RetainDispatcher;
 import com.jmqtt.core.mqtt.store.LocalMessageStore;
 import com.jmqtt.core.mqtt.store.LocalSessionStore;
 import com.jmqtt.core.mqtt.store.MessageStore;
@@ -71,6 +72,7 @@ public class JmqttBroker {
         this.jmqttAuth = new DefaultJmqttAuth();
         // 初始化消息分发器
         this.messageDispatcher = new MessageDispatcher(this.sessionStore, this.messageStore, this.subscriptionMatcher);
+        RetainDispatcher.init(this.messageStore);
         // 初始化netty服务
         this.channelEventListener = new DefaultChannelEventListener(this.sessionStore, this.messageStore, this.messageDispatcher);
         this.nettyServer = new NettyServer(jmqttConfig.getNetty(), this.channelEventListener);
@@ -131,6 +133,8 @@ public class JmqttBroker {
         JmqttCluster.start(this.jmqttConfig.getCluster());
         // 启动消息分发器
         this.messageDispatcher.start();
+        // 启动 retain 消息异步分发器
+        RetainDispatcher.getInstance().start();
         // 调度任务管理
         TimerUtil.start();
         // 启动网络通信
@@ -141,6 +145,7 @@ public class JmqttBroker {
     public void shutdown() {
         this.nettyServer.stop();
         this.messageDispatcher.stop();
+        RetainDispatcher.getInstance().stop();
         TimerUtil.stop();
         if (this.sessionStore instanceof LocalSessionStore) {
             ((LocalSessionStore) this.sessionStore).drainAndFlushAll();

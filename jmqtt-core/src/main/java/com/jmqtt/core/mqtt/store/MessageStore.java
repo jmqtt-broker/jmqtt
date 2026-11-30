@@ -4,6 +4,7 @@ package com.jmqtt.core.mqtt.store;
 import com.jmqtt.core.cluster.ClusterMessage;
 import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.cluster.record.RetainMessageRecord;
+import com.jmqtt.core.mqtt.control.dispatcher.RetainDispatcher;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.MessageHeader;
 
@@ -108,19 +109,22 @@ public interface MessageStore {
 
     default void retainHandle(Message message) {
         boolean retain = (boolean) message.getHeader(MessageHeader.RETAIN);
-        if (retain) {
-            Thread.startVirtualThread(() -> {
-                int qos = (int) message.getHeader(MessageHeader.QOS);
-                byte[] payload = message.getPayload();
-                String topic = (String) message.getHeader(MessageHeader.TOPIC);
-                if (qos == 0 || payload == null || payload.length == 0) {
-                    clearRetainMessageLocalOnlyAsync(topic);
-                    JmqttCluster.broadcast(ClusterMessage.of(ClusterMessage.EventType.RETAIN, RetainMessageRecord.of(topic, null)));
-                } else {
-                    storeRetainMessageLocalOnlyAsync(topic, message);
-                    JmqttCluster.broadcast(ClusterMessage.of(ClusterMessage.EventType.RETAIN, RetainMessageRecord.of(topic, message)));
-                }
-            });
+        if (!retain) {
+            return;
+        }
+        int qos = (int) message.getHeader(MessageHeader.QOS);
+        byte[] payload = message.getPayload();
+        String topic = (String) message.getHeader(MessageHeader.TOPIC);
+        if (qos == 0 || payload == null || payload.length == 0) {
+            if (!RetainDispatcher.acceptClearRetain(topic)) {
+                clearRetainMessageLocalOnlyAsync(topic);
+                JmqttCluster.broadcast(ClusterMessage.of(ClusterMessage.EventType.RETAIN, RetainMessageRecord.of(topic, null)));
+            }
+        } else {
+            if (!RetainDispatcher.acceptStoreRetain(topic, message)) {
+                storeRetainMessageLocalOnlyAsync(topic, message);
+                JmqttCluster.broadcast(ClusterMessage.of(ClusterMessage.EventType.RETAIN, RetainMessageRecord.of(topic, message)));
+            }
         }
     }
 

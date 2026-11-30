@@ -165,8 +165,10 @@ public class MessageDispatcher implements Control {
                         }
                         if ((boolean) message.getHeader(MessageHeader.RETAIN)) {
                             String topic = (String) message.getHeader(MessageHeader.TOPIC);
-                            messageStore.clearRetainMessage(topic);
-                            JmqttCluster.broadcast(ClusterMessage.of(ClusterMessage.EventType.RETAIN, RetainMessageRecord.of(topic, null)));
+                            if (!RetainDispatcher.acceptClearRetain(topic)) {
+                                messageStore.clearRetainMessage(topic);
+                                JmqttCluster.broadcast(ClusterMessage.of(ClusterMessage.EventType.RETAIN, RetainMessageRecord.of(topic, null)));
+                            }
                         }
                     }
                 } else {
