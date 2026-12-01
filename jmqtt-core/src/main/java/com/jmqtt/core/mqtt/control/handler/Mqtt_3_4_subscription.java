@@ -6,6 +6,7 @@ import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
+import com.jmqtt.core.mqtt.control.dispatcher.RetainDispatcher;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.model.*;
 import com.jmqtt.core.mqtt.store.MessageStore;
@@ -76,9 +77,11 @@ public class Mqtt_3_4_subscription implements SubscriptionHandler {
             this.subscriptionMatcher.subscribe(subscription);
             this.sessionStore.storeSubscriptionLocalOnlyAsync(subscription);
             JmqttCluster.putSubscription(clientId, subscription);
-            Collection<Message> retainList = messageStore.getRetainMsg(subTopic);
-            if (!retainList.isEmpty()) {
-                retainList.forEach(m -> messageDispatcher.send(subscription, m));
+            if (!RetainDispatcher.acceptRetainQuery(subscription, subTopic)) {
+                Collection<Message> retainList = messageStore.getRetainMsg(subTopic);
+                if (!retainList.isEmpty()) {
+                    retainList.forEach(m -> messageDispatcher.send(subscription, m));
+                }
             }
             log.debug("subscribe topic success, clientId: {}, topic: {}.", clientId, subTopic);
         }

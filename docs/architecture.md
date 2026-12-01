@@ -1,6 +1,6 @@
 # JMQTT 架构设计文档
 
-> 版本：v1.2 | 最后更新：2026-11-28
+> 版本：v1.3 | 最后更新：2026-12-01
 
 ## 1. 系统定位
 
@@ -128,13 +128,15 @@ jmqtt-core (唯一子模块)
 | `NettyServer` | 四端口 Netty 服务启动 | 单例 |
 | `BaseCtrl` | MQTT 报文处理基类，按版本分发 handler | 10 个实例（每种报文类型一个） |
 | `MessageDispatcher` | 异步批量消息分发器 | 单例 |
+| `RetainDispatcher` | 保留消息异步处理器（双队列：存储/广播 + 查询下发，各自独立线程） | 单例（静态） |
 | `ReceiveMaximumManager` | MQTT 5 出站/入站配额管理 | 静态方法调用，内部按 clientId 维护 Quota |
 | `DefaultSubscriptionTreeMatcher` | 主题树订阅匹配 | 单例 |
 | `LocalSessionStore` | 会话/订阅/QoS 消息缓存（内存 + H2） | 单例 |
-| `LocalMessageStore` | 遗嘱/保留消息（内存 + H2） | 单例 |
+| `LocalMessageStore` | 遗嘱/保留消息（异步批量 H2 持久化） | 单例 |
 | `ScheduleTaskScheduler` | 定时任务调度器（HashedWheelTimer） | 单例 |
 | `JmqttCluster` | Hazelcast 集群管理 | 静态工具类 |
 | `ClusterMessageDispatcher` | 集群消息收发 | 单例 |
+| `RetainBatchMessageHandler` | 集群 RETAIN_BATCH 事件处理器 | 单例（Dispatcher 注册） |
 
 ---
 
@@ -432,13 +434,15 @@ CREATE TABLE schedule_task (
 | ~~UNSUBSCRIBE~~ | ~~ClusterMessageRecord~~ | ⚠️ **已废弃**，由 `jmqtt-subscription` IMap EntryListener 替代 |
 | SESSION_CONNECT | ~~ClusterSessionRecord~~ | ⚠️ **已废弃**，由 IMap EntryListener 替代 |
 | SESSION_DISCONNECT | ~~ClusterSessionRecord~~ | ⚠️ **已废弃**，由 IMap EntryListener 替代 |
-| RETAIN | RetainMessageRecord | 保留消息跨节点同步 |
+| RETAIN | RetainMessageRecord | 保留消息跨节点单条同步（降级兜底） |
+| **RETAIN_BATCH** | **List\<RetainMessageRecord\>** | **保留消息跨节点批量同步（主路径，1 次 ITopic.publish 携带整个批次）** |
 
 ### 8.3 Handler 注册表
 
-每个 Node 启动时向 ClusterMessageDispatcher 注册 **2 个** Handler（Session 和 Subscription 均已由 IMap EntryListener 接管）：
+每个 Node 启动时向 ClusterMessageDispatcher 注册 **3 个** Handler（Session 和 Subscription 均已由 IMap EntryListener 接管）：
 - `PublishMessageHandler`
-- `RetainMessageHandler`
+- `RetainMessageHandler`（单条兜底）
+- `RetainBatchMessageHandler`（主路径，批量处理 `List<RetainMessageRecord>`）
 
 ### 8.4 Unicast 消费线程批量设计
 
@@ -821,12 +825,14 @@ DB.batchOperate(sqlSession -> {
 ```
 ① 客户端 SUBSCRIBE → SubscribeCtrl
 ② matcher.subscribe (本节点内存)
-③ JmqttCluster.putSubscription → subscriptionMap.put(key, subscription)
-④ Hazelcast 分发 EntryEvent 到所有节点（含本节点）
-⑤ 本节点 SubscriptionEntryListener: brokerId 匹配 → 跳过（自己已经做了）
-⑥ 远端节点 SubscriptionEntryListener: brokerId 不匹配 → matcher.subscribe + queue.offer
-⑦ 远端 subFlushThread 批量 upsert 到 H2
-⑧ 保留消息：本节点直接 send（matcher 已订阅，retain 消息 match）
+③ sessionStore.storeSubscriptionLocalOnlyAsync → subFlushQueue （异步批量 upsert H2）
+④ JmqttCluster.putSubscription → subscriptionMap.put(key, subscription)
+⑤ Hazelcast 分发 EntryEvent 到所有节点（含本节点）
+⑥ 本节点 SubscriptionEntryListener: brokerId 匹配 → 跳过（自己已经做了）
+⑦ 远端节点 SubscriptionEntryListener: brokerId 不匹配 → matcher.subscribe + queue.offer
+⑧ 远端 subFlushThread 批量 upsert 到 H2
+⑨ 保留消息查询：RetainDispatcher.acceptRetainQuery() → queryQueue （异步查 H2 + 下发）
+   └── offer 失败 → 降级同步 getRetainMsg() + messageDispatcher.send()
 ```
 
 **取消订阅**：
@@ -858,6 +864,138 @@ DB.batchOperate(sqlSession -> {
 | **flushBatch 伪批量**：原 flushBatch 内用 `DB.operate`（`openSession(autoCommit=true)`），for 循环内每条 SQL 立即提交——虽包在 lambda 里，本质还是逐条刷 H2 | `LocalSessionStore.flushBatch` / `LocalSessionStore.subFlushBatch` / `LocalMessageStore.retainFlushBatch` | 新增 `DB.batchOperate`：`openSession(BATCH, false)` + 手动 commit，三个 flushBatch 统一替换 |
 | **cleanup 全量遍历**：原 `cleanupSessionsOfNode` 和 `cleanupSubscriptionsOfNode` 均需 O(N) 全量 scan sessionMap / subscriptionMap | `JmqttCluster.java` | Session：`sessionMap.removeAll(Predicates.equal("brokerId", brokerId))` 分片并行过滤；Subscription：新增反向索引 `subscriptionBrokerIndexMap`，O(1) 拿 clientIds |
 | **flush 线程 CPU 空转**：原 flush 线程用 `poll(timeout)` 等待，队列空时定期唤醒检查（即使无消息） | 三个 flushLoop | 改为 `take()` 无限阻塞（零 CPU 唤醒）+ `drainTo` + `poll(短窗口)` 两阶段批量，与 ClusterMessageDispatcher 同构 |
+| **Retain 消息线程爆炸 + 广播风暴**：原 `MessageStore.retainHandle()` 每条 retain 都 `Thread.startVirtualThread()` + 逐条 `JmqttCluster.broadcast()`，高并发下线程数 N + 广播 N 次 ITopic.publish | `MessageStore.retainHandle()` / `MessageDispatcher` 过期 retain 清理 | 新建 `RetainDispatcher`：store 队列攒批 64 条/批 + `RETAIN_BATCH` 事件一次广播整个 List；远端 `RetainBatchMessageHandler` 批量处理 |
+| **订阅 Retain 查询阻塞 Netty**：原 `Mqtt_3_4_subscription.subscribe()` 在 Netty 线程里同步 `messageStore.getRetainMsg(subTopic)` 查 H2，N 个订阅 = N 次 H2 查询，Netty 线程被卡死 | `Mqtt_3_4_subscription.java:79` | RetainDispatcher 新增独立 query 队列（4096）+ query 线程（128 条/批，20ms 窗口），订阅时仅 `offer()` 零阻塞，H2 查询 + messageDispatcher.send() 在独立线程中完成 |
+
+---
+
+### 8.7 RetainDispatcher — 保留消息异步处理
+
+#### 8.7.1 设计动机
+
+保留消息有两条天然需要异步化的链路：
+
+| 链路 | 原问题 |
+|------|--------|
+| **写入/广播** | 每条 retain 消息 `Thread.startVirtualThread()` + 逐条 `JmqttCluster.broadcast()`（= N 次 ITopic.publish），高并发下线程爆炸 + 集群广播风暴 |
+| **订阅查询** | `subscribe()` 在 Netty 事件线程内同步 `getRetainMsg()` 查 H2，N 个订阅 = N 次 H2 查询，Netty 阻塞雪崩 |
+
+RetainDispatcher 将两条链路拆成**独立的两个队列 + 两个独立消费线程**，互不干扰。
+
+#### 8.7.2 整体架构
+
+```
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                             RetainDispatcher                                  │
+│                                                                              │
+│  acceptStoreRetain()  ──┐                                                   │
+│  acceptClearRetain()   ──┤                                                   │
+│                          ▼                                                   │
+│              ┌───────────────────────┐                                       │
+│              │  retainQueue (8192)    │                                       │
+│              │  Store / Clear 任务    │                                       │
+│              └───────────┬───────────┘                                       │
+│                          │ take() + drainTo() + poll(50ms)                    │
+│                          ▼                                                   │
+│              ┌───────────────────────┐     Retain store Thread (Virtual)      │
+│              │  processStoreBatch()  │                                       │
+│              │    每条 → LocalOnlyAsync  │  ← LocalMessageStore.retainFlushQueue │
+│              │    批量 → RETAIN_BATCH  │  ← 1 次 ITopic.publish()             │
+│              └───────────────────────┘                                       │
+│                                                                              │
+│  acceptRetainQuery() ──┐                                                     │
+│  (订阅时触发)           ▼                                                     │
+│              ┌───────────────────────┐                                       │
+│              │  queryQueue (4096)     │                                       │
+│              │  RetainQueryTask       │  (subscription + subTopic)            │
+│              └───────────┬───────────┘                                       │
+│                          │ take() + drainTo() + poll(20ms)                    │
+│                          ▼                                                   │
+│              ┌───────────────────────┐     Retain query Thread (Virtual)      │
+│              │  processQueryBatch()   │                                       │
+│              │    getRetainMsg(topic) │  ← 异步查 H2（不阻塞 Netty）            │
+│              │    messageDispatcher.send()  ← 复用已有发送链路                 │
+│              └───────────────────────┘                                       │
+│                                                                              │
+│  降级保障：offer 失败 → 同步 fallback（不丢消息）                                │
+│  自愈：两个线程各自 catch-all + 重启                                            │
+│  优雅关闭：stop() → drain 两个队列 → 最后一次批量处理                           │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+#### 8.7.3 双队列参数对比
+
+| 参数 | Store 队列（retainQueue） | Query 队列（queryQueue） |
+|------|--------------------------|--------------------------|
+| 队列容量 | 8192 | 4096 |
+| 单批最大条数 | 64 | **128**（查询任务轻量，攒更多） |
+| BATCH_WINDOW_MS | 50ms | **20ms**（订阅后希望尽快收到 retain，延迟敏感） |
+| 慢批次告警 | > 100ms | > 200ms |
+| 下游消费 | LocalMessageStore.retainFlushQueue（异步批量 H2）+ JmqttCluster.broadcast（RETAIN_BATCH） | messageStore.getRetainMsg（查 H2）+ messageDispatcher.send（下发） |
+
+#### 8.7.4 为什么 Store 和 Query 用两条独立线程？
+
+| 对比 | 合并一条线程 | 两条独立线程 ✓ |
+|------|-------------|---------------|
+| 相互影响 | Store 批量 H2 写入慢时，Query 被卡住，订阅者收不到 retain | 互不干扰，Store 不影响 Query 响应延迟 |
+| 攒批效率 | 两类任务混在一起，batch 大小不稳定 | 各自独立攒批，Store 攒 64 条 / Query 攒 128 条 |
+| 故障隔离 | Query 线程挂了会连带 Store 也停 | 各自 catch-all 自愈，互不影响 |
+
+#### 8.7.5 接入点清单
+
+| 入口 | 改造前 | 改造后 |
+|------|--------|--------|
+| `MessageStore.retainHandle()` | `Thread.startVirtualThread()` + 同步 LocalOnlyAsync + 单条 broadcast | `RetainDispatcher.acceptStoreRetain/acceptClearRetain()` 入队 |
+| `MessageDispatcher` 过期 retain 清理 L166-170 | 同步 `clearRetainMessage()` + 单条 broadcast | `RetainDispatcher.acceptClearRetain()` 入队 |
+| `Mqtt_3_4_subscription.subscribe()` L79 | Netty 线程同步 `getRetainMsg()` 查 H2 + send | `RetainDispatcher.acceptRetainQuery()` 入队 |
+| `JmqttBroker` 启动 | — | `RetainDispatcher.init(messageStore, messageDispatcher)` → `start()` |
+| `JmqttBroker` 关闭 | — | `RetainDispatcher.getInstance().stop()` → drain 两个队列 |
+
+#### 8.7.6 集群 RETAIN_BATCH 广播链路
+
+```
+RetainDispatcher.processStoreBatch(batch)
+  │
+  ├── for each task:
+  │     messageStore.storeRetainMessageLocalOnlyAsync()
+  │       → LocalMessageStore.retainFlushQueue  (H2 异步批量 flush)
+  │
+  ├── records = batch.map(task → RetainMessageRecord)
+  │
+  ├── JmqttCluster.broadcast(RETAIN_BATCH, List<Record>)  ← 1 次 ITopic.publish
+  │     │
+  │     ▼
+  │   远端节点 RetainBatchMessageHandler.handle():
+  │     for each record in records:
+  │       if message != null: storeRetainMessageLocalOnlyAsync()  → retainFlushQueue
+  │       else:              clearRetainMessageLocalOnlyAsync()   → retainFlushQueue
+  │
+  └── 降级：broadcast 失败 → 逐条 RETAIN 单播（不丢消息）
+```
+
+#### 8.7.7 订阅 Retain 查询链路
+
+```
+Client SUBSCRIBE → SubscribeCtrl → subscribe()
+  │
+  ├── matcher.subscribe()           // 同步
+  ├── storeSubscriptionLocalOnlyAsync()  // 入 subFlushQueue
+  ├── JmqttCluster.putSubscription()     // 入 subscriptionMap
+  │
+  └── RetainDispatcher.acceptRetainQuery(subscription, subTopic)
+        │ offer() → 立即返回（零阻塞）
+        ▼
+      queryQueue (4096)
+        │ take() + drainTo() + poll(20ms)
+        ▼
+      Retain query Thread
+        │
+        └── processQueryBatch(batch):
+              for each RetainQueryTask:
+                List<Message> retainList = messageStore.getRetainMsg(subTopic)  ← H2 查询（异步）
+                for each msg:
+                  messageDispatcher.send(subscription, msg)  ← 走已有发送链路
+```
 
 ---
 
@@ -871,11 +1009,11 @@ DB.batchOperate(sqlSession -> {
                          ┌──────────┴──────────┐
                          ▼                      ▼
                   LocalSessionStore       LocalMessageStore
-                         │                      │
+                         │                      ▲
                    ┌─────┴───────┐         ┌────┴─────┐
                    ▼             ▼         ▼          ▼
-              ConcurrentHashMap  H2      ConcurrentHashMap  H2
-              (QoS 过程消息)    (会话)   (保留消息)        (遗嘱消息)
+              ConcurrentHashMap  H2      RetainDispatcher  H2
+              (QoS 过程消息)    (会话)   (双队列:Store+Query) (遗嘱/保留)
                        │             │
                        │   storeSession() 分层写入
                        │             │
@@ -914,6 +1052,11 @@ DB.batchOperate(sqlSession -> {
                                      │
                                      ▼
                                    H2
+
+RetainDispatcher 独立链路（不经过 EntryListener）:
+  retainQueue(8192) → storeThread(64条/批,50ms窗口) → LocalOnlyAsync → retainFlushQueue → H2
+                                                  → JmqttCluster.broadcast(RETAIN_BATCH) → 远端节点
+  queryQueue(4096)  → queryThread(128条/批,20ms窗口) → getRetainMsg(异步查H2) → messageDispatcher.send()
 ```
 
 ### 9.2 数据存储策略
@@ -928,8 +1071,8 @@ DB.batchOperate(sqlSession -> {
 | QoS 1 Outflow | sendCache | ❌ | ❌ | PUBLISH 发出 | PUBACK 后 |
 | QoS 2 Outflow | sendCache + secTwoCache | ❌ | ❌ | PUBLISH 发出 / PUBREL 发出 | PUBREC 后 / PUBCOMP 后 |
 | 离线消息 | ❌ | OfflineMessage | ❌ | PUBLISH 时客户端离线 | 客户端重连上线 |
-| 遗嘱消息 | LocalMessageStore.willCache | WillMessage | ❌ | CONNECT 时 | DISCONNECT / 遗嘱触发 |
-| 保留消息 | LocalMessageStore.retainCache | RetainMessage | ❌ | PUBLISH retain=1 | 同 topic 覆盖 / 遗嘱触发 |
+| 遗嘱消息 | ❌ | WillMessage | ❌ | CONNECT 时 | DISCONNECT / 遗嘱触发 |
+| 保留消息 | ❌（无内存缓存，RetainDispatcher 双队列异步处理） | RetainMessage | ❌ | PUBLISH retain=1 | 同 topic 覆盖 / 遗嘱触发 / RetainDispatcher.clearRetain |
 | 定时任务 | ❌（时间轮内存） | ScheduleTask | ❌ | TimerUtil.add | cancel / 执行完成 |
 
 ### 9.3 DB.batchOperate — 真正批量

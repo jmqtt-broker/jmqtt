@@ -72,7 +72,7 @@ public class JmqttBroker {
         this.jmqttAuth = new DefaultJmqttAuth();
         // 初始化消息分发器
         this.messageDispatcher = new MessageDispatcher(this.sessionStore, this.messageStore, this.subscriptionMatcher);
-        RetainDispatcher.init(this.messageStore);
+        RetainDispatcher.init(this.messageStore, this.messageDispatcher);
         // 初始化netty服务
         this.channelEventListener = new DefaultChannelEventListener(this.sessionStore, this.messageStore, this.messageDispatcher);
         this.nettyServer = new NettyServer(jmqttConfig.getNetty(), this.channelEventListener);
