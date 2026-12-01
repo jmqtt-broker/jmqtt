@@ -66,7 +66,7 @@ public class JmqttBroker {
         // 初始化订阅匹配器
         this.subscriptionMatcher = new DefaultSubscriptionTreeMatcher();
         // 初始化会话存储和消息存储
-        this.sessionStore = new LocalSessionStore(this.subscriptionMatcher);
+        this.sessionStore = new LocalSessionStore(this.subscriptionMatcher, this.jmqttConfig.getBroker().getMaxOfflineMsgNum());
         this.messageStore = new LocalMessageStore();
         // 初始化认证器
         this.jmqttAuth = new DefaultJmqttAuth();

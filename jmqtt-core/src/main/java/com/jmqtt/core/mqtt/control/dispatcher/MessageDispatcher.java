@@ -218,7 +218,7 @@ public class MessageDispatcher implements Control {
     }
 
     private void storeOffline(String clientId, Message message) {
-        sessionStore.storeOfflineMsg(clientId, message);
+        sessionStore.storeOfflineMsgLocalOnlyAsync(clientId, message);
     }
 
 }

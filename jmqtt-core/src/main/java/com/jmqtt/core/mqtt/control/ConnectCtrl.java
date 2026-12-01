@@ -43,7 +43,7 @@ public class ConnectCtrl extends BaseCtrl {
                 MqttVersion.MQTT_5.protocolLevel(), mqtt_5_connect
         );
         this.reSendMessageService = new ReSendMessageService(sessionStore, messageStore);
-        int permits = brokerConfig.getConnectConcurrency() != null ? brokerConfig.getConnectConcurrency() : 1000;
+        int permits = brokerConfig.getConnectConcurrency() != null ? brokerConfig.getConnectConcurrency() : 2000;
         this.connectSemaphore = new Semaphore(permits);
         log.info("ConnectCtrl initialized with max concurrent CONNECT = {}", permits);
     }

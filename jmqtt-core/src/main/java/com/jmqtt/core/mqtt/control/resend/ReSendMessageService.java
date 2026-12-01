@@ -121,15 +121,24 @@ public class ReSendMessageService implements Control {
                 }
             }
 
-            Collection<Message> offlineMsgs = sessionStore.getAllOfflineMsg(clientId);
-            if (CollUtil.isNotEmpty(offlineMsgs)) {
-                for (Message msg : offlineMsgs) {
+            int offset = 0;
+            int batchSize = 100;
+            while (true) {
+                Collection<Message> batch = sessionStore.getOfflineBatch(clientId, offset, batchSize);
+                if (CollUtil.isEmpty(batch)) {
+                    break;
+                }
+                for (Message msg : batch) {
                     if (!dispatcherMessage(clientId, msg, m -> MessageUtil.getPubMessage(m, false))) {
                         log.warn("resend offline PUBLISH failed, clientId={}, msgId={}", clientId, msg.getMsgId());
                     }
                 }
-                sessionStore.clearOfflineMsg(clientId);
+                if (batch.size() < batchSize) {
+                    break;
+                }
+                offset += batchSize;
             }
+            sessionStore.clearOfflineMsgLocalOnlyAsync(clientId);
         }
     }
 

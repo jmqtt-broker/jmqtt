@@ -49,7 +49,7 @@ public interface SessionStore {
         BeanUtil.copyProperties(session, update);
         if (cleanStart) {
             clearLocalSessionCache(clientId);
-            clearOfflineMsg(clientId);
+            clearOfflineMsgLocalOnlyAsync(clientId);
             clearSubscriptionAndSubTree(clientId);
             update.setState(SessionState.StateEnum.NEVER_CONNECTED);
             releaseInboundMsg(clientId, null);
@@ -215,21 +215,17 @@ public interface SessionStore {
      */
     boolean storeOfflineMsg(String clientId, Message message);
 
-    /**
-     * 获取所有的离线消息
-     *
-     * @param clientId clientId
-     * @return return
-     */
-    Collection<Message> getAllOfflineMsg(String clientId);
+    default boolean storeOfflineMsgLocalOnlyAsync(String clientId, Message message) {
+        return storeOfflineMsg(clientId, message);
+    }
 
-    /**
-     * 清理该客户端的离线消息
-     *
-     * @param clientId clientId
-     * @return return
-     */
+    Collection<Message> getOfflineBatch(String clientId, int offset, int limit);
+
     boolean clearOfflineMsg(String clientId);
+
+    default boolean clearOfflineMsgLocalOnlyAsync(String clientId) {
+        return clearOfflineMsg(clientId);
+    }
 
     /**
      * 获取某个客户端的某个连接属性

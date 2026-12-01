@@ -34,10 +34,13 @@ import java.util.stream.Collectors;
 public class LocalSessionStore implements SessionStore {
 
     private final SubscriptionMatcher subscriptionMatcher;
+    private final long maxOfflineMsgNum;
 
-    public LocalSessionStore(SubscriptionMatcher subscriptionMatcher) {
+    public LocalSessionStore(SubscriptionMatcher subscriptionMatcher, long maxOfflineMsgNum) {
         this.subscriptionMatcher = subscriptionMatcher;
+        this.maxOfflineMsgNum = maxOfflineMsgNum;
         startFlushThread();
+        startOfflineFlushThread();
     }
 
     private void startFlushThread() {
@@ -59,6 +62,15 @@ public class LocalSessionStore implements SessionStore {
                 SUB_FLUSH_BATCH_SIZE, SUB_FLUSH_QUEUE_CAPACITY);
     }
 
+    private void startOfflineFlushThread() {
+        if (!offlineFlushRunning.compareAndSet(false, true)) {
+            return;
+        }
+        offlineFlushThread = Thread.startVirtualThread(this::offlineFlushLoop);
+        log.info("Offline H2 batch flush thread started, batchSize={}, queueCapacity={}",
+                OFFLINE_FLUSH_BATCH_SIZE, OFFLINE_FLUSH_QUEUE_CAPACITY);
+    }
+
     /**
      * session
      */
@@ -73,11 +85,15 @@ public class LocalSessionStore implements SessionStore {
 
     private static final int H2_FLUSH_BATCH_SIZE = 100;
     private static final int H2_FLUSH_QUEUE_CAPACITY = 8192;
-    private static final long H2_BATCH_WINDOW_MS = 10;
+    private static final long H2_BATCH_WINDOW_MS = 50;
 
     private static final int SUB_FLUSH_BATCH_SIZE = 200;
     private static final int SUB_FLUSH_QUEUE_CAPACITY = 65536;
-    private static final long SUB_BATCH_WINDOW_MS = 10;
+    private static final long SUB_BATCH_WINDOW_MS = 50;
+
+    private static final int OFFLINE_FLUSH_BATCH_SIZE = 100;
+    private static final int OFFLINE_FLUSH_QUEUE_CAPACITY = 8192;
+    private static final long OFFLINE_BATCH_WINDOW_MS = 50;
 
     private final BlockingQueue<SessionState> h2FlushQueue = new LinkedBlockingQueue<>(H2_FLUSH_QUEUE_CAPACITY);
     private final AtomicBoolean flushRunning = new AtomicBoolean(false);
@@ -87,9 +103,25 @@ public class LocalSessionStore implements SessionStore {
     private final AtomicBoolean subFlushRunning = new AtomicBoolean(false);
     private Thread subFlushThread;
 
+    private final BlockingQueue<OfflineFlushTask> offlineFlushQueue = new LinkedBlockingQueue<>(OFFLINE_FLUSH_QUEUE_CAPACITY);
+    private final AtomicBoolean offlineFlushRunning = new AtomicBoolean(false);
+    private Thread offlineFlushThread;
+
     enum SubFlushTaskType {UPSERT, DELETE}
 
     record SubFlushTask(SubFlushTaskType type, Subscription subscription) {
+    }
+
+    enum OfflineFlushTaskType {UPSERT, CLEAR_CLIENT}
+
+    record OfflineFlushTask(OfflineFlushTaskType type, String clientId, String content, Long gmtCreate) {
+        static OfflineFlushTask upsert(String clientId, String content, Long gmtCreate) {
+            return new OfflineFlushTask(OfflineFlushTaskType.UPSERT, clientId, content, gmtCreate);
+        }
+
+        static OfflineFlushTask clear(String clientId) {
+            return new OfflineFlushTask(OfflineFlushTaskType.CLEAR_CLIENT, clientId, null, null);
+        }
     }
 
     @Override
@@ -105,8 +137,7 @@ public class LocalSessionStore implements SessionStore {
                     sessionCache.put(clientId, s);
                     log.debug("getSession hit cluster IMap, clientId={}, brokerId={}", clientId, s.getBrokerId());
                 }
-            }
-            if (s == null) {
+            } else {
                 Session session = DB.getInstance().operate(sqlSession -> sqlSession.getMapper(SessionMapper.class).selectById(clientId));
                 if (session != null) {
                     s = new SessionState(session);
@@ -119,7 +150,6 @@ public class LocalSessionStore implements SessionStore {
         }
         return s;
     }
-
 
 
     @Override
@@ -267,6 +297,7 @@ public class LocalSessionStore implements SessionStore {
             flushBatch(remaining);
         }
         drainSubscriptions();
+        drainOffline();
         log.info("H2 flush queues drained, shutdown complete.");
     }
 
@@ -287,6 +318,26 @@ public class LocalSessionStore implements SessionStore {
         if (!remaining.isEmpty()) {
             log.info("Draining {} remaining subscription tasks to H2 before shutdown.", remaining.size());
             subFlushBatch(remaining);
+        }
+    }
+
+    private void drainOffline() {
+        if (!offlineFlushRunning.compareAndSet(true, false)) {
+            return;
+        }
+        if (offlineFlushThread != null) {
+            offlineFlushThread.interrupt();
+        }
+        try {
+            Thread.sleep(100);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        List<OfflineFlushTask> remaining = new ArrayList<>();
+        offlineFlushQueue.drainTo(remaining);
+        if (!remaining.isEmpty()) {
+            log.info("Draining {} remaining offline tasks to H2 before shutdown.", remaining.size());
+            offlineFlushBatch(remaining);
         }
     }
 
@@ -536,23 +587,66 @@ public class LocalSessionStore implements SessionStore {
                     .content(JSONUtil.toJsonStr(message))
                     .gmtCreate(message.getStoreTime())
                     .build();
-            return sqlSession.getMapper(OfflineMessageMapper.class).insertOrUpdate(offlineMessage);
+            boolean inserted = sqlSession.getMapper(OfflineMessageMapper.class).insertOrUpdate(offlineMessage);
+            long count = sqlSession.getMapper(OfflineMessageMapper.class).selectCount(Wrappers.lambdaQuery(OfflineMessage.class).eq(OfflineMessage::getClientId, clientId));
+            if (count > maxOfflineMsgNum) {
+                long trimCount = count - maxOfflineMsgNum;
+                sqlSession.getMapper(OfflineMessageMapper.class).delete(Wrappers.lambdaUpdate(OfflineMessage.class).eq(OfflineMessage::getClientId, clientId).orderByAsc(OfflineMessage::getGmtCreate).last("limit " + trimCount));
+            }
+            return inserted;
         });
     }
 
     @Override
-    public Collection<Message> getAllOfflineMsg(String clientId) {
-        List<OfflineMessage> offlineMessageList = DB.getInstance().operate(sqlSession ->
-                sqlSession.getMapper(OfflineMessageMapper.class).selectList(Wrappers.lambdaQuery(OfflineMessage.class).eq(OfflineMessage::getClientId, clientId))
+    public boolean storeOfflineMsgLocalOnlyAsync(String clientId, Message message) {
+        String content = JSONUtil.toJsonStr(message);
+        if (!offlineFlushRunning.get()) {
+            return storeOfflineMsg(clientId, message);
+        }
+        if (!offlineFlushQueue.offer(OfflineFlushTask.upsert(clientId, content, message.getStoreTime()))) {
+            log.warn("Offline flush queue full ({}), fallback to sync storeOfflineMsg, clientId={}",
+                    OFFLINE_FLUSH_QUEUE_CAPACITY, clientId);
+            return storeOfflineMsg(clientId, message);
+        }
+        return true;
+    }
+
+    @Override
+    public Collection<Message> getOfflineBatch(String clientId, int offset, int limit) {
+        List<OfflineMessage> page = DB.getInstance().operate(sqlSession ->
+                sqlSession.getMapper(OfflineMessageMapper.class).selectList(Wrappers.lambdaQuery(OfflineMessage.class).eq(OfflineMessage::getClientId, clientId)
+                        .orderByAsc(OfflineMessage::getGmtCreate).last("limit " + offset + "," + limit))
         );
-        return offlineMessageList.stream().map(off -> JSONUtil.toBean(off.getContent(), Message.class)).collect(Collectors.toList());
+        if (page == null || page.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Message> result = new ArrayList<>(page.size());
+        for (OfflineMessage off : page) {
+            result.add(JSONUtil.toBean(off.getContent(), Message.class));
+        }
+        return result;
     }
 
     @Override
     public boolean clearOfflineMsg(String clientId) {
         return DB.getInstance().operate(sqlSession ->
-                sqlSession.getMapper(OfflineMessageMapper.class).delete(Wrappers.lambdaUpdate(OfflineMessage.class).eq(OfflineMessage::getClientId, clientId))
+                sqlSession.getMapper(OfflineMessageMapper.class).delete(
+                        Wrappers.lambdaUpdate(OfflineMessage.class).eq(OfflineMessage::getClientId, clientId)
+                )
         ) > 0;
+    }
+
+    @Override
+    public boolean clearOfflineMsgLocalOnlyAsync(String clientId) {
+        if (!offlineFlushRunning.get()) {
+            return clearOfflineMsg(clientId);
+        }
+        if (!offlineFlushQueue.offer(OfflineFlushTask.clear(clientId))) {
+            log.warn("Offline flush queue full ({}), fallback to sync clearOfflineMsg, clientId={}",
+                    OFFLINE_FLUSH_QUEUE_CAPACITY, clientId);
+            return clearOfflineMsg(clientId);
+        }
+        return true;
     }
 
     private void subFlushLoop() {
@@ -626,6 +720,103 @@ public class LocalSessionStore implements SessionStore {
                 } catch (Throwable e) {
                     log.error("Single-item subscription H2 flush fallback failed, clientId={}, topic={}",
                             task.subscription().getClientId(), task.subscription().getTopic(), e);
+                }
+            }
+        }
+    }
+
+    private void offlineFlushLoop() {
+        log.info("Offline H2 batch flush thread started.");
+        try {
+            while (offlineFlushRunning.get()) {
+                OfflineFlushTask first = offlineFlushQueue.take();
+                List<OfflineFlushTask> batch = new ArrayList<>(OFFLINE_FLUSH_BATCH_SIZE);
+                batch.add(first);
+                offlineFlushQueue.drainTo(batch, OFFLINE_FLUSH_BATCH_SIZE - 1);
+                OfflineFlushTask next = offlineFlushQueue.poll(OFFLINE_BATCH_WINDOW_MS, TimeUnit.MILLISECONDS);
+                if (next != null) {
+                    batch.add(next);
+                    offlineFlushQueue.drainTo(batch, OFFLINE_FLUSH_BATCH_SIZE - batch.size());
+                }
+                offlineFlushBatch(batch);
+            }
+        } catch (InterruptedException e) {
+            if (offlineFlushRunning.get()) {
+                log.warn("Offline H2 batch flush thread interrupted unexpectedly, restarting...");
+                startOfflineFlushThread();
+                return;
+            }
+            Thread.currentThread().interrupt();
+        } catch (Throwable t) {
+            log.error("Offline H2 batch flush loop crashed, restarting...", t);
+            if (offlineFlushRunning.get()) {
+                startOfflineFlushThread();
+            }
+        }
+        List<OfflineFlushTask> remaining = new ArrayList<>();
+        offlineFlushQueue.drainTo(remaining);
+        if (!remaining.isEmpty()) {
+            log.info("Offline H2 batch flush thread exited, draining remaining {} items...", remaining.size());
+            offlineFlushBatch(remaining);
+        }
+    }
+
+    private void offlineFlushBatch(List<OfflineFlushTask> batch) {
+        if (batch.isEmpty()) {
+            return;
+        }
+        long start = System.nanoTime();
+        try {
+            Set<String> upsertClientIds = new LinkedHashSet<>();
+            DB.getInstance().batchOperate(sqlSession -> {
+                OfflineMessageMapper mapper = sqlSession.getMapper(OfflineMessageMapper.class);
+                for (OfflineFlushTask task : batch) {
+                    switch (task.type()) {
+                        case UPSERT -> {
+                            mapper.insertOrUpdate(OfflineMessage.builder()
+                                    .id(IdWorker.getId())
+                                    .clientId(task.clientId())
+                                    .content(task.content())
+                                    .gmtCreate(task.gmtCreate())
+                                    .build());
+                            upsertClientIds.add(task.clientId());
+                        }
+                        case CLEAR_CLIENT -> mapper.delete(
+                                Wrappers.lambdaUpdate(OfflineMessage.class).eq(OfflineMessage::getClientId, task.clientId())
+                        );
+                    }
+                }
+                return null;
+            });
+            if (!upsertClientIds.isEmpty()) {
+                DB.getInstance().operate(sqlSession -> {
+                    OfflineMessageMapper mapper = sqlSession.getMapper(OfflineMessageMapper.class);
+                    for (String clientId : upsertClientIds) {
+                        long count = mapper.selectCount(Wrappers.lambdaQuery(OfflineMessage.class).eq(OfflineMessage::getClientId, clientId));
+                        if (count > maxOfflineMsgNum) {
+                            mapper.delete(Wrappers.lambdaUpdate(OfflineMessage.class)
+                                    .eq(OfflineMessage::getClientId, clientId).orderByAsc(OfflineMessage::getGmtCreate).last("limit " + (count - maxOfflineMsgNum)));
+                        }
+                    }
+                    return null;
+                });
+            }
+            long elapsed = (System.nanoTime() - start) / 1_000_000;
+            if (elapsed > 100) {
+                log.warn("Offline H2 batch flush slow: {}ms for {} items", elapsed, batch.size());
+            }
+        } catch (Throwable t) {
+            log.error("Offline H2 batch flush failed for {} items", batch.size(), t);
+            for (OfflineFlushTask task : batch) {
+                try {
+                    switch (task.type()) {
+                        case UPSERT -> storeOfflineMsg(task.clientId(),
+                                JSONUtil.toBean(task.content(), Message.class));
+                        case CLEAR_CLIENT -> clearOfflineMsg(task.clientId());
+                    }
+                } catch (Throwable e) {
+                    log.error("Single-item offline H2 flush fallback failed, clientId={}, type={}",
+                            task.clientId(), task.type(), e);
                 }
             }
         }
