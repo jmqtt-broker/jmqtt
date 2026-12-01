@@ -9,7 +9,6 @@ import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.helper.Reason;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.MessageHeader;
-import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionState;
 import com.jmqtt.core.mqtt.store.SessionStore;
@@ -25,7 +24,6 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Set;
 
 @Slf4j
 public class Mqtt_3_4_connect implements ConnectHandler {
@@ -144,7 +142,7 @@ public class Mqtt_3_4_connect implements ConnectHandler {
                 clientSession = newSession(clientId, version, ctx);
                 present = false;
             } else {
-                clientSession = reloadSession(ctx, clientId, version);
+                clientSession = new ClientSession(clientId, false, version, ctx);
                 present = true;
             }
         }
@@ -158,23 +156,14 @@ public class Mqtt_3_4_connect implements ConnectHandler {
         return clientSession;
     }
 
-    private ClientSession reloadSession(ChannelHandlerContext ctx, String clientId, int version) {
-        ClientSession clientSession = new ClientSession(clientId, false, version, ctx);
-        Set<Subscription> subscriptions = sessionStore.getSubscriptions(clientId);
-        for (Subscription subscription : subscriptions) {
-            this.subscriptionMatcher.subscribe(subscription);
-        }
-        return clientSession;
-    }
-
     protected void handleWillMessage(String clientId, MqttConnectVariableHeader variableHeader, MqttConnectMessage connectMessage) {
         if (variableHeader.isWillFlag()) {
             MqttConnectPayload payload = connectMessage.payload();
             byte[] content = payload.willMessageInBytes();
-            if (content.length > 0) {
+            String willTopic = payload.willTopic();
+            if (content.length > 0 && StrUtil.isNotBlank(willTopic)) {
                 boolean willRetain = variableHeader.isWillRetain();
                 int willQos = variableHeader.willQos();
-                String willTopic = payload.willTopic();
                 storeWillMsg(clientId, willRetain, willQos, willTopic, payload.willMessageInBytes(), null);
             } else {
                 messageStore.clearWillAndWillRetain(clientId);
@@ -194,7 +183,7 @@ public class Mqtt_3_4_connect implements ConnectHandler {
         message.setProperties(propertyMap);
         message.setStoreTime(System.currentTimeMillis());
         message.setClientId(clientId);
-        messageStore.storeWillMessage(clientId, message);
+        messageStore.storeWillMessageLocalOnlyAsync(message);
         log.info("[WillMessageStore] : {} store will message:{}", clientId, message);
     }
 

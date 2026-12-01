@@ -13,6 +13,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -25,12 +26,23 @@ public class LocalMessageStore implements MessageStore {
     private static final int RETAIN_FLUSH_QUEUE_CAPACITY = 4096;
     private static final long RETAIN_BATCH_WINDOW_MS = 50;
 
+    private static final int WILL_FLUSH_BATCH_SIZE = 20;
+    private static final int WILL_FLUSH_QUEUE_CAPACITY = 2048;
+    private static final long WILL_BATCH_WINDOW_MS = 30;
+
     private final LinkedBlockingQueue<RetainFlushTask> retainFlushQueue = new LinkedBlockingQueue<>(RETAIN_FLUSH_QUEUE_CAPACITY);
     private final AtomicBoolean retainFlushRunning = new AtomicBoolean(false);
     private Thread retainFlushThread;
 
+    private final LinkedBlockingQueue<WillFlushTask> willFlushQueue = new LinkedBlockingQueue<>(WILL_FLUSH_QUEUE_CAPACITY);
+    private final AtomicBoolean willFlushRunning = new AtomicBoolean(false);
+    private Thread willFlushThread;
+
+    private final ConcurrentHashMap<String, Message> willCache = new ConcurrentHashMap<>();
+
     public LocalMessageStore() {
         startRetainFlushThread();
+        startWillFlushThread();
     }
 
     private void startRetainFlushThread() {
@@ -38,6 +50,13 @@ public class LocalMessageStore implements MessageStore {
             return;
         }
         retainFlushThread = Thread.startVirtualThread(this::retainFlushLoop);
+    }
+
+    private void startWillFlushThread() {
+        if (!willFlushRunning.compareAndSet(false, true)) {
+            return;
+        }
+        willFlushThread = Thread.startVirtualThread(this::willFlushLoop);
     }
 
     private void retainFlushLoop() {
@@ -73,6 +92,42 @@ public class LocalMessageStore implements MessageStore {
         if (!remaining.isEmpty()) {
             log.info("Retain H2 batch flush thread exited, draining remaining {} items...", remaining.size());
             retainFlushBatch(remaining);
+        }
+    }
+
+    private void willFlushLoop() {
+        log.info("Will message H2 batch flush thread started.");
+        try {
+            while (willFlushRunning.get()) {
+                WillFlushTask first = willFlushQueue.take();
+                List<WillFlushTask> batch = new ArrayList<>(WILL_FLUSH_BATCH_SIZE);
+                batch.add(first);
+                willFlushQueue.drainTo(batch, WILL_FLUSH_BATCH_SIZE - 1);
+                WillFlushTask next = willFlushQueue.poll(WILL_BATCH_WINDOW_MS, TimeUnit.MILLISECONDS);
+                if (next != null) {
+                    batch.add(next);
+                    willFlushQueue.drainTo(batch, WILL_FLUSH_BATCH_SIZE - batch.size());
+                }
+                willFlushBatch(batch);
+            }
+        } catch (InterruptedException e) {
+            if (willFlushRunning.get()) {
+                log.warn("Will H2 batch flush thread interrupted unexpectedly, restarting...");
+                startWillFlushThread();
+                return;
+            }
+            Thread.currentThread().interrupt();
+        } catch (Throwable t) {
+            log.error("Will H2 batch flush loop crashed, restarting...", t);
+            if (willFlushRunning.get()) {
+                startWillFlushThread();
+            }
+        }
+        List<WillFlushTask> remaining = new ArrayList<>();
+        willFlushQueue.drainTo(remaining);
+        if (!remaining.isEmpty()) {
+            log.info("Will H2 batch flush thread exited, draining remaining {} items...", remaining.size());
+            willFlushBatch(remaining);
         }
     }
 
@@ -113,6 +168,43 @@ public class LocalMessageStore implements MessageStore {
         }
     }
 
+    private void willFlushBatch(List<WillFlushTask> batch) {
+        if (batch.isEmpty()) {
+            return;
+        }
+        long start = System.nanoTime();
+        try {
+            DB.getInstance().batchOperate(sqlSession -> {
+                WillMessageMapper mapper = sqlSession.getMapper(WillMessageMapper.class);
+                for (WillFlushTask task : batch) {
+                    if (task.type() == WillFlushTaskType.UPSERT) {
+                        mapper.insertOrUpdate(buildWillPO(task.clientId(), task.message()));
+                    } else {
+                        mapper.deleteById(task.clientId());
+                    }
+                }
+                return null;
+            });
+            long elapsed = (System.nanoTime() - start) / 1_000_000;
+            if (elapsed > 100) {
+                log.warn("Will H2 batch flush slow: {}ms for {} items", elapsed, batch.size());
+            }
+        } catch (Throwable t) {
+            log.error("Will H2 batch flush failed for {} items", batch.size(), t);
+            for (WillFlushTask task : batch) {
+                try {
+                    if (task.type() == WillFlushTaskType.UPSERT) {
+                        storeWillMessage(task.message());
+                    } else {
+                        clearWillMessage(task.clientId());
+                    }
+                } catch (Throwable e) {
+                    log.error("Single-item will H2 fallback failed, clientId={}", task.clientId(), e);
+                }
+            }
+        }
+    }
+
     private RetainMessage buildRetainPO(String topic, Message message) {
         RetainMessage po = new RetainMessage();
         po.setTopic(topic);
@@ -120,51 +212,102 @@ public class LocalMessageStore implements MessageStore {
         return po;
     }
 
+    private WillMessage buildWillPO(String clientId, Message message) {
+        WillMessage po = new WillMessage();
+        po.setClientId(clientId);
+        po.setContent(JSONUtil.toJsonStr(message));
+        po.setGmtCreate(message.getStoreTime());
+        return po;
+    }
+
     public void drainAndFlushAll() {
-        if (!retainFlushRunning.compareAndSet(true, false)) {
-            return;
-        }
-        if (retainFlushThread != null) {
+        boolean retainStopped = !retainFlushRunning.compareAndSet(true, false);
+        boolean willStopped = !willFlushRunning.compareAndSet(true, false);
+
+        if (!retainStopped && retainFlushThread != null) {
             retainFlushThread.interrupt();
+        }
+        if (!willStopped && willFlushThread != null) {
+            willFlushThread.interrupt();
         }
         try {
             Thread.sleep(100);
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
         }
-        List<RetainFlushTask> remaining = new ArrayList<>();
-        retainFlushQueue.drainTo(remaining);
-        if (!remaining.isEmpty()) {
-            log.info("Draining {} remaining retain tasks to H2 before shutdown.", remaining.size());
-            retainFlushBatch(remaining);
+
+        List<RetainFlushTask> remainingRetain = new ArrayList<>();
+        retainFlushQueue.drainTo(remainingRetain);
+        if (!remainingRetain.isEmpty()) {
+            log.info("Draining {} remaining retain tasks to H2 before shutdown.", remainingRetain.size());
+            retainFlushBatch(remainingRetain);
         }
-        log.info("Retain flush queue drained, shutdown complete.");
+
+        List<WillFlushTask> remainingWill = new ArrayList<>();
+        willFlushQueue.drainTo(remainingWill);
+        if (!remainingWill.isEmpty()) {
+            log.info("Draining {} remaining will tasks to H2 before shutdown.", remainingWill.size());
+            willFlushBatch(remainingWill);
+        }
+
+        log.info("MessageStore flush queues drained, shutdown complete.");
     }
 
     @Override
-    public boolean storeWillMessage(String clientId, Message message) {
-        return DB.getInstance().operate(sqlSession -> {
-            WillMessage willMessage = new WillMessage();
-            willMessage.setClientId(clientId);
-            willMessage.setContent(JSONUtil.toJsonStr(message));
-            willMessage.setGmtCreate(message.getStoreTime());
+    public boolean storeWillMessage(Message message) {
+        boolean result = DB.getInstance().operate(sqlSession -> {
+            WillMessage willMessage = buildWillPO(message.getClientId(), message);
             return sqlSession.getMapper(WillMessageMapper.class).insertOrUpdate(willMessage);
         });
+        if (result) {
+            willCache.put(message.getClientId(), message);
+        }
+        return result;
+    }
+
+    @Override
+    public void storeWillMessageLocalOnlyAsync(Message message) {
+        willCache.put(message.getClientId(), message);
+        if (!willFlushQueue.offer(new WillFlushTask(WillFlushTaskType.UPSERT, message.getClientId(), message))) {
+            log.warn("Will flush queue full, fallback to synchronous store. clientId={}", message.getClientId());
+            storeWillMessage(message);
+        }
     }
 
     @Override
     public boolean clearWillMessage(String clientId) {
-        return DB.getInstance().operate(sqlSession ->
+        boolean result = DB.getInstance().operate(sqlSession ->
                 sqlSession.getMapper(WillMessageMapper.class).deleteById(clientId)
         ) > 0;
+        if (result) {
+            willCache.remove(clientId);
+        }
+        return result;
+    }
+
+    @Override
+    public void clearWillMessageLocalOnlyAsync(String clientId) {
+        willCache.remove(clientId);
+        if (!willFlushQueue.offer(new WillFlushTask(WillFlushTaskType.DELETE, clientId, null))) {
+            log.warn("Will flush queue full, fallback to synchronous clear. clientId={}", clientId);
+            clearWillMessage(clientId);
+        }
     }
 
     @Override
     public Message getWillMessage(String clientId) {
+        Message cached = willCache.get(clientId);
+        if (cached != null) {
+            return cached;
+        }
         WillMessage msg = DB.getInstance().operate(sqlSession ->
                 sqlSession.getMapper(WillMessageMapper.class).selectById(clientId)
         );
-        return msg != null ? JSONUtil.toBean(msg.getContent(), Message.class) : null;
+        Message result = msg != null ? JSONUtil.toBean(msg.getContent(), Message.class) : null;
+        if (result != null) {
+            willCache.put(clientId, result);
+        }
+        return result;
     }
 
     @Override
@@ -229,5 +372,12 @@ public class LocalMessageStore implements MessageStore {
     }
 
     private record RetainFlushTask(RetainFlushTaskType type, String topic, Message message) {
+    }
+
+    private enum WillFlushTaskType {
+        UPSERT, DELETE
+    }
+
+    private record WillFlushTask(WillFlushTaskType type, String clientId, Message message) {
     }
 }

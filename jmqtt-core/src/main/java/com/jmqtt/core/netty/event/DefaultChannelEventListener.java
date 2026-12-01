@@ -89,7 +89,7 @@ public class DefaultChannelEventListener implements ChannelEventListener {
                 if (retain != null && retain) {
                     messageStore.retainHandle(willMessage);
                 }
-                messageStore.clearWillMessage(clientId);
+                messageStore.clearWillMessageLocalOnlyAsync(clientId);
             }
         }
     }

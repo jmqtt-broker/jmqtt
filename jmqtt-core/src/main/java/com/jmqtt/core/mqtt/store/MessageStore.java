@@ -21,11 +21,10 @@ public interface MessageStore {
     /**
      * 存储clientId的遗嘱消息
      *
-     * @param clientId clientId
      * @param message  message
      * @return return
      */
-    default boolean storeWillMessage(String clientId, Message message) {
+    default boolean storeWillMessage(Message message) {
         return false;
     }
 
@@ -39,13 +38,21 @@ public interface MessageStore {
         return false;
     }
 
+    default void storeWillMessageLocalOnlyAsync(Message message) {
+        storeWillMessage(message);
+    }
+
+    default void clearWillMessageLocalOnlyAsync(String clientId) {
+        clearWillMessage(clientId);
+    }
+
     default void clearWillAndWillRetain(String clientId) {
         Message willMessage = getWillMessage(clientId);
         if (willMessage != null) {
-            clearWillMessage(clientId);
+            clearWillMessageLocalOnlyAsync(clientId);
             Boolean retain = (Boolean) willMessage.getHeader(MessageHeader.RETAIN);
             if (retain != null && retain) {
-                // ClusterHelper.clearRetainMessage((String) willMessage.getHeader(MessageHeader.TOPIC));
+                RetainDispatcher.acceptClearRetain((String) willMessage.getHeader(MessageHeader.TOPIC));
             }
         }
     }

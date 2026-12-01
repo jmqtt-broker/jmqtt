@@ -48,6 +48,7 @@ public interface SessionStore {
         SessionState update = new SessionState(clientId, SessionState.StateEnum.NEVER_CONNECTED);
         BeanUtil.copyProperties(session, update);
         if (cleanStart) {
+            clearLocalSessionCache(clientId);
             clearOfflineMsg(clientId);
             clearSubscriptionAndSubTree(clientId);
             update.setState(SessionState.StateEnum.NEVER_CONNECTED);
@@ -62,6 +63,10 @@ public interface SessionStore {
         }
         storeSession(update);
         ClientManager.removeClient(clientId);
+    }
+
+    default void clearLocalSessionCache(String clientId) {
+
     }
 
     /**

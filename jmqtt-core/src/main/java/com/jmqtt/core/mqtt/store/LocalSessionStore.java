@@ -120,6 +120,8 @@ public class LocalSessionStore implements SessionStore {
         return s;
     }
 
+
+
     @Override
     public List<Session> getSessionList(Collection<String> clientIds) {
         return DB.getInstance().operate(sqlSession -> sqlSession.getMapper(SessionMapper.class).selectByIds(clientIds));
@@ -129,10 +131,15 @@ public class LocalSessionStore implements SessionStore {
     public boolean storeSession(SessionState sessionState) {
         String clientId = sessionState.getClientId();
         boolean result = storeSessionLocalOnlyAsync(sessionState);
-        if (result && JmqttCluster.isClusterEnabled() && !SessionState.StateEnum.NEVER_CONNECTED.equals(sessionState.getState())) {
+        if (result && !SessionState.StateEnum.NEVER_CONNECTED.equals(sessionState.getState())) {
             JmqttCluster.putSession(clientId, sessionState);
         }
         return result;
+    }
+
+    @Override
+    public void clearLocalSessionCache(String clientId) {
+        sessionCache.remove(clientId);
     }
 
     @Override

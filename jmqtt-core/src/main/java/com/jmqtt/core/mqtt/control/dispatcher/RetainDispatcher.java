@@ -25,7 +25,7 @@ public class RetainDispatcher implements Control {
 
     private static final int QUERY_QUEUE_CAPACITY = 4096;
     private static final int QUERY_BATCH_SIZE = 128;
-    private static final long QUERY_BATCH_WINDOW_MS = 20;
+    private static final long QUERY_BATCH_WINDOW_MS = 50;
 
     private static volatile RetainDispatcher instance;
 
