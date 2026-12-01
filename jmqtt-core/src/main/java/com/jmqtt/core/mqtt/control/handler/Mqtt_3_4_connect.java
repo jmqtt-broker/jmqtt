@@ -132,14 +132,14 @@ public class Mqtt_3_4_connect implements ConnectHandler {
             MessageUtil.sendDisconnect(previous, Reason.SESSION_TAKEN_OVER);
             ClientManager.removeClient(clientId);
         }
-        SessionState state = sessionStore.getSession(clientId);
         ClientSession clientSession;
-        if (SessionState.StateEnum.NEVER_CONNECTED.equals(state.getState())) {
-            clientSession = new ClientSession(clientId, cleanStart, version, ctx);
+        if (cleanStart) {
+            clientSession = newSession(clientId, version, ctx);
             present = false;
         } else {
-            if (cleanStart) {
-                clientSession = newSession(clientId, version, ctx);
+            SessionState state = sessionStore.getSession(clientId);
+            if (SessionState.StateEnum.NEVER_CONNECTED.equals(state.getState())) {
+                clientSession = new ClientSession(clientId, cleanStart, version, ctx);
                 present = false;
             } else {
                 clientSession = new ClientSession(clientId, false, version, ctx);

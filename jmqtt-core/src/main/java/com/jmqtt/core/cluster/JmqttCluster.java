@@ -477,17 +477,17 @@ public class JmqttCluster {
             }
             String clientId = event.getKey();
             try {
+                if (SessionState.StateEnum.ONLINE.equals(state.getState())) {
+                    ClientSession local = ClientManager.getClient(clientId);
+                    if (local != null) {
+                        log.info("[Cluster] client {} connected to remote broker {}, kicking local connection.", clientId, state.getBrokerId());
+                        MessageUtil.sendDisconnect(local, Reason.SESSION_TAKEN_OVER);
+                        JmqttContext.getSessionStore().clearSession(clientId, true);
+                    }
+                }
                 JmqttContext.getSessionStore().storeSessionLocalOnlyAsync(state);
             } catch (Exception e) {
                 log.warn("EntryListener storeSessionLocalOnlyAsync failed, clientId={}", clientId, e);
-            }
-            if (SessionState.StateEnum.ONLINE.equals(state.getState())) {
-                ClientSession local = ClientManager.getClient(clientId);
-                if (local != null) {
-                    log.info("[Cluster] client {} connected to remote broker {}, kicking local connection.", clientId, state.getBrokerId());
-                    MessageUtil.sendDisconnect(local, Reason.SESSION_TAKEN_OVER);
-                    JmqttContext.getSessionStore().clearSession(clientId, true);
-                }
             }
         }
 
