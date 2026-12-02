@@ -32,7 +32,7 @@ public class DefaultSubscriptionTreeMatcher implements SubscriptionMatcher {
     }
 
     @Override
-    public void subscribe(Subscription subscription) {
+    public boolean subscribe(Subscription subscription) {
         try {
             String topic = subscription.getTopic();
             String[] tokens = topic.split("/");
@@ -53,9 +53,11 @@ public class DefaultSubscriptionTreeMatcher implements SubscriptionMatcher {
                     }
                 }
             }
+            return added;
         } catch (Exception ex) {
             log.warn("[Subscription] -> Subscribe failed,clientId={},topic={},qos={}",
                     subscription.getClientId(), subscription.getTopic(), subscription.getQos());
+            return false;
         }
     }
 

@@ -13,8 +13,9 @@ public interface SubscriptionMatcher {
     /**
      * add subscribe
      * @param subscription  subscription
+     * @return true if this is a new subscription, false if already exists
      */
-    void subscribe(Subscription subscription);
+    boolean subscribe(Subscription subscription);
 
     boolean unSubscribe(String topic,String clientId);
 

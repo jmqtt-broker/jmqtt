@@ -46,17 +46,16 @@ public class MessageUtil {
     }
 
     public static MqttPublishMessage getPubMessage(Message message, boolean dup) {
-        return getPubMessage(message, dup, null, null);
+        return getPubMessage(message, dup, null, null, false);
     }
 
-    public static MqttPublishMessage getPubMessage(Message message, boolean dup, SubscriptionOption option, String subClientId) {
-        Boolean retain = (Boolean) message.getHeader(MessageHeader.RETAIN);
+    public static MqttPublishMessage getPubMessage(Message message, boolean dup, SubscriptionOption option, String subClientId, boolean isRetain) {
         int remainingLength = (int) message.getHeader(MessageHeader.REMAINING_LENGTH);
         MqttFixedHeader fixedHeader = new MqttFixedHeader(
                 MqttMessageType.PUBLISH,
                 dup,
                 MqttQoS.valueOf((int) message.getHeader(MessageHeader.QOS)),
-                option != null && option.getRetainAsPublished() && (retain != null && retain),
+                isRetain,
                 remainingLength);
         MqttProperties properties = getProperties(message.getProperties(), subClientId);
         if (properties != null && option != null) {

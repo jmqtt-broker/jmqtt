@@ -74,12 +74,28 @@ public class Mqtt_3_4_subscription implements SubscriptionHandler {
             Subscription subscription = new Subscription(clusterConfig.getCurrentNodeName(), clientId, subTopic, topic.getQos(), null);
             SubscriptionOption option = topic.getOption();
             subscription.setOption(option);
-            this.subscriptionMatcher.subscribe(subscription);
+            boolean isNew = this.subscriptionMatcher.subscribe(subscription);
             this.sessionStore.storeSubscriptionLocalOnlyAsync(subscription);
             JmqttCluster.putSubscription(clientId, subscription);
-            RetainDispatcher.acceptRetainQuery(subscription, subTopic);
+            if (shouldPushRetain(option, isNew)) {
+                RetainDispatcher.acceptRetainQuery(subscription, subTopic);
+            }
             log.debug("subscribe topic success, clientId: {}, topic: {}.", clientId, subTopic);
         }
+    }
+
+    private boolean shouldPushRetain(SubscriptionOption option, boolean isNew) {
+        if (option == null || option.getRetainHandling() == null) {
+            return true;
+        }
+        int handling = option.getRetainHandling();
+        if (handling == 2) {
+            return false;
+        }
+        if (handling == 1) {
+            return isNew;
+        }
+        return true;
     }
 
 }

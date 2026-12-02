@@ -12,6 +12,7 @@ import com.jmqtt.core.mqtt.helper.ReceiveMaximumManager;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.MessageHeader;
 import com.jmqtt.core.mqtt.model.Subscription;
+import com.jmqtt.core.mqtt.model.SubscriptionOption;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionState;
 import com.jmqtt.core.mqtt.store.SessionStore;
@@ -120,6 +121,11 @@ public class MessageDispatcher implements Control {
             Set<Subscription> subscriptions = subscriptionMatcher.match(topic, pubClientId);
             int size = subscriptions.size();
             for (Subscription subscription : subscriptions) {
+                SubscriptionOption option = subscription.getOption();
+                if (option != null && Boolean.TRUE.equals(option.getNoLocal())
+                        && subscription.getClientId().equals(pubClientId)) {
+                    continue;
+                }
                 String targetBrokerId = subscription.getBrokerId();
                 if (JmqttContext.currentNodeName().equals(targetBrokerId)) {
                     if (size > 1) {
@@ -138,6 +144,10 @@ public class MessageDispatcher implements Control {
     }
 
     public void send(Subscription subscription, Message message) {
+        send(subscription, message, false);
+    }
+
+    public void send(Subscription subscription, Message message, boolean isRetain) {
         String subClientId = subscription.getClientId();
         if (ClientManager.containsClient(subClientId)) {
             ClientSession clientSession = ClientManager.getClient(subClientId);
@@ -160,7 +170,7 @@ public class MessageDispatcher implements Control {
                 if (message.validity()) {
                     // 该消息具有时效性，需要判断是否过期
                     if (message.alive() > 0) {
-                        write(clientSession, subscription, message);
+                        write(clientSession, subscription, message, isRetain);
                     } else {
                         log.warn("message expired. {}", JSONUtil.toJsonStr(message));
                         if (qos > 0) {
@@ -184,11 +194,11 @@ public class MessageDispatcher implements Control {
                         return;
                     }
                     // 消息未设置过期间隔，发送
-                    write(clientSession, subscription, message);
+                    write(clientSession, subscription, message, isRetain);
                 }
             } else {
                 // 不是mqtt5客户端，直接发送
-                write(clientSession, subscription, message);
+                write(clientSession, subscription, message, isRetain);
             }
         } else {
             SessionState session = sessionStore.getSession(subscription.getClientId());
@@ -198,9 +208,9 @@ public class MessageDispatcher implements Control {
         }
     }
 
-    private void write(ClientSession session, Subscription subscription, Message message) {
+    private void write(ClientSession session, Subscription subscription, Message message, boolean isRetain) {
         if (session.getCtx().channel().isActive()) {
-            MqttPublishMessage publishMessage = MessageUtil.getPubMessage(message, false, subscription.getOption(), subscription.getClientId());
+            MqttPublishMessage publishMessage = MessageUtil.getPubMessage(message, false, subscription.getOption(), subscription.getClientId(), isRetain);
             session.getCtx().writeAndFlush(publishMessage).addListener(future -> {
                 if (!future.isDone() && subscription.getQos() > 0 && session.isMqtt5()) {
                     ReceiveMaximumManager.releaseOutbound(session.getClientId());
