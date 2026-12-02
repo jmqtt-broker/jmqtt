@@ -22,7 +22,7 @@ public class PublishMessageHandler implements ClusterMessageHandler<ClusterMessa
         ClusterMessageRecord record = msg.getPayload();
         Message message = record.message();
         Subscription subscription = record.subscription();
-        JmqttContext.getMessageDispatcher().send(subscription, message);
+        JmqttContext.getMessageDispatcher().send(subscription, message, record.retain());
     }
 
     public static PublishMessageHandler of() {

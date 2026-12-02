@@ -120,7 +120,7 @@ public class RetainDispatcher implements Control {
             Collection<Message> retainList = messageStore.getRetainMsg(task.subTopic());
             if (!retainList.isEmpty()) {
                 for (Message m : retainList) {
-                    messageDispatcher.send(task.subscription(), m);
+                    messageDispatcher.send(task.subscription(), m, true);
                 }
             }
         } catch (Exception e) {
@@ -264,7 +264,7 @@ public class RetainDispatcher implements Control {
                 Collection<Message> retainList = messageStore.getRetainMsg(task.subTopic());
                 if (!retainList.isEmpty()) {
                     for (Message m : retainList) {
-                        messageDispatcher.send(task.subscription(), m);
+                        messageDispatcher.send(task.subscription(), m, true);
                     }
                     totalRetainSent += retainList.size();
                 }

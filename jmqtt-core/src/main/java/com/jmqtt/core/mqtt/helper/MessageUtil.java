@@ -55,7 +55,7 @@ public class MessageUtil {
                 MqttMessageType.PUBLISH,
                 dup,
                 MqttQoS.valueOf((int) message.getHeader(MessageHeader.QOS)),
-                isRetain,
+                isRetain && option != null && option.getRetainAsPublished(),
                 remainingLength);
         MqttProperties properties = getProperties(message.getProperties(), subClientId);
         if (properties != null && option != null) {
