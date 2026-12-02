@@ -295,3 +295,100 @@ if (message.validity() && message.alive() > 0) {
 - [ ] PUBREL 重发 → 直接发 PUBCOMP，不重复 release？
 - [ ] PUBCOMP 重发 → 不重复 releaseOutbound？
 - [ ] PUBACK 重发 → 不重复 releaseOutbound？
+
+---
+
+## 6. TopicAlias 规范
+
+### 6.1 上行方向（入站 PUBLISH 处理）
+
+| 场景 | Topic | TopicAlias | 处理 |
+|------|-------|------------|------|
+| 正常 topic | 非空 | 0 | 正常分发 |
+| 首次 alias 建立映射 | 非空 | 非 0 | 写入 UP_ALIAS_MAP（alias → topic） |
+| 后续引用 | 空 | 非 0 | 查 UP_ALIAS_MAP 还原 topic；**未命中则丢弃**（MQTT 5.0 规范：未知 alias 必须 drop，不能断线） |
+
+**丢弃而非断线**是 MQTT 5.0 规范明确要求——TopicAlias 未知时 Broker 应静默丢弃该 PUBLISH。
+
+### 6.2 下行方向（出站 PUBLISH 构造）
+
+| 条件 | topic 字段 | TopicAlias 属性 | 含义 |
+|------|-----------|----------------|------|
+| 首次分配 alias（新 topic） | **完整 topic** | alias 值 | 让客户端建立 alias→topic 映射 |
+| 已宣告 alias（复用已分配） | **空字符串 `""`** | alias 值 | 客户端引用已有映射 |
+| alias 满了或开关关闭 | 完整 topic | **不注入** | 降级为普通消息 |
+
+### 6.3 开关与边界
+
+- `BrokerConfig.enableDownTopicAlias = false`：下行方向跳过所有 alias 逻辑，消息始终带完整 topic
+- 断连时 `TopicAliasManager.clear(clientId)` **必须同步清理所有 6 个 Map**（UP×3 + DOWN×3）
+- alias 编号范围 **1 ~ TOPIC_ALIAS_MAXIMUM**（0 表示未使用）
+- 下行轮询分配：counter 从 1 递增，超过 aliasMax 回到 1，跳过已占用的 alias
+
+---
+
+## 7. 延迟发布规范（`$delay`）
+
+### 7.1 Topic 格式
+
+```
+$delay/{DelayInterval}/{RealTopicPath}
+```
+
+| 字段 | 约束 | 非法处理 |
+|------|------|----------|
+| DelayInterval | 正整数秒 | 解析失败 → **丢弃消息**（不回复错误，不返回 DISCONNECT） |
+| RealTopicPath | 非空 | topic = `"$delay/60"`（只有两段）→ 丢弃 |
+
+### 7.2 QoS 回复优先
+
+延迟消息**不走入口拦截**，必须在 **QoS 完整回复完成后**才判断延迟：
+
+| QoS | 流程 |
+|-----|------|
+| 0 | PUBLISH → `handlePostAck` → 创建定时器 / 正常分发 |
+| 1 | PUBLISH → PUBACK → `handlePostAck` → 创建定时器 / 正常分发 |
+| 2 | PUBLISH → PUBREC → PUBREL → PUBCOMP → `handlePostAck` → 创建定时器 / 正常分发 |
+
+**原因**：如果在入口直接拦截并 return，QoS 1 客户端收不到 PUBACK 会持续重发；QoS 2 客户端收不到 PUBREC 会死循环。Broker 必须先走完协议确认流程。
+
+### 7.3 并发控制（CAS 双检查）
+
+```
+① OFFLINE_PUB_COUNT.get() ≥ maxDelayPubConcurrency → 丢弃
+② OFFLINE_PUB_COUNT.incrementAndGet()
+   - 原子获取成功 → 创建任务（handler 执行时 decrement 释放）
+   - 原子获取仍 ≥ max → decrementAndGet() 回滚 + 丢弃
+```
+
+**不使用** Lock 或 synchronized——这是高并发热点路径，CAS 足够。
+
+### 7.4 开关降级
+
+`BrokerConfig.enableDelayPub = false` 时，`$delay/*` 作为**普通 topic 正常分发**，不创建定时器，不丢弃。
+
+---
+
+## 8. MQTT 5 订阅选项规范
+
+### 8.1 noLocal
+
+- **含义**：`SubscriptionOption.noLocal = true`，不将**同一 clientId** 发布的消息推送给自己
+- **实现位置**：只在 `MessageDispatcher.send()` 一处过滤即可，集群 clientId 全局唯一，不可能跨节点同 clientId
+
+### 8.2 retainHandling
+
+**三态完整实现**：
+
+| 值 | 行为 | 判断 |
+|----|------|------|
+| 0 SEND_AT_SUBSCRIBE | 每次订阅都推 retain | `true` |
+| 1 SEND_AT_SUBSCRIBE_IF_NOT_YET | 仅首次订阅推 retain | `SubscriptionMatcher.subscribe()` 返回 `boolean isNewSubscription` |
+| 2 DONT_SEND | 不推 retain | `false` |
+
+**配套改造**：`SubscriptionMatcher.subscribe(Subscription)` 返回值从 `void` → `boolean`，返回 `true` 表示新订阅、`false` 表示已存在。
+
+### 8.3 subscriptionIdentifier
+
+- SUBSCRIBE 报文中可选整数标识符，存储在 `SubscriptionOption.subscriptionIdentifier`
+- 构造出站 PUBLISH 时根据 `subClientId + topic` 查询并注入 `Properties.SUBSCRIPTION_IDENTIFIER`

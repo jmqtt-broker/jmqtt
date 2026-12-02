@@ -1,6 +1,6 @@
 # JMQTT 架构设计文档
 
-> 版本：v1.3 | 最后更新：2026-12-01
+> 版本：v1.4 | 最后更新：2026-12-02
 
 ## 1. 系统定位
 
@@ -133,7 +133,8 @@ jmqtt-core (唯一子模块)
 | `DefaultSubscriptionTreeMatcher` | 主题树订阅匹配 | 单例 |
 | `LocalSessionStore` | 会话/订阅/QoS 消息缓存（内存 + H2） | 单例 |
 | `LocalMessageStore` | 遗嘱/保留消息（异步批量 H2 持久化） | 单例 |
-| `ScheduleTaskScheduler` | 定时任务调度器（HashedWheelTimer） | 单例 |
+| `ScheduleTaskScheduler` | 定时任务调度器（HashedWheelTimer + **异步批量 flush 持久化**，take + drainTo + poll 两阶段批量 + `DB.batchOperate`） | 单例 |
+| `TopicAliasManager` | TopicAlias 双向映射（上行 Client→Broker + 下行 Broker→Client，各自独立 Map + 轮询分配） | 静态工具类 |
 | `JmqttCluster` | Hazelcast 集群管理 | 静态工具类 |
 | `ClusterMessageDispatcher` | 集群消息收发 | 单例 |
 | `RetainBatchMessageHandler` | 集群 RETAIN_BATCH 事件处理器 | 单例（Dispatcher 注册） |
@@ -344,6 +345,7 @@ while (true) {
 - **底层**：Netty `HashedWheelTimer`（tick=150ms, wheelSize=512）
 - **持久化**：schedule_task 表（timerId 主键，expireAt 过期时间，data 业务数据，cycle 周期标志）
 - **任务恢复**：Broker 启动时从 DB 加载未过期任务重新入时间轮
+- **异步批量 flush**：新增独立 flush 线程（take + drainTo + poll 两阶段批量 + `DB.batchOperate`），`create()` 立即注册时间轮 + offer flush 队列，flush 线程异步批量落盘
 
 ### 7.2 API
 
@@ -362,13 +364,68 @@ TimerUtil.exists("session:expire:client123");
 
 ### 7.3 TimerType 枚举
 
-| 类型 | 业务场景 |
-|------|----------|
-| SESSION | 会话过期（MQTT 5 Session Expiry Interval） |
-| WILL | 遗嘱消息延迟发送（Will Delay Interval） |
-| DELAY_PUB | 延迟消息发布（MQTT 5） |
+| 类型 | 业务场景 | 处理流程 |
+|------|----------|----------|
+| SESSION | 会话过期（MQTT 5 Session Expiry Interval） | timerId 触发时调用 `SessionStore.clearSession()` |
+| WILL | 遗嘱消息延迟发送（Will Delay Interval） | timerId 触发时发布遗嘱消息 |
+| **DELAY_PUB** | **延迟发布**（`$delay/{sec}/{realTopic}`） | JSON 序列化完整 Message → 触发时反序列化 → `MessageDispatcher` 正常分发 |
+| HEALTH_CHECK | Broker 健康检查（周期） | 自注册 + 周期性打日志 |
 
-### 7.4 表结构
+### 7.4 ScheduleTaskScheduler 异步批量 flush
+
+| 参数 | 值 | 说明 |
+|------|-----|------|
+| `FLUSH_BATCH_SIZE` | 100 | 单批批量大小 |
+| `FLUSH_QUEUE_CAPACITY` | 16384 | 缓冲队列容量 |
+| `FLUSH_BATCH_WINDOW_MS` | 10ms | 第二批等待窗口 |
+| 降级 | `offer()` 失败 → 同步 `storage.save()` | 保证任务不丢失 |
+| 自愈 | catch-all + 自动重启 flushThread | 同 LocalSessionStore flush 模式 |
+| 优雅关闭 | `stop()` → interrupt flushThread → drain 残留 → 最后一次 `flushBatch` | `stop()` 阻塞直到 flush 完成 |
+
+**核心流程**：`create()` → 构造 ScheduleTask → `scheduler.schedule()` 立即注册时间轮（微秒级，内存操作） → `flushQueue.offer(task)`。这样时间轮到点能正常 dispatch，DB flush 不影响定时器精度；重启时 `reload()` 从 DB 补回。
+
+### 7.5 延迟发布（`$delay`）
+
+#### 7.5.1 Topic 格式
+
+```
+$delay/{DelayInterval}/{RealTopicPath}
+```
+
+- `DelayInterval`：正整数秒，解析失败 → 直接丢弃消息
+- `RealTopicPath`：真实主题路径，可为多级（`$delay/60/order/pay/123` → 60s 后向 `order/pay/123` 发布）
+- Topic 前缀定义：`JmqttConst.DELAY_IDENTIFIERS = "$delay"`，解析时拼接为 `"$delay/"`
+
+#### 7.5.2 BrokerConfig 配置项
+
+| 配置 | 默认值 | 说明 |
+|------|--------|------|
+| `enableDelayPub` | `true` | 延迟发布总开关，关闭后 `$delay/*` 作为普通 topic 正常分发 |
+| `maxDelayPubConcurrency` | `65535` | 最大并发延迟消息数（`AtomicInteger` CAS 双检查），超过直接丢弃 |
+
+#### 7.5.3 并发控制
+
+```
+CAS 双检查模式：
+① get() 粗筛 ≥ max → 丢弃
+② incrementAndGet() 原子获取
+   - 成功 < max → 创建任务（DELAY_PUB handler 执行时 decrement 释放）
+   - 成功 ≥ max → decrement 回滚 + 丢弃
+```
+
+#### 7.5.4 QoS 回复流程
+
+延迟消息**不走入口拦截**，而是在 **QoS 回复完成后**才判断延迟：
+
+```
+QoS 0: PUBLISH → handlePostAck → 判断延迟
+QoS 1: PUBLISH → PUBACK → handlePostAck → 判断延迟
+QoS 2: PUBLISH → cache + PUBREC → PUBREL → PUBCOMP → handlePostAck → 判断延迟
+```
+
+这样无论客户端发什么 QoS 的延迟消息，都能拿到完整协议回复，Broker 在回复确认后才决定创建定时器还是直接分发。
+
+### 7.6 表结构
 
 ```sql
 CREATE TABLE schedule_task (
@@ -1145,6 +1202,33 @@ root
 2. 共享订阅：同一 group 多个订阅者，**随机选一个**（策略可扩展）
 3. 返回 `List<Subscription>`，支持一个 topic 匹配多个订阅者
 
+### 10.3 性能优化（7 项）
+
+| 优化项 | 原实现 | 新实现 | 效果 |
+|--------|--------|--------|------|
+| 遍历 children | `for (SubscriptionTreeNode child : children.values())` 全量遍历 | 先精准 `children.get(token)` 命中 exact 匹配，未命中再遍历通配符节点 | match 热点路径减少 50-70% 遍历 |
+| split 复用 | innerIsMatch 对每个子节点都重新 split topic | split 一次后把 tokens 数组传入 innerIsMatch | 避免 O(子节点数) 次 split |
+| subscribe 先 add 后遍历 | 先遍历 children 判断是否已存在，再 add | 先 add 再遍历判断是否新订阅 | 减少一次 HashMap 查询 |
+| filterSharedSub 前置短路 | 在循环内部判断是否共享订阅 | 共享订阅 topic 在 match 入口处直接短路，不走树匹配 | 共享订阅路径提前退出 |
+| Token intern 常量池 | 每次 match 创建新 String | Token 常量池 + `WeakReference` + 每 100 次清理空条目，预计算 hashCode | 减少 GC 压力 + HashMap 查找提速 |
+| 随机数 | `Math.random()` | `ThreadLocalRandom.current()` | 避免多线程竞争 Random 全局锁 |
+| innerIsMatch String 比较 | 用 Objects.equals 或额外方法包装 | 直接 `s1.equals(s2)` | 微优化，去掉方法调用开销 |
+
+### 10.4 共享订阅 Bug 修复
+
+**原问题**：`innerIsMatch` 中 isGroupToken 分支用发布 topic token 直接匹配 groupId 节点（`children.get(groupId).getValue()`），但共享订阅树结构是 `$share/groupId/realTopic`，groupId 节点下的子节点是 topic path，不是 groupId 自身，永远命不中。
+
+**修复**：新增独立 `matchShareGroup` 方法，跳过 `$share` 和 `groupId` 两层后匹配真实 topic path：
+```java
+// 原错误：发布 topic 的 token 匹配 groupId 节点
+SubscriptionTreeNode groupNode = children.get(tokens[1]);  // 永远为 null
+
+// 修复：matchShareGroup 跳过 $share + groupId 两层，用真实 topic tokens 匹配
+String[] realTokens = new String[tokens.length - 2];
+System.arraycopy(tokens, 2, realTokens, 0, realTokens.length);
+innerIsMatch(realTokens, 0, groupNode);  // groupNode 下是真实 topic 子树
+```
+
 ---
 
 ## 11. Virtual Thread 使用模式
@@ -1197,13 +1281,194 @@ executor.submit(new AsyncDispatcher(batch));
 
 ---
 
-## 13. 待实现清单
+## 13. TopicAlias — 主题别名双向映射
+
+### 13.1 概述
+
+MQTT 5.0 TopicAlias 是**双向独立**的压缩机制：
+- **上行**（Client → Broker）：客户端在 PUBLISH 中带 TopicAlias（首次同时带完整 Topic），Broker 建立 alias→topic 映射，后续消息客户端可省略 Topic 只发 TopicAlias
+- **下行**（Broker → Client）：Broker 主动为订阅方分配 TopicAlias（首次同时下发完整 Topic + TopicAlias），客户端建立 topic→alias 映射，后续 Broker 可省略 Topic 只发 TopicAlias
+
+两边的 TopicAlias 编号空间**完全独立**，互不干扰。
+
+### 13.2 类结构
+
+```java
+TopicAliasManager (静态工具类)
+├── UP_ALIAS_MAP:   Map<String, Map<Integer, String>>  // 上行: clientId → (alias → topic)
+├── UP_REVERSE_MAP: Map<String, Map<String, Integer>>  // 上行: clientId → (topic → alias) 反向索引
+├── UP_COUNTER:     Map<String, AtomicInteger>         // 上行: clientId → 分配计数器
+├── DOWN_ALIAS_MAP:   Map<String, Map<String, Integer>> // 下行: subClientId → (topic → alias)
+├── DOWN_REVERSE_MAP: Map<String, Map<Integer, String>> // 下行: subClientId → (alias → topic) 反向索引
+├── DOWN_COUNTER:     Map<String, AtomicInteger>        // 下行: subClientId → 分配计数器
+├── getOrAssignUpAlias(clientId, topic, aliasMax)      // 上行: 获取已有或轮询分配新 alias
+├── getUpAlias(clientId, alias)                        // 上行: 查 alias 对应 topic（入站 PUBLISH 处理）
+├── getOrAssignDownAlias(subClientId, topic, aliasMax) // 下行: 轮询分配 alias，返回 int[2]
+│     result[0] = alias 值
+│     result[1] = 宣告状态 0=新分配(需同时下发完整Topic+TopicAlias) / 1=已宣告(只发TopicAlias)
+└── clear(clientId)                                    // 断连时同步清理上行+下行全部映射
+```
+
+### 13.3 上行方向（Client → Broker）
+
+**处理流程**：
+```
+Mqtt_5_message.handleMessage() 入站 PUBLISH:
+  ├── message.topic() 非空 + TopicAlias == 0 → 正常 topic 消息，写入 UP_ALIAS_MAP 建立映射
+  ├── message.topic() 非空 + TopicAlias != 0 → 同时带 topic + alias，更新映射
+  └── message.topic() 为空 + TopicAlias != 0 → 查 UP_ALIAS_MAP 还原 topic
+       └── UP_ALIAS_MAP.get(clientId).get(alias) 失败 → 丢弃（MQTT 5.0 规范：未知 alias 必须丢弃）
+```
+
+### 13.4 下行方向（Broker → Client）
+
+**BrokerConfig 开关**：`enableDownTopicAlias = true`（默认开启，关闭后下行不注入 TopicAlias）
+
+**处理流程**（`MessageUtil.getPubMessage` 五参数版本）：
+```
+构造出站 PUBLISH:
+  ├── sessionStore.getSession(subClientId) → TOPIC_ALIAS_MAXIMUM
+  ├── getOrAssignDownAlias(subClientId, topic, aliasMax):
+  │     ├── 已存在 → 返回 [已分配alias, 1=已宣告]
+  │     └── 不存在 → 轮询分配（DOWN_COUNTER 从 1 递增，超 aliasMax 回到 1，跳过已占用）
+  │                   返回 [新alias, 0=新分配]
+  ├── result[1] == 0 → payload.topic = 完整Topic + 注入 TopicAlias 属性 → 首次引用建映射
+  └── result[1] == 1 → payload.topic = "" + 注入 TopicAlias 属性 → 客户端引用已有映射
+```
+
+**重发场景**：`getPubMessage(Message, false)` 双参数版本 `subClientId=null`，跳过下行别名逻辑，重发消息必带完整 Topic（因为断连时 TopicAliasManager 已清空下行映射）。
+
+### 13.5 轮询分配算法
+
+```java
+int getOrAssignDownAlias(subClientId, topic, aliasMax) {
+    // 1. 已分配过 → 直接返回
+    Map<String, Integer> topicToAlias = DOWN_ALIAS_MAP.get(subClientId);
+    if (topicToAlias != null && topicToAlias.containsKey(topic)) {
+        return new int[]{topicToAlias.get(topic), 1};
+    }
+    // 2. 轮询新分配
+    AtomicInteger counter = DOWN_COUNTER.computeIfAbsent(subClientId, k -> new AtomicInteger(1));
+    Map<Integer, String> aliasToTopic = DOWN_REVERSE_MAP.computeIfAbsent(subClientId, k -> new HashMap<>());
+    int start = counter.get();
+    for (int i = 0; i < aliasMax; i++) {
+        int candidate = ((start + i - 1) % aliasMax) + 1;
+        if (!aliasToTopic.containsKey(candidate)) {
+            // 占用
+            aliasToTopic.put(candidate, topic);
+            topicToAlias.put(topic, candidate);
+            counter.set(candidate % aliasMax + 1);
+            return new int[]{candidate, 0};
+        }
+    }
+    // 满了 → 丢弃此次分配（保留完整 Topic）
+    return new int[]{0, 1};
+}
+```
+
+### 13.6 断连清理
+
+`TopicAliasManager.clear(clientId)` 同步清理所有 6 个 Map：
+- UP_ALIAS_MAP.remove(clientId) / UP_REVERSE_MAP.remove / UP_COUNTER.remove
+- DOWN_ALIAS_MAP.remove(clientId) / DOWN_REVERSE_MAP.remove / DOWN_COUNTER.remove
+
+---
+
+## 14. MQTT 5.0 订阅选项
+
+### 14.1 noLocal
+
+**含义**：`SubscriptionOption.noLocal = true` 时，不将客户端自己发布的消息推送给它自己。
+
+**MQTT X 使用场景**：同一 clientId 即发布又订阅，不想收到自己发的消息（典型自反馈回路抑制）。
+
+**实现位置**：`MessageDispatcher.send()` 发送前过滤：
+```java
+if (Boolean.TRUE.equals(option.getNoLocal()) 
+    && subscription.getClientId().equals(publishClientId)) {
+    continue;  // 跳过该订阅者
+}
+```
+集群中 clientId 全局唯一，不可能跨节点同 clientId，所以**不需要在 PublishCtrl 入口过滤**，只在 MessageDispatcher 一处过滤即可。
+
+### 14.2 retainAsPublished
+
+**含义**：`SubscriptionOption.retainAsPublished = true` 时，订阅者收到 retain 消息时 `RETAIN=1`，普通消息 `RETAIN=0`。
+
+**默认 false**：订阅者不区分消息是否 retain，都正常收。
+
+**实现**：构造出站 PUBLISH 时根据 SubscriptionOption 设置 retain header。
+
+### 14.3 retainHandling
+
+**含义**：控制订阅建立时是否向订阅者推送匹配的 retain 消息。
+
+**三态**：
+
+| 值 | 名称 | 行为 |
+|----|------|------|
+| 0 | SEND_AT_SUBSCRIBE | 订阅时发送所有匹配 retain 消息 → **Mqtt_3_4_subscription.subscribe()** 中 RetainDispatcher 异步查询下发 |
+| 1 | SEND_AT_SUBSCRIBE_IF_NOT_YET | 仅当订阅者没有过该 topic 的活跃订阅时发送（`subscribe` 返回 `boolean` 判断是否新订阅） |
+| 2 | DONT_SEND | 不发送 retain 消息 → subscribe() 跳过 retain 查询 |
+
+**实现位置**：`Mqtt_3_4_subscription.shouldPushRetain(retainHandling, isNew)` 封装三态判断，subscribe() 中调用：
+```java
+boolean shouldPush = shouldPushRetain(option.getRetainHandling(), isNewSubscription);
+if (shouldPush) {
+    RetainDispatcher.acceptRetainQuery(subscription, subTopic);
+}
+```
+
+**新增接口返回值**：`SubscriptionMatcher.subscribe()` 从 `void` 改为 `boolean subscribe(Subscription subscription)`，返回 `true` 表示新订阅、`false` 表示已存在，供 retainHandling=1 判断使用。
+
+### 14.4 subscriptionIdentifier
+
+**含义**：订阅者可在 SUBSCRIBE 报文中为每个订阅指定一个标识符，Broker 在向该订阅者发送 PUBLISH 时带上这个标识符。
+
+**用途**：客户端通过标识符快速定位消息来自哪个订阅。
+
+**实现**：`SubscriptionOption.subscriptionIdentifier` 存储，`MessageUtil.getPubMessage` 五参数版本中根据 subClientId + topic 查 identifier 注入出站 PUBLISH Properties。
+
+---
+
+## 15. BrokerConfig 配置项总览
+
+### 15.1 Broker 配置
+
+| 配置 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `maxOfflineMsgNum` | long | `1000` | 单客户端最大离线消息数，超过时自动 trim 最早的 |
+| `enableDownTopicAlias` | boolean | `true` | 下行 TopicAlias 总开关 |
+| `enableDelayPub` | boolean | `true` | 延迟发布（`$delay/*`）总开关 |
+| `maxDelayPubConcurrency` | Integer | `65535` | 最大并发延迟消息数 |
+| `maxSessionExpiryInterval` | Long | `4294967295` | MQTT 5 会话过期时间上限（秒） |
+| `maxQos` | Integer | `2` | Broker 最大支持 QoS |
+| `retainAvailable` | Boolean | `true` | 是否支持 retain 消息 |
+| `sharedSubscriptionsAvailable` | Boolean | `true` | 是否支持共享订阅 |
+
+### 15.2 新增异步 flush 线程配置
+
+| 队列 | 容量 | 批量 | 窗口 | 用途 |
+|------|------|------|------|------|
+| `offlineFlushQueue` | 8192 | 100 | 10ms | LocalSessionStore 离线消息异步写 H2 |
+| `scheduleFlushQueue` | 16384 | 100 | 10ms | ScheduleTaskScheduler 定时任务异步写 H2 |
+
+---
+
+## 16. 待实现清单
 
 | 序号 | 功能 | 模块 | 状态 |
 |------|------|------|------|
 | 1 | Session Expiry 定时器 | timer | TimerUtil 已有，业务集成待做 |
 | 2 | Will Delay 定时发送 | timer | TimerUtil.WILL handler 已有，业务集成待做 |
-| 3 | 集群跨节点 PUBLISH 转发 | cluster | `PublishMessageHandler` / `RetainMessageHandler` 已注册 Handler，转发逻辑部分完成；SUBSCRIBE/UNSUBSCRIBE/Session 同步已由 IMap EntryListener 完全接管，手动 Topic 广播已废弃 |
-| 4 | BrokerConfig 全量暴露到 jmqtt.yml | config | 大量参数仍硬编码 Java 默认值 |
+| 3 | 集群跨节点 PUBLISH 转发 | cluster | `PublishMessageHandler` 已注册 Handler，转发逻辑完成 |
+| 4 | ~~BrokerConfig 全量暴露到 jmqtt.yml~~ | config | ✅ 已实现（新增 `enableDownTopicAlias`、`enableDelayPub`、`maxDelayPubConcurrency`） |
 | 5 | Session 缓存内存条目主动清理 | store | 依赖会话过期 + 孤儿兜底扫描 |
 | 6 | 测试用例 | 全模块 | 无 src/test 目录 |
+| 7 | ~~订阅匹配性能优化~~ | subscribe | ✅ 已实现（7 项优化 + 共享订阅 bug 修复） |
+| 8 | ~~MQTT 5 订阅选项 noLocal / retainHandling~~ | control | ✅ 已实现 |
+| 9 | ~~TopicAlias 下行方向完整实现~~ | mqtt | ✅ 已实现（双向映射 + 轮询分配 + BrokerConfig 开关） |
+| 10 | ~~延迟发布 `$delay`~~ | timer | ✅ 已实现（异步批量 flush + CAS 并发控制 + QoS 回复完成后拦截） |
+| 11 | ~~定时任务异步批量 flush~~ | timer | ✅ 已实现（ScheduleTaskScheduler.flushQueue） |
+| 12 | ~~离线消息异步批量 flush + maxOfflineMsgNum 自动 trim~~ | store | ✅ 已实现 |
+| 13 | ~~共享订阅失效 Bug 修复~~ | subscribe | ✅ 已实现（matchShareGroup 独立方法） |

@@ -160,6 +160,7 @@ public class LocalSessionStore implements SessionStore {
     @Override
     public boolean storeSession(SessionState sessionState) {
         String clientId = sessionState.getClientId();
+        sessionCache.put(clientId, sessionState);
         boolean result = storeSessionLocalOnlyAsync(sessionState);
         if (result && !SessionState.StateEnum.NEVER_CONNECTED.equals(sessionState.getState())) {
             JmqttCluster.putSession(clientId, sessionState);
@@ -174,16 +175,13 @@ public class LocalSessionStore implements SessionStore {
 
     @Override
     public boolean storeSessionLocalOnly(SessionState sessionState) {
-        String clientId = sessionState.getClientId();
         Session session = buildPO(sessionState);
-        sessionCache.put(clientId, sessionState);
         return DB.getInstance().operate(sqlSession -> sqlSession.getMapper(SessionMapper.class).insertOrUpdate(session));
     }
 
     @Override
     public boolean storeSessionLocalOnlyAsync(SessionState sessionState) {
         String clientId = sessionState.getClientId();
-        sessionCache.put(clientId, sessionState);
         if (!flushRunning.get()) {
             return storeSessionLocalOnly(sessionState);
         }
