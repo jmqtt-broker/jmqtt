@@ -60,7 +60,7 @@ public class LocalMessageStore implements MessageStore {
     }
 
     private void retainFlushLoop() {
-        log.info("Retain message H2 batch flush thread started.");
+        log.info("Retain message DB batch flush thread started.");
         try {
             while (retainFlushRunning.get()) {
                 RetainFlushTask first = retainFlushQueue.take();
@@ -76,13 +76,13 @@ public class LocalMessageStore implements MessageStore {
             }
         } catch (InterruptedException e) {
             if (retainFlushRunning.get()) {
-                log.warn("Retain H2 batch flush thread interrupted unexpectedly, restarting...");
+                log.warn("Retain DB batch flush thread interrupted unexpectedly, restarting...");
                 startRetainFlushThread();
                 return;
             }
             Thread.currentThread().interrupt();
         } catch (Throwable t) {
-            log.error("Retain H2 batch flush loop crashed, restarting...", t);
+            log.error("Retain DB batch flush loop crashed, restarting...", t);
             if (retainFlushRunning.get()) {
                 startRetainFlushThread();
             }
@@ -90,13 +90,13 @@ public class LocalMessageStore implements MessageStore {
         List<RetainFlushTask> remaining = new ArrayList<>();
         retainFlushQueue.drainTo(remaining);
         if (!remaining.isEmpty()) {
-            log.info("Retain H2 batch flush thread exited, draining remaining {} items...", remaining.size());
+            log.info("Retain DB batch flush thread exited, draining remaining {} items...", remaining.size());
             retainFlushBatch(remaining);
         }
     }
 
     private void willFlushLoop() {
-        log.info("Will message H2 batch flush thread started.");
+        log.info("Will message DB batch flush thread started.");
         try {
             while (willFlushRunning.get()) {
                 WillFlushTask first = willFlushQueue.take();
@@ -112,13 +112,13 @@ public class LocalMessageStore implements MessageStore {
             }
         } catch (InterruptedException e) {
             if (willFlushRunning.get()) {
-                log.warn("Will H2 batch flush thread interrupted unexpectedly, restarting...");
+                log.warn("Will DB batch flush thread interrupted unexpectedly, restarting...");
                 startWillFlushThread();
                 return;
             }
             Thread.currentThread().interrupt();
         } catch (Throwable t) {
-            log.error("Will H2 batch flush loop crashed, restarting...", t);
+            log.error("Will DB batch flush loop crashed, restarting...", t);
             if (willFlushRunning.get()) {
                 startWillFlushThread();
             }
@@ -126,7 +126,7 @@ public class LocalMessageStore implements MessageStore {
         List<WillFlushTask> remaining = new ArrayList<>();
         willFlushQueue.drainTo(remaining);
         if (!remaining.isEmpty()) {
-            log.info("Will H2 batch flush thread exited, draining remaining {} items...", remaining.size());
+            log.info("Will DB batch flush thread exited, draining remaining {} items...", remaining.size());
             willFlushBatch(remaining);
         }
     }
@@ -150,10 +150,10 @@ public class LocalMessageStore implements MessageStore {
             });
             long elapsed = (System.nanoTime() - start) / 1_000_000;
             if (elapsed > 100) {
-                log.warn("Retain H2 batch flush slow: {}ms for {} items", elapsed, batch.size());
+                log.warn("Retain DB batch flush slow: {}ms for {} items", elapsed, batch.size());
             }
         } catch (Throwable t) {
-            log.error("Retain H2 batch flush failed for {} items", batch.size(), t);
+            log.error("Retain DB batch flush failed for {} items", batch.size(), t);
             for (RetainFlushTask task : batch) {
                 try {
                     if (task.type() == RetainFlushTaskType.UPSERT) {
@@ -187,10 +187,10 @@ public class LocalMessageStore implements MessageStore {
             });
             long elapsed = (System.nanoTime() - start) / 1_000_000;
             if (elapsed > 100) {
-                log.warn("Will H2 batch flush slow: {}ms for {} items", elapsed, batch.size());
+                log.warn("Will DB batch flush slow: {}ms for {} items", elapsed, batch.size());
             }
         } catch (Throwable t) {
-            log.error("Will H2 batch flush failed for {} items", batch.size(), t);
+            log.error("Will DB batch flush failed for {} items", batch.size(), t);
             for (WillFlushTask task : batch) {
                 try {
                     if (task.type() == WillFlushTaskType.UPSERT) {

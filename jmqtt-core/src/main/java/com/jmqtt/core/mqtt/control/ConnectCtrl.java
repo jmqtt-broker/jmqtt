@@ -8,7 +8,7 @@ import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
 import com.jmqtt.core.mqtt.control.handler.ConnectHandler;
 import com.jmqtt.core.mqtt.control.handler.Mqtt_3_4_connect;
 import com.jmqtt.core.mqtt.control.handler.Mqtt_5_connect;
-import com.jmqtt.core.mqtt.control.resend.ReSendMessageService;
+import com.jmqtt.core.mqtt.control.dispatcher.ReSendDispatcher;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
@@ -28,7 +28,7 @@ public class ConnectCtrl extends BaseCtrl {
 
     protected final Map<Byte, ConnectHandler> connectHandlerMap;
 
-    private final ReSendMessageService reSendMessageService;
+    private final ReSendDispatcher reSendMessageService;
 
     private final Semaphore connectSemaphore;
 
@@ -42,7 +42,7 @@ public class ConnectCtrl extends BaseCtrl {
                 MqttVersion.MQTT_3_1_1.protocolLevel(), mqtt_3_4_connect,
                 MqttVersion.MQTT_5.protocolLevel(), mqtt_5_connect
         );
-        this.reSendMessageService = new ReSendMessageService(sessionStore, messageStore);
+        this.reSendMessageService = new ReSendDispatcher(sessionStore, messageStore);
         int permits = brokerConfig.getConnectConcurrency() != null ? brokerConfig.getConnectConcurrency() : 2000;
         this.connectSemaphore = new Semaphore(permits);
         log.info("ConnectCtrl initialized with max concurrent CONNECT = {}", permits);

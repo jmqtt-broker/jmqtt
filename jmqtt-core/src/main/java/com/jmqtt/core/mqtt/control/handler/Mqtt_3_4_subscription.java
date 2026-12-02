@@ -77,12 +77,7 @@ public class Mqtt_3_4_subscription implements SubscriptionHandler {
             this.subscriptionMatcher.subscribe(subscription);
             this.sessionStore.storeSubscriptionLocalOnlyAsync(subscription);
             JmqttCluster.putSubscription(clientId, subscription);
-            if (!RetainDispatcher.acceptRetainQuery(subscription, subTopic)) {
-                Collection<Message> retainList = messageStore.getRetainMsg(subTopic);
-                if (!retainList.isEmpty()) {
-                    retainList.forEach(m -> messageDispatcher.send(subscription, m));
-                }
-            }
+            RetainDispatcher.acceptRetainQuery(subscription, subTopic);
             log.debug("subscribe topic success, clientId: {}, topic: {}.", clientId, subTopic);
         }
     }

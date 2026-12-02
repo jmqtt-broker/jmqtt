@@ -1,4 +1,4 @@
-package com.jmqtt.core.mqtt.control.resend;
+package com.jmqtt.core.mqtt.control.dispatcher;
 
 import cn.hutool.core.collection.CollUtil;
 import com.jmqtt.core.common.Control;
@@ -21,7 +21,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.function.Function;
 
 @Slf4j
-public class ReSendMessageService implements Control {
+public class ReSendDispatcher implements Control {
 
     private final Thread dispatcherThread;
     private final BlockingQueue<String> clients = new LinkedBlockingQueue<>();
@@ -32,7 +32,7 @@ public class ReSendMessageService implements Control {
 
     private static final int QUEUE_HIGH_WATERMARK = 10000;
 
-    public ReSendMessageService(SessionStore sessionStore, MessageStore messageStore) {
+    public ReSendDispatcher(SessionStore sessionStore, MessageStore messageStore) {
         this.sessionStore = sessionStore;
         this.messageStore = messageStore;
         this.dispatcherThread = Thread.ofVirtual().unstarted(new DispatcherLoop());
@@ -130,7 +130,7 @@ public class ReSendMessageService implements Control {
                 }
                 for (Message msg : batch) {
                     if (!dispatcherMessage(clientId, msg, m -> MessageUtil.getPubMessage(m, false))) {
-                        log.warn("resend offline PUBLISH failed, clientId={}, msgId={}", clientId, msg.getMsgId());
+                        log.warn("send offline failed, clientId={}, msgId={}", clientId, msg.getMsgId());
                     }
                 }
                 if (batch.size() < batchSize) {

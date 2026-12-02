@@ -48,7 +48,7 @@ public class LocalSessionStore implements SessionStore {
             return;
         }
         flushThread = Thread.startVirtualThread(this::flushLoop);
-        log.info("Session H2 batch flush thread started, batchSize={}, queueCapacity={}",
+        log.info("Session DB batch flush thread started, batchSize={}, queueCapacity={}",
                 H2_FLUSH_BATCH_SIZE, H2_FLUSH_QUEUE_CAPACITY);
         startSubFlushThread();
     }
@@ -58,7 +58,7 @@ public class LocalSessionStore implements SessionStore {
             return;
         }
         subFlushThread = Thread.startVirtualThread(this::subFlushLoop);
-        log.info("Subscription H2 batch flush thread started, batchSize={}, queueCapacity={}",
+        log.info("Subscription DB batch flush thread started, batchSize={}, queueCapacity={}",
                 SUB_FLUSH_BATCH_SIZE, SUB_FLUSH_QUEUE_CAPACITY);
     }
 
@@ -67,7 +67,7 @@ public class LocalSessionStore implements SessionStore {
             return;
         }
         offlineFlushThread = Thread.startVirtualThread(this::offlineFlushLoop);
-        log.info("Offline H2 batch flush thread started, batchSize={}, queueCapacity={}",
+        log.info("Offline DB batch flush thread started, batchSize={}, queueCapacity={}",
                 OFFLINE_FLUSH_BATCH_SIZE, OFFLINE_FLUSH_QUEUE_CAPACITY);
     }
 
@@ -214,7 +214,7 @@ public class LocalSessionStore implements SessionStore {
     }
 
     private void flushLoop() {
-        log.info("H2 batch flush thread started.");
+        log.info("DB batch flush thread started.");
         try {
             while (flushRunning.get()) {
                 SessionState first = h2FlushQueue.take();
@@ -230,13 +230,13 @@ public class LocalSessionStore implements SessionStore {
             }
         } catch (InterruptedException e) {
             if (flushRunning.get()) {
-                log.warn("H2 batch flush thread interrupted unexpectedly, restarting...");
+                log.warn("DB batch flush thread interrupted unexpectedly, restarting...");
                 startFlushThread();
                 return;
             }
             Thread.currentThread().interrupt();
         } catch (Throwable t) {
-            log.error("H2 batch flush loop crashed, restarting...", t);
+            log.error("DB batch flush loop crashed, restarting...", t);
             if (flushRunning.get()) {
                 startFlushThread();
             }
@@ -244,7 +244,7 @@ public class LocalSessionStore implements SessionStore {
         List<SessionState> remaining = new ArrayList<>();
         h2FlushQueue.drainTo(remaining);
         if (!remaining.isEmpty()) {
-            log.info("H2 batch flush thread exited, draining remaining {} items...", remaining.size());
+            log.info("DB batch flush thread exited, draining remaining {} items...", remaining.size());
             flushBatch(remaining);
         }
     }
@@ -264,10 +264,10 @@ public class LocalSessionStore implements SessionStore {
             });
             long elapsed = (System.nanoTime() - start) / 1_000_000;
             if (elapsed > 100) {
-                log.warn("H2 batch flush slow: {}ms for {} items", elapsed, batch.size());
+                log.warn("DB batch flush slow: {}ms for {} items", elapsed, batch.size());
             }
         } catch (Throwable t) {
-            log.error("H2 batch flush failed for {} items", batch.size(), t);
+            log.error("DB batch flush failed for {} items", batch.size(), t);
             for (SessionState state : batch) {
                 try {
                     storeSessionLocalOnly(state);
@@ -354,7 +354,7 @@ public class LocalSessionStore implements SessionStore {
             return storeSubscription(subscription);
         }
         if (!subFlushQueue.offer(new SubFlushTask(SubFlushTaskType.UPSERT, subscription))) {
-            log.warn("Subscription H2 flush queue full ({}), fallback to sync write, clientId={}, topic={}",
+            log.warn("Subscription DB flush queue full ({}), fallback to sync write, clientId={}, topic={}",
                     SUB_FLUSH_QUEUE_CAPACITY, subscription.getClientId(), subscription.getTopic());
             return storeSubscription(subscription);
         }
@@ -368,7 +368,7 @@ public class LocalSessionStore implements SessionStore {
         }
         Subscription fake = new Subscription(null, clientId, topic, 0, null);
         if (!subFlushQueue.offer(new SubFlushTask(SubFlushTaskType.DELETE, fake))) {
-            log.warn("Subscription H2 flush queue full ({}), fallback to sync delete, clientId={}, topic={}",
+            log.warn("Subscription DB flush queue full ({}), fallback to sync delete, clientId={}, topic={}",
                     SUB_FLUSH_QUEUE_CAPACITY, clientId, topic);
             return delSubscription(clientId, topic);
         }
@@ -650,7 +650,7 @@ public class LocalSessionStore implements SessionStore {
     }
 
     private void subFlushLoop() {
-        log.info("Subscription H2 batch flush thread started.");
+        log.info("Subscription DB batch flush thread started.");
         try {
             while (subFlushRunning.get()) {
                 SubFlushTask first = subFlushQueue.take();
@@ -666,13 +666,13 @@ public class LocalSessionStore implements SessionStore {
             }
         } catch (InterruptedException e) {
             if (subFlushRunning.get()) {
-                log.warn("Subscription H2 batch flush thread interrupted unexpectedly, restarting...");
+                log.warn("Subscription DB batch flush thread interrupted unexpectedly, restarting...");
                 startSubFlushThread();
                 return;
             }
             Thread.currentThread().interrupt();
         } catch (Throwable t) {
-            log.error("Subscription H2 batch flush loop crashed, restarting...", t);
+            log.error("Subscription DB batch flush loop crashed, restarting...", t);
             if (subFlushRunning.get()) {
                 startSubFlushThread();
             }
@@ -680,7 +680,7 @@ public class LocalSessionStore implements SessionStore {
         List<SubFlushTask> remaining = new ArrayList<>();
         subFlushQueue.drainTo(remaining);
         if (!remaining.isEmpty()) {
-            log.info("Subscription H2 batch flush thread exited, draining remaining {} items...", remaining.size());
+            log.info("Subscription DB batch flush thread exited, draining remaining {} items...", remaining.size());
             subFlushBatch(remaining);
         }
     }
@@ -706,10 +706,10 @@ public class LocalSessionStore implements SessionStore {
             });
             long elapsed = (System.nanoTime() - start) / 1_000_000;
             if (elapsed > 100) {
-                log.warn("Subscription H2 batch flush slow: {}ms for {} items", elapsed, batch.size());
+                log.warn("Subscription DB batch flush slow: {}ms for {} items", elapsed, batch.size());
             }
         } catch (Throwable t) {
-            log.error("Subscription H2 batch flush failed for {} items", batch.size(), t);
+            log.error("Subscription DB batch flush failed for {} items", batch.size(), t);
             for (SubFlushTask task : batch) {
                 try {
                     if (task.type() == SubFlushTaskType.UPSERT) {
@@ -718,7 +718,7 @@ public class LocalSessionStore implements SessionStore {
                         delSubscription(task.subscription().getClientId(), task.subscription().getTopic());
                     }
                 } catch (Throwable e) {
-                    log.error("Single-item subscription H2 flush fallback failed, clientId={}, topic={}",
+                    log.error("Single-item Subscription DB flush fallback failed, clientId={}, topic={}",
                             task.subscription().getClientId(), task.subscription().getTopic(), e);
                 }
             }
@@ -726,7 +726,7 @@ public class LocalSessionStore implements SessionStore {
     }
 
     private void offlineFlushLoop() {
-        log.info("Offline H2 batch flush thread started.");
+        log.info("Offline DB batch flush thread started.");
         try {
             while (offlineFlushRunning.get()) {
                 OfflineFlushTask first = offlineFlushQueue.take();
@@ -742,13 +742,13 @@ public class LocalSessionStore implements SessionStore {
             }
         } catch (InterruptedException e) {
             if (offlineFlushRunning.get()) {
-                log.warn("Offline H2 batch flush thread interrupted unexpectedly, restarting...");
+                log.warn("Offline DB batch flush thread interrupted unexpectedly, restarting...");
                 startOfflineFlushThread();
                 return;
             }
             Thread.currentThread().interrupt();
         } catch (Throwable t) {
-            log.error("Offline H2 batch flush loop crashed, restarting...", t);
+            log.error("Offline DB batch flush loop crashed, restarting...", t);
             if (offlineFlushRunning.get()) {
                 startOfflineFlushThread();
             }
@@ -756,7 +756,7 @@ public class LocalSessionStore implements SessionStore {
         List<OfflineFlushTask> remaining = new ArrayList<>();
         offlineFlushQueue.drainTo(remaining);
         if (!remaining.isEmpty()) {
-            log.info("Offline H2 batch flush thread exited, draining remaining {} items...", remaining.size());
+            log.info("Offline DB batch flush thread exited, draining remaining {} items...", remaining.size());
             offlineFlushBatch(remaining);
         }
     }
@@ -803,10 +803,10 @@ public class LocalSessionStore implements SessionStore {
             }
             long elapsed = (System.nanoTime() - start) / 1_000_000;
             if (elapsed > 100) {
-                log.warn("Offline H2 batch flush slow: {}ms for {} items", elapsed, batch.size());
+                log.warn("Offline DB batch flush slow: {}ms for {} items", elapsed, batch.size());
             }
         } catch (Throwable t) {
-            log.error("Offline H2 batch flush failed for {} items", batch.size(), t);
+            log.error("Offline DB batch flush failed for {} items", batch.size(), t);
             for (OfflineFlushTask task : batch) {
                 try {
                     switch (task.type()) {
@@ -815,7 +815,7 @@ public class LocalSessionStore implements SessionStore {
                         case CLEAR_CLIENT -> clearOfflineMsg(task.clientId());
                     }
                 } catch (Throwable e) {
-                    log.error("Single-item offline H2 flush fallback failed, clientId={}, type={}",
+                    log.error("Single-item Offline DB flush fallback failed, clientId={}, type={}",
                             task.clientId(), task.type(), e);
                 }
             }

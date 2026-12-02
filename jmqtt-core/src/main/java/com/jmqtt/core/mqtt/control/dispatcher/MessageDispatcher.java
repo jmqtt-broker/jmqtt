@@ -78,7 +78,8 @@ public class MessageDispatcher implements Control {
     public boolean accept(Message message) {
         boolean success = messageQueue.offer(message);
         if (!success) {
-            log.warn("[MessageDispatcher] -> the dispatcher message queue is full.");
+            log.warn("[MessageDispatcher] -> the dispatcher message queue is full, downgrade to synchronous processing.");
+            handle(message);
         }
         return success;
     }
@@ -107,28 +108,32 @@ public class MessageDispatcher implements Control {
         @Override
         public void run() {
             for (Message message : messages) {
-                try {
-                    String pubClientId = message.getClientId();
-                    String topic = (String) message.getHeader(MessageHeader.TOPIC);
-                    Set<Subscription> subscriptions = subscriptionMatcher.match(topic, pubClientId);
-                    int size = subscriptions.size();
-                    for (Subscription subscription : subscriptions) {
-                        String targetBrokerId = subscription.getBrokerId();
-                        if (JmqttContext.currentNodeName().equals(targetBrokerId)) {
-                            if (size > 1) {
-                                send(subscription, message.copy());
-                            } else {
-                                send(subscription, message);
-                            }
-                        } else {
-                            // 订阅topic的client不在当前broker，需要把消息发送给目标所在的broker，由目标broker进行发送
-                            JmqttCluster.unicast(targetBrokerId, ClusterMessage.of(ClusterMessage.EventType.MESSAGE_DISPATCH, ClusterMessageRecord.of(message, subscription)));
-                        }
+                handle(message);
+            }
+        }
+    }
+
+    private void handle(Message message) {
+        try {
+            String pubClientId = message.getClientId();
+            String topic = (String) message.getHeader(MessageHeader.TOPIC);
+            Set<Subscription> subscriptions = subscriptionMatcher.match(topic, pubClientId);
+            int size = subscriptions.size();
+            for (Subscription subscription : subscriptions) {
+                String targetBrokerId = subscription.getBrokerId();
+                if (JmqttContext.currentNodeName().equals(targetBrokerId)) {
+                    if (size > 1) {
+                        send(subscription, message.copy());
+                    } else {
+                        send(subscription, message);
                     }
-                } catch (Exception ex) {
-                    log.warn("dispatcher message failure.", ex);
+                } else {
+                    // 订阅topic的client不在当前broker，需要把消息发送给目标所在的broker，由目标broker进行发送
+                    JmqttCluster.unicast(targetBrokerId, ClusterMessage.of(ClusterMessage.EventType.MESSAGE_DISPATCH, ClusterMessageRecord.of(message, subscription)));
                 }
             }
+        } catch (Exception ex) {
+            log.warn("dispatcher message failure.", ex);
         }
     }
 
