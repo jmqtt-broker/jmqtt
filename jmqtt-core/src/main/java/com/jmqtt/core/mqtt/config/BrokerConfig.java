@@ -47,4 +47,9 @@ public class BrokerConfig {
     // CONNECT 全局并发处理上限，防止重连风暴压垮 broker，默认 2000
     private Integer connectConcurrency = 2000;
 
+    // 是否开启延迟发布（$delay/{seconds}/{topic}），默认开启
+    private boolean enableDelayPub = true;
+    // 延迟发布最大并发数，超过直接丢弃
+    private Integer maxDelayPubConcurrency = 65535;
+
 }

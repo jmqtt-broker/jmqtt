@@ -38,32 +38,10 @@ mybatis-plus:
       id-type: assign_id
   mapper-locations: classpath*:mapper/*.xml
 
-springdoc:
-  api-docs:
-    enabled: true
-    path: /v3/api-docs
-  swagger-ui:
-    # 标签（Controller分组）排序方式：alpha（按字母顺序）
-    operations-sorter: alpha
-    tags-sorter: alpha
-    # 列表不展开
-    docExpansion: none
-
 logging:
   config: classpath:logback-boot.xml
   level:
     root: info
-
-sa-token:
-  is-concurrent: true
-  is-share: false
-  token-style: random-32
-  is-log: true
-  # cookie
-  cookie:
-    path: /
-    http-only: true
-    sameSite: Lax
 
 jmqtt:
   broker:

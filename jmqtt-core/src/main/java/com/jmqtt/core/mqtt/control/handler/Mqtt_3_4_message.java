@@ -14,6 +14,7 @@ import com.jmqtt.core.mqtt.model.MessageHeader;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
+import com.jmqtt.core.mqtt.timer.TimerUtil;
 import com.jmqtt.core.netty.session.ClientSession;
 import io.netty.handler.codec.mqtt.*;
 import lombok.extern.slf4j.Slf4j;
@@ -87,7 +88,7 @@ public class Mqtt_3_4_message implements MessageHandler {
     public void handleMessage(ClientSession clientSession, Message message, MqttQoS qos) {
         switch (qos) {
             case MqttQoS.AT_MOST_ONCE:
-                dispatcherMessage(message);
+                handlePostAck(message);
                 break;
             case MqttQoS.AT_LEAST_ONCE:
                 handleQos1(clientSession, message);
@@ -100,6 +101,18 @@ public class Mqtt_3_4_message implements MessageHandler {
         }
     }
 
+    @Override
+    public void handlePostAck(Message message) {
+        Thread.startVirtualThread(() -> {
+            String topic = (String) message.getHeader(MessageHeader.TOPIC);
+            if (brokerConfig.isEnableDelayPub() && TimerUtil.isDelayTopic(topic)) {
+                TimerUtil.createDelayPubTask(message);
+            } else {
+                dispatcherMessage(message);
+            }
+        });
+    }
+
     protected void handleQos1(ClientSession clientSession, Message message) {
         int messageId = message.getMsgId();
         String clientId = clientSession.getClientId();
@@ -108,11 +121,11 @@ public class Mqtt_3_4_message implements MessageHandler {
         MqttMessage pubAckMessage = MessageUtil.getPubReplyMessage(message.getMsgId(),
                 MqttMessageType.PUBACK, Reason.SUCCESS.getReasonCode(), null, dup);
         clientSession.getCtx().writeAndFlush(pubAckMessage);
-        dispatcherMessage(message);
         ReceiveMaximumManager.releaseInbound(clientSession.getClientId());
         if (dup) {
             CacheHelper.remove(key);
         } else {
+            handlePostAck(message);
             CacheHelper.put(key, messageId);
         }
     }

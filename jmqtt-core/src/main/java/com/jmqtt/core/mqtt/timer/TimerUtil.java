@@ -2,14 +2,19 @@ package com.jmqtt.core.mqtt.timer;
 
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
+import com.jmqtt.core.common.JmqttConst;
 import com.jmqtt.core.mqtt.JmqttContext;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.MessageHeader;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
 @Slf4j
 public class TimerUtil {
+
+    private static final AtomicInteger DELAY_PUB_COUNT = new AtomicInteger(0);
 
     private static ScheduleTaskScheduler scheduler;
 
@@ -40,6 +45,7 @@ public class TimerUtil {
         });
         scheduler.registerHandler(TimerType.DELAY_PUB, task -> {
             try {
+                DELAY_PUB_COUNT.decrementAndGet();
                 log.debug("delay publish: {}", task.getTimerId());
                 Message message = JSONUtil.toBean(task.getData(), Message.class);
                 JmqttContext.getMessageDispatcher().accept(message);
@@ -78,10 +84,6 @@ public class TimerUtil {
         getScheduler().unregisterHandler(type);
     }
 
-    public static void add(String timerId, TimerType type, long delaySec) {
-        add(timerId, type, delaySec, null);
-    }
-
     public static void add(String timerId, TimerType type, long delaySec, String data) {
         if (StrUtil.isBlank(timerId) || type == null || delaySec <= 0) {
             throw new IllegalArgumentException("timerId, type must not be blank, delaySec must > 0");
@@ -110,5 +112,79 @@ public class TimerUtil {
 
     public static int activeCount() {
         return scheduler != null ? scheduler.activeTaskCount() : 0;
+    }
+
+    public static boolean isDelayTopic(String topic) {
+        if (StrUtil.isBlank(topic)) {
+            return false;
+        }
+        String prefix = JmqttConst.DELAY_IDENTIFIERS + "/";
+        return topic.startsWith(prefix) && topic.indexOf('/', prefix.length()) > 0;
+    }
+
+    public static String extractRealTopic(String topic) {
+        if (!isDelayTopic(topic)) {
+            return null;
+        }
+        String prefix = JmqttConst.DELAY_IDENTIFIERS + "/";
+        int secondSlash = topic.indexOf('/', prefix.length());
+        if (secondSlash < 0 || secondSlash == topic.length() - 1) {
+            return null;
+        }
+        return topic.substring(secondSlash + 1);
+    }
+
+    public static int extractDelaySeconds(String topic) {
+        if (!isDelayTopic(topic)) {
+            return -1;
+        }
+        String prefix = JmqttConst.DELAY_IDENTIFIERS + "/";
+        int secondSlash = topic.indexOf('/', prefix.length());
+        if (secondSlash < 0 || secondSlash == prefix.length()) {
+            return -1;
+        }
+        String delayStr = topic.substring(prefix.length(), secondSlash);
+        try {
+            int sec = Integer.parseInt(delayStr);
+            return sec > 0 ? sec : -1;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    public static boolean createDelayPubTask(Message message) {
+        String topic = (String) message.getHeader(MessageHeader.TOPIC);
+        if (!isDelayTopic(topic)) {
+            return false;
+        }
+        int delaySec = extractDelaySeconds(topic);
+        String realTopic = extractRealTopic(topic);
+        if (delaySec < 0 || StrUtil.isBlank(realTopic)) {
+            log.warn("delay publish parse failed, drop message, topic={}, clientId={}", topic, message.getClientId());
+            return true;
+        }
+        int maxConcurrency = JmqttContext.getJmqttConfig().getBroker().getMaxDelayPubConcurrency();
+        if (DELAY_PUB_COUNT.get() >= maxConcurrency) {
+            log.warn("delay pub concurrency {} >= max {}, drop message, clientId={}",
+                    DELAY_PUB_COUNT.get(), maxConcurrency, message.getClientId());
+            return true;
+        }
+        if (DELAY_PUB_COUNT.incrementAndGet() > maxConcurrency) {
+            DELAY_PUB_COUNT.decrementAndGet();
+            log.warn("delay pub concurrency {} >= max {}, drop message, clientId={}",
+                    DELAY_PUB_COUNT.get(), maxConcurrency, message.getClientId());
+            return true;
+        }
+        message.putHeader(MessageHeader.TOPIC, realTopic);
+        String timerId = "delay_pub_" + message.getClientId() + "_" + message.getMsgId() + "_" + System.nanoTime();
+        String data = JSONUtil.toJsonStr(message);
+        try {
+            add(timerId, TimerType.DELAY_PUB, delaySec, data);
+            return true;
+        } catch (Exception e) {
+            DELAY_PUB_COUNT.decrementAndGet();
+            log.warn("create delay pub task failed, drop message, topic={}, clientId={}", topic, message.getClientId(), e);
+            return true;
+        }
     }
 }
