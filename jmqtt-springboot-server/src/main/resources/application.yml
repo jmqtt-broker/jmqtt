@@ -68,6 +68,7 @@ sa-token:
 jmqtt:
   broker:
     anonymous: true
+    enable-down-topic-alias: false
   netty:
     tcp-port: 1883
     websocket-port: 1884

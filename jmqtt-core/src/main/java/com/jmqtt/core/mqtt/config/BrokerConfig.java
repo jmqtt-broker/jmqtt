@@ -28,7 +28,9 @@ public class BrokerConfig {
     // 服务端能处理的最大packet长度，默认10M，mqtt协议报文最大长度为256M
     private Integer maximumPacketSize = 1024 * 1024 * 10;
     // 主题别名最大值
-    private Integer topicAliasMaximum = 65535;
+    private Integer topicAliasMaximum = 100;
+    // 是否开启下行方向主题别名映射
+    private boolean enableDownTopicAlias = true;
     // 服务端生成的clientId默认前缀
     private String clientIdPrefix = "JMQTT_CLIENT_ID_";
     // 是否支持通配符订阅

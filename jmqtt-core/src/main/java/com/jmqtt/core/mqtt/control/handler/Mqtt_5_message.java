@@ -40,20 +40,19 @@ public class Mqtt_5_message extends Mqtt_3_4_message {
             MqttProperties.IntegerProperty topicAlias = (MqttProperties.IntegerProperty)
                     properties.getProperty(MqttProperties.MqttPropertyType.TOPIC_ALIAS.value());
             if (topicAlias != null) {
+                if (topicAlias.value() > brokerConfig.getTopicAliasMaximum()) {
+                    throw BrokerException.of(Reason.TOPIC_ALIAS_INVALID);
+                }
                 if (StrUtil.isNotBlank(topic)) {
                     TopicAliasManager.put(clientId, topicAlias.value(), topic);
                 } else {
-                    if (checkAlias(clientId, topicAlias.value())) {
-                        String realTopic = TopicAliasManager.get(clientId, topicAlias.value());
-                        if (StringUtils.isNotBlank(realTopic)) {
-                            message.getHeaders().put(MessageHeader.TOPIC, realTopic);
-                        } else {
-                            // 没有根据别名找到topic，可能是重连后发送了带别名的消息，正确做法是重连后
-                            // 重新建立主题 -> 别名的映射关系
-                            throw BrokerException.of(Reason.PROTOCOL_ERROR);
-                        }
+                    String realTopic = TopicAliasManager.get(clientId, topicAlias.value());
+                    if (StringUtils.isNotBlank(realTopic)) {
+                        message.getHeaders().put(MessageHeader.TOPIC, realTopic);
                     } else {
-                        throw BrokerException.of(Reason.TOPIC_ALIAS_INVALID);
+                        // 没有根据别名找到topic，可能是重连后发送了带别名的消息，正确做法是重连后
+                        // 重新建立主题 -> 别名的映射关系
+                        throw BrokerException.of(Reason.PROTOCOL_ERROR);
                     }
                 }
             }
@@ -70,17 +69,12 @@ public class Mqtt_5_message extends Mqtt_3_4_message {
             // broker没有开启保留消息功能，禁止发布保留消息
             log.warn("retain not available, clientId: {}", clientId);
             throw BrokerException.of(Reason.RETAIN_NOT_SUPPORTED);
-        }  else if ((fixedHeader.remainingLength() + 5) > brokerConfig.getMaximumPacketSize()) {
+        } else if ((fixedHeader.remainingLength() + 5) > brokerConfig.getMaximumPacketSize()) {
             // 消息超出约定的大小
             log.warn("exceeding message, clientId: {}", clientId);
             throw BrokerException.of(Reason.PACKET_TOO_LARGE);
         }
         return this;
-    }
-
-    private boolean checkAlias(String clientId, Integer alias) {
-        Integer maxAlias = (Integer) sessionStore.getClientProperty(clientId, MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM.value());
-        return alias > 0 && maxAlias != null && alias <= maxAlias;
     }
 
     @Override

@@ -1,8 +1,6 @@
 package com.jmqtt.core.mqtt.helper;
 
 import cn.hutool.core.util.StrUtil;
-import cn.hutool.json.JSONArray;
-import cn.hutool.json.JSONObject;
 import com.jmqtt.core.mqtt.JmqttContext;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.MessageHeader;
@@ -13,8 +11,9 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.mqtt.*;
 
-import java.util.*;
-import java.util.stream.Collectors;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * transfer message from Message and MqttMessage
@@ -66,8 +65,28 @@ public class MessageUtil {
                         subscriptId));
             }
         }
-        MqttPublishVariableHeader publishVariableHeader = new MqttPublishVariableHeader(
-                (String) message.getHeader(MessageHeader.TOPIC), message.getMsgId(), properties);
+        String topic = (String) message.getHeader(MessageHeader.TOPIC);
+        if (JmqttContext.getJmqttConfig().getBroker().isEnableDownTopicAlias()) {
+            int[] downAliasResult = null;
+            if (StrUtil.isNotBlank(subClientId) && StrUtil.isNotBlank(topic)) {
+                Integer aliasMax = (Integer) JmqttContext.getSessionStore().getClientProperty(
+                        subClientId, MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM.value());
+                if (aliasMax != null && aliasMax > 0) {
+                    downAliasResult = TopicAliasManager.getOrAssignDownAlias(subClientId, topic, aliasMax);
+                }
+            }
+            if (downAliasResult != null) {
+                if (properties == null) {
+                    properties = new MqttProperties();
+                }
+                properties.add(new MqttProperties.IntegerProperty(
+                        MqttProperties.MqttPropertyType.TOPIC_ALIAS.value(), downAliasResult[0]));
+                if (downAliasResult[1] == 1) {
+                    topic = "";
+                }
+            }
+        }
+        MqttPublishVariableHeader publishVariableHeader = new MqttPublishVariableHeader(topic, message.getMsgId(), properties);
         ByteBuf heapBuf;
         if (message.getPayload() == null) {
             heapBuf = Unpooled.EMPTY_BUFFER;
@@ -94,13 +113,9 @@ public class MessageUtil {
                 } else if (v instanceof String) {
                     properties.add(new MqttProperties.StringProperty(k, (String) v));
                 } else if (v instanceof Integer) {
-                    if (StrUtil.isNotBlank(subClientId) && k == MqttProperties.MqttPropertyType.TOPIC_ALIAS.value()) {
-                        // 发布的消息带有主题别名，订阅方建立连接的时候如果没有设置别名最大值，
-                        // 那么转发消息的时候需要将消息中的主题别名去掉
-                        Integer aliasMax = (Integer) JmqttContext.getSessionStore().getClientProperty(subClientId, MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM.value());
-                        if (aliasMax != null) {
-                            properties.add(new MqttProperties.IntegerProperty(k, (int) v));
-                        }
+                    if (k == MqttProperties.MqttPropertyType.TOPIC_ALIAS.value()) {
+                        // TopicAlias 是方向独立的，下行时 Broker 会为订阅方独立分配，
+                        // 发布方上行自带的别名对订阅方无意义，直接忽略
                     } else {
                         properties.add(new MqttProperties.IntegerProperty(k, (int) v));
                     }
