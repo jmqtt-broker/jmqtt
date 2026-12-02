@@ -4,9 +4,12 @@ import com.jmqtt.core.common.JmqttConst;
 import com.jmqtt.core.mqtt.model.Subscription;
 import lombok.extern.slf4j.Slf4j;
 
+import java.lang.ref.WeakReference;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentHashMap.KeySetView;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -16,12 +19,12 @@ public class DefaultSubscriptionTreeMatcher implements SubscriptionMatcher {
     private static final String GROUP_STR = JmqttConst.SHARE_IDENTIFIERS;
     private static final Pattern SHARE_PATTERN = Pattern.compile("(\\" + GROUP_STR + ")(/\\w+)/(\\S+)");
 
-    private final TreeNode root = new TreeNode(new Token("root"));
+    private final TreeNode root = new TreeNode(Token.intern("root"));
 
-    private static final Token EMPTY = new Token("");
-    private static final Token SINGLE = new Token(JmqttConst.WILDCARD_SINGLE);
-    private static final Token MULTY = new Token(JmqttConst.WILDCARD_MULTY);
-    private static final Token GROUP = new Token(GROUP_STR);
+    private static final Token EMPTY = Token.intern("");
+    private static final Token SINGLE = Token.intern(JmqttConst.WILDCARD_SINGLE);
+    private static final Token MULTY = Token.intern(JmqttConst.WILDCARD_MULTY);
+    private static final Token GROUP = Token.intern(GROUP_STR);
 
     private String sharedSubscriptionStrategy = "random";
 
@@ -32,45 +35,51 @@ public class DefaultSubscriptionTreeMatcher implements SubscriptionMatcher {
     public void subscribe(Subscription subscription) {
         try {
             String topic = subscription.getTopic();
-            TreeNode currentNode = recursionGetTreeNode(topic, root);
+            String[] tokens = topic.split("/");
+            TreeNode currentNode = getTreeNode(tokens, 0, root);
             KeySetView<Subscription, Boolean> subscribers = currentNode.getSubscribers();
-            for (Subscription sub : subscribers) {
-                if (sub.equals(subscription)) {
-                    if (sub.getQos() != subscription.getQos()) {
-                        sub.setQos(subscription.getQos());
-                    }
-                    if (subscription.getSubRes() == null) {
-                        subscription.setSubRes(false);
-                        sub.setSubRes(false);
-                    } else {
-                        sub.setSubRes(subscription.getSubRes());
-                    }
-                    return;
-                }
-            }
             if (subscription.getSubRes() == null) {
                 subscription.setSubRes(true);
             }
-            subscribers.add(subscription);
+            boolean added = subscribers.add(subscription);
+            if (!added) {
+                Subscription existing = findExisting(subscribers, subscription);
+                if (existing != null) {
+                    if (existing.getQos() != subscription.getQos()) {
+                        existing.setQos(subscription.getQos());
+                    }
+                    if (subscription.getSubRes() != null) {
+                        existing.setSubRes(subscription.getSubRes());
+                    }
+                }
+            }
         } catch (Exception ex) {
             log.warn("[Subscription] -> Subscribe failed,clientId={},topic={},qos={}",
                     subscription.getClientId(), subscription.getTopic(), subscription.getQos());
         }
     }
 
+    private Subscription findExisting(KeySetView<Subscription, Boolean> subscribers, Subscription target) {
+        for (Subscription sub : subscribers) {
+            if (sub.equals(target)) {
+                return sub;
+            }
+        }
+        return null;
+    }
+
     @Override
     public boolean unSubscribe(String topic, String clientId) {
-        TreeNode currentNode = recursionGetTreeNode(topic, root);
+        String[] tokens = topic.split("/");
+        TreeNode currentNode = getTreeNode(tokens, 0, root);
         return currentNode.getSubscribers().remove(new Subscription(clientId, topic, 1));
     }
 
-    private TreeNode recursionGetTreeNode(String topic, TreeNode node) {
-        String[] tokens = topic.split("/");
-        Token token = new Token(tokens[0]);
+    private TreeNode getTreeNode(String[] tokens, int depth, TreeNode node) {
+        Token token = Token.intern(tokens[depth]);
         TreeNode matchNode = node.children.computeIfAbsent(token, TreeNode::new);
-        if (tokens.length > 1) {
-            String childTopic = topic.substring(topic.indexOf("/") + 1);
-            return recursionGetTreeNode(childTopic, matchNode);
+        if (depth + 1 < tokens.length) {
+            return getTreeNode(tokens, depth + 1, matchNode);
         } else {
             return matchNode;
         }
@@ -78,85 +87,145 @@ public class DefaultSubscriptionTreeMatcher implements SubscriptionMatcher {
 
     @Override
     public Set<Subscription> match(String topic, String clientId) {
-        return match(topic, clientId, false);
-    }
-
-    @Override
-    public Set<Subscription> match(String topic, String clientId, boolean excludeShareSubscription) {
         Set<Subscription> subscriptions = new HashSet<>();
-        recursionMatch(topic, root, false, subscriptions);
-        //过滤重复的共享订阅者
-        return filterSharedSub(subscriptions, null, clientId, excludeShareSubscription);
+        String[] tokens = topic.split("/");
+        matchOnNode(tokens, 0, root, subscriptions);
+        return filterSharedSub(subscriptions, null, clientId);
     }
 
     @Override
     public Set<Subscription> shareSubscription(String topic, String clientId) {
         Set<Subscription> subscriptions = new HashSet<>();
         Set<Subscription> shareSubscriptions = new HashSet<>();
-        recursionMatch(topic, root, false, subscriptions);
-        filterSharedSub(subscriptions, shareSubscriptions, clientId, false);
+        String[] tokens = topic.split("/");
+        matchOnNode(tokens, 0, root, subscriptions);
+        filterSharedSub(subscriptions, shareSubscriptions, clientId);
         return shareSubscriptions;
     }
 
-    private Set<Subscription> filterSharedSub(Set<Subscription> subscriptions, Set<Subscription> shareSubscriptions, String clientId, boolean excludeShareSubscription) {
+    private void matchOnNode(String[] tokens, int depth, TreeNode node,
+                             Set<Subscription> subscriptions) {
+        if (depth >= tokens.length) {
+            return;
+        }
+        Token token = Token.intern(tokens[depth]);
+        boolean last = (depth + 1 == tokens.length);
+
+        if (last) {
+            TreeNode exact = node.children.get(token);
+            if (exact != null) {
+                subscriptions.addAll(exact.subscribers);
+            }
+            TreeNode single = node.children.get(SINGLE);
+            if (single != null) {
+                subscriptions.addAll(single.subscribers);
+            }
+            TreeNode multi = node.children.get(MULTY);
+            if (multi != null) {
+                subscriptions.addAll(multi.subscribers);
+            }
+            TreeNode group = node.children.get(GROUP);
+            if (group != null) {
+                matchShareGroup(tokens, depth, group, true, subscriptions);
+            }
+        } else {
+            TreeNode exact = node.children.get(token);
+            if (exact != null) {
+                matchOnNode(tokens, depth + 1, exact, subscriptions);
+            }
+            TreeNode single = node.children.get(SINGLE);
+            if (single != null) {
+                matchOnNode(tokens, depth + 1, single, subscriptions);
+            }
+            TreeNode group = node.children.get(GROUP);
+            if (group != null) {
+                matchShareGroup(tokens, depth, group, false, subscriptions);
+            }
+            TreeNode multi = node.children.get(MULTY);
+            if (multi != null) {
+                subscriptions.addAll(multi.subscribers);
+            }
+        }
+    }
+
+    private void matchShareGroup(String[] tokens, int depth, TreeNode group, boolean last,
+                                 Set<Subscription> subscriptions) {
+        Token token = Token.intern(tokens[depth]);
+        for (TreeNode groupNode : group.children.values()) {
+            for (TreeNode inner : groupNode.children.values()) {
+                if (inner.token.equals(MULTY)) {
+                    subscriptions.addAll(inner.subscribers);
+                } else if (inner.token.equals(SINGLE) || inner.token.equals(token)) {
+                    if (last) {
+                        subscriptions.addAll(inner.subscribers);
+                    } else {
+                        matchOnNode(tokens, depth + 1, inner, subscriptions);
+                    }
+                }
+            }
+            if (last) {
+                subscriptions.addAll(groupNode.subscribers);
+            }
+        }
+        if (last) {
+            subscriptions.addAll(group.subscribers);
+        }
+    }
+
+    private Set<Subscription> filterSharedSub(Set<Subscription> subscriptions, Set<Subscription> shareSubscriptions, String clientId) {
+        boolean hasGroup = false;
+        for (Subscription sub : subscriptions) {
+            if (sub.getTopic().startsWith(GROUP_STR)) {
+                hasGroup = true;
+                break;
+            }
+        }
+        if (!hasGroup) {
+            return subscriptions;
+        }
+
         Map<String, Set<Subscription>> groupSharedSubs = new HashMap<>();
         Set<Subscription> filteredSubs = new HashSet<>();
         for (Subscription sub : subscriptions) {
             String topic = sub.getTopic();
-            //共享订阅者按topic字串分组
             if (topic.startsWith(GROUP_STR)) {
-                if (!excludeShareSubscription) {
-                    Set<Subscription> subs = groupSharedSubs.get(topic);
-                    if (Objects.isNull(subs)) {
-                        subs = new HashSet<>();
-                        groupSharedSubs.put(topic, subs);
-                    }
-                    subs.add(sub);
-                }
+                Set<Subscription> subs = groupSharedSubs.computeIfAbsent(topic, k -> new HashSet<>());
+                subs.add(sub);
             } else {
                 filteredSubs.add(sub);
             }
         }
-        if (!excludeShareSubscription) {
-            //按策略从不同订阅组选取订阅者
-            Collection<Set<Subscription>> groups = groupSharedSubs.values();
-            for (Set<Subscription> group : groups) {
-                Subscription sub = selectOneByStrategy(group, clientId, sharedSubscriptionStrategy);
-                if (sub != null) {
-                    filteredSubs.add(sub);
-                    if (shareSubscriptions != null) {
-                        shareSubscriptions.add(sub);
-                    }
+        Collection<Set<Subscription>> groups = groupSharedSubs.values();
+        for (Set<Subscription> group : groups) {
+            Subscription sub = selectOneByStrategy(group, clientId, sharedSubscriptionStrategy);
+            if (sub != null) {
+                filteredSubs.add(sub);
+                if (shareSubscriptions != null) {
+                    shareSubscriptions.add(sub);
                 }
             }
         }
         return filteredSubs;
     }
 
-    /**
-     * TODO 按照均衡策略选择一个订阅者;
-     * <pre>
-     * 策略：
-     * random	在所有订阅者中随机选择;
-     * hash	按照发布者 ClientID 的哈希值;
-     * </pre>
-     */
     private Subscription selectOneByStrategy(Set<Subscription> group, String clientId, String strategy) {
         if ("random".equals(strategy)) {
-            Iterator<Subscription> it = group.iterator();
-            int t = (int) Math.round(Math.random() * group.size());
+            int size = group.size();
+            if (size == 0) {
+                return null;
+            }
+            int target = ThreadLocalRandom.current().nextInt(size);
             int i = 0;
-            Subscription sub = null;
-            while (it.hasNext()) {
-                sub = it.next();
-                if (t <= i) {
-                    break;
+            for (Subscription sub : group) {
+                if (i == target) {
+                    return sub;
                 }
                 i++;
             }
-            return sub;
+            return null;
         } else {
-            return group.iterator().next();
+            Iterator<Subscription> it = group.iterator();
+            return it.hasNext() ? it.next() : null;
         }
     }
 
@@ -165,35 +234,37 @@ public class DefaultSubscriptionTreeMatcher implements SubscriptionMatcher {
         if (pubTopic.equals(subTopic)) {
             return true;
         }
+        String realSubTopic = subTopic;
         if (subTopic.startsWith(GROUP_STR)) {
             Matcher m = SHARE_PATTERN.matcher(subTopic);
             if (m.find()) {
-                return innerIsMatch(pubTopic, m.group(3));
+                realSubTopic = m.group(3);
+            } else {
+                return false;
             }
         }
-        return innerIsMatch(pubTopic, subTopic);
+        return innerIsMatch(pubTopic, realSubTopic);
     }
 
     private boolean innerIsMatch(String pubTopic, String subTopic) {
         if (pubTopic.equals(subTopic)) {
             return true;
         }
-        String[] pubTokenStr = pubTopic.split("/");
-        String[] subTokenStr = subTopic.split("/");
-        int pubLen = pubTokenStr.length;
-        int subLen = subTokenStr.length;
+        String[] pubTokens = pubTopic.split("/");
+        String[] subTokens = subTopic.split("/");
+        int pubLen = pubTokens.length;
+        int subLen = subTokens.length;
         if (pubLen != subLen) {
-            Token lastSubToken = new Token(subTokenStr[subLen - 1]);
-            if (subLen > pubLen || (!lastSubToken.equals(MULTY))) {
+            if (subLen > pubLen || !MULTY.token.equals(subTokens[subLen - 1])) {
                 return false;
             }
         }
         for (int i = 0; i < pubLen; i++) {
-            Token pubToken = new Token(pubTokenStr[i]);
-            Token subToken = new Token(subTokenStr[i]);
-            if (subToken.equals(MULTY)) {
+            String subStr = subTokens[i];
+            if (MULTY.token.equals(subStr)) {
                 return true;
-            } else if ((!pubToken.equals(subToken)) && (!subToken.equals(SINGLE))) {
+            }
+            if (!SINGLE.token.equals(subStr) && !pubTokens[i].equals(subStr)) {
                 return false;
             }
             if (i == subLen - 1) {
@@ -203,46 +274,35 @@ public class DefaultSubscriptionTreeMatcher implements SubscriptionMatcher {
         return false;
     }
 
-    private void recursionMatch(String topic, TreeNode node, boolean isGroupToken,
-                                Set<Subscription> subscriptions) {
-        if (topic == null) {
-            return;
-        }
-        String[] topics = topic.split("/");
-        Token token = new Token(topics[0]);
-        Collection<TreeNode> childNodes = node.children.values();
-        if (topics.length > 1) {
-            String nextTopic = topic.substring(topic.indexOf("/") + 1);
-            for (TreeNode itemNode : childNodes) {
-                if (isGroupToken) {
-                    recursionMatch(topic, itemNode, false, subscriptions);
-                }
-                if (itemNode.token.equals(token) || itemNode.token.equals(SINGLE)) {
-                    recursionMatch(nextTopic, itemNode, false, subscriptions);
-                }
-                if (itemNode.token.equals(GROUP)) {
-                    recursionMatch(topic, itemNode, true, subscriptions);
-                }
-                if (itemNode.token.equals(MULTY)) {
-                    subscriptions.addAll(itemNode.subscribers);
-                }
-            }
-        } else {
-            for (TreeNode itemNode : childNodes) {
-                if (itemNode.token.equals(token) || itemNode.token.equals(SINGLE)
-                        || itemNode.token.equals(MULTY)) {
-                    subscriptions.addAll(itemNode.subscribers);
-                }
-            }
-        }
-    }
-
     static class Token {
 
         final String token;
+        final int hash;
 
-        public Token(String token) {
+        private Token(String token) {
             this.token = token;
+            this.hash = token.hashCode();
+        }
+
+        private static final ConcurrentHashMap<String, WeakReference<Token>> INTERN_POOL = new ConcurrentHashMap<>();
+        private static final AtomicInteger CLEANUP_COUNTER = new AtomicInteger(0);
+        private static final int CLEANUP_INTERVAL = 1000;
+
+        public static Token intern(String s) {
+            WeakReference<Token> ref = INTERN_POOL.get(s);
+            Token t = ref != null ? ref.get() : null;
+            if (t != null) {
+                return t;
+            }
+            t = new Token(s);
+            INTERN_POOL.put(s, new WeakReference<>(t));
+            Thread.startVirtualThread(() -> {
+                if (CLEANUP_COUNTER.incrementAndGet() >= CLEANUP_INTERVAL) {
+                    CLEANUP_COUNTER.set(0);
+                    INTERN_POOL.entrySet().removeIf(e -> e.getValue().get() == null);
+                }
+            });
+            return t;
         }
 
         @Override
@@ -253,13 +313,16 @@ public class DefaultSubscriptionTreeMatcher implements SubscriptionMatcher {
             if (o == null || getClass() != o.getClass()) {
                 return false;
             }
-            Token token1 = (Token) o;
-            return Objects.equals(token, token1.token);
+            Token other = (Token) o;
+            if (this.hash != other.hash) {
+                return false;
+            }
+            return Objects.equals(token, other.token);
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(token);
+            return hash;
         }
     }
 

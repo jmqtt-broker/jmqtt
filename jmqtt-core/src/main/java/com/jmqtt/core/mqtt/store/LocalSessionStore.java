@@ -49,7 +49,7 @@ public class LocalSessionStore implements SessionStore {
         }
         flushThread = Thread.startVirtualThread(this::flushLoop);
         log.info("Session DB batch flush thread started, batchSize={}, queueCapacity={}",
-                H2_FLUSH_BATCH_SIZE, H2_FLUSH_QUEUE_CAPACITY);
+                DB_FLUSH_BATCH_SIZE, DB_FLUSH_QUEUE_CAPACITY);
         startSubFlushThread();
     }
 
@@ -83,19 +83,19 @@ public class LocalSessionStore implements SessionStore {
     private final Map<String, ConcurrentHashMap<Integer, Message>> outboundCache = new ConcurrentHashMap<>(128);
     private final Map<String, ConcurrentHashMap<Integer, Object>> outboundSecCache = new ConcurrentHashMap<>(128);
 
-    private static final int H2_FLUSH_BATCH_SIZE = 100;
-    private static final int H2_FLUSH_QUEUE_CAPACITY = 8192;
-    private static final long H2_BATCH_WINDOW_MS = 50;
+    private static final int DB_FLUSH_BATCH_SIZE = 100;
+    private static final int DB_FLUSH_QUEUE_CAPACITY = 65536;
+    private static final long DB_BATCH_WINDOW_MS = 50;
 
-    private static final int SUB_FLUSH_BATCH_SIZE = 200;
+    private static final int SUB_FLUSH_BATCH_SIZE = 100;
     private static final int SUB_FLUSH_QUEUE_CAPACITY = 65536;
     private static final long SUB_BATCH_WINDOW_MS = 50;
 
     private static final int OFFLINE_FLUSH_BATCH_SIZE = 100;
-    private static final int OFFLINE_FLUSH_QUEUE_CAPACITY = 8192;
+    private static final int OFFLINE_FLUSH_QUEUE_CAPACITY = 65536;
     private static final long OFFLINE_BATCH_WINDOW_MS = 50;
 
-    private final BlockingQueue<SessionState> h2FlushQueue = new LinkedBlockingQueue<>(H2_FLUSH_QUEUE_CAPACITY);
+    private final BlockingQueue<SessionState> dbFlushQueue = new LinkedBlockingQueue<>(DB_FLUSH_QUEUE_CAPACITY);
     private final AtomicBoolean flushRunning = new AtomicBoolean(false);
     private Thread flushThread;
 
@@ -187,8 +187,8 @@ public class LocalSessionStore implements SessionStore {
         if (!flushRunning.get()) {
             return storeSessionLocalOnly(sessionState);
         }
-        if (!h2FlushQueue.offer(sessionState)) {
-            log.warn("H2 flush queue full ({}), fallback to sync write, clientId={}", H2_FLUSH_QUEUE_CAPACITY, clientId);
+        if (!dbFlushQueue.offer(sessionState)) {
+            log.warn("DB flush queue full ({}), fallback to sync write, clientId={}", DB_FLUSH_QUEUE_CAPACITY, clientId);
             return storeSessionLocalOnly(sessionState);
         }
         return true;
@@ -217,14 +217,14 @@ public class LocalSessionStore implements SessionStore {
         log.info("DB batch flush thread started.");
         try {
             while (flushRunning.get()) {
-                SessionState first = h2FlushQueue.take();
-                List<SessionState> batch = new ArrayList<>(H2_FLUSH_BATCH_SIZE);
+                SessionState first = dbFlushQueue.take();
+                List<SessionState> batch = new ArrayList<>(DB_FLUSH_BATCH_SIZE);
                 batch.add(first);
-                h2FlushQueue.drainTo(batch, H2_FLUSH_BATCH_SIZE - 1);
-                SessionState next = h2FlushQueue.poll(H2_BATCH_WINDOW_MS, TimeUnit.MILLISECONDS);
+                dbFlushQueue.drainTo(batch, DB_FLUSH_BATCH_SIZE - 1);
+                SessionState next = dbFlushQueue.poll(DB_BATCH_WINDOW_MS, TimeUnit.MILLISECONDS);
                 if (next != null) {
                     batch.add(next);
-                    h2FlushQueue.drainTo(batch, H2_FLUSH_BATCH_SIZE - batch.size());
+                    dbFlushQueue.drainTo(batch, DB_FLUSH_BATCH_SIZE - batch.size());
                 }
                 flushBatch(batch);
             }
@@ -242,7 +242,7 @@ public class LocalSessionStore implements SessionStore {
             }
         }
         List<SessionState> remaining = new ArrayList<>();
-        h2FlushQueue.drainTo(remaining);
+        dbFlushQueue.drainTo(remaining);
         if (!remaining.isEmpty()) {
             log.info("DB batch flush thread exited, draining remaining {} items...", remaining.size());
             flushBatch(remaining);
@@ -272,7 +272,7 @@ public class LocalSessionStore implements SessionStore {
                 try {
                     storeSessionLocalOnly(state);
                 } catch (Throwable e) {
-                    log.error("Single-item H2 flush fallback failed, clientId={}", state.getClientId(), e);
+                    log.error("Single-item DB flush fallback failed, clientId={}", state.getClientId(), e);
                 }
             }
         }
@@ -291,14 +291,14 @@ public class LocalSessionStore implements SessionStore {
             Thread.currentThread().interrupt();
         }
         List<SessionState> remaining = new ArrayList<>();
-        h2FlushQueue.drainTo(remaining);
+        dbFlushQueue.drainTo(remaining);
         if (!remaining.isEmpty()) {
-            log.info("Draining {} remaining session states to H2 before shutdown.", remaining.size());
+            log.info("Draining {} remaining session states to DB before shutdown.", remaining.size());
             flushBatch(remaining);
         }
         drainSubscriptions();
         drainOffline();
-        log.info("H2 flush queues drained, shutdown complete.");
+        log.info("DB flush queues drained, shutdown complete.");
     }
 
     private void drainSubscriptions() {
@@ -316,7 +316,7 @@ public class LocalSessionStore implements SessionStore {
         List<SubFlushTask> remaining = new ArrayList<>();
         subFlushQueue.drainTo(remaining);
         if (!remaining.isEmpty()) {
-            log.info("Draining {} remaining subscription tasks to H2 before shutdown.", remaining.size());
+            log.info("Draining {} remaining subscription tasks to DB before shutdown.", remaining.size());
             subFlushBatch(remaining);
         }
     }
@@ -336,7 +336,7 @@ public class LocalSessionStore implements SessionStore {
         List<OfflineFlushTask> remaining = new ArrayList<>();
         offlineFlushQueue.drainTo(remaining);
         if (!remaining.isEmpty()) {
-            log.info("Draining {} remaining offline tasks to H2 before shutdown.", remaining.size());
+            log.info("Draining {} remaining offline tasks to DB before shutdown.", remaining.size());
             offlineFlushBatch(remaining);
         }
     }

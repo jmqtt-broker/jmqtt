@@ -162,7 +162,7 @@ public class LocalMessageStore implements MessageStore {
                         clearRetainMessage(task.topic());
                     }
                 } catch (Throwable e) {
-                    log.error("Single-item retain H2 fallback failed, topic={}", task.topic(), e);
+                    log.error("Single-item retain DB fallback failed, topic={}", task.topic(), e);
                 }
             }
         }
@@ -199,7 +199,7 @@ public class LocalMessageStore implements MessageStore {
                         clearWillMessage(task.clientId());
                     }
                 } catch (Throwable e) {
-                    log.error("Single-item will H2 fallback failed, clientId={}", task.clientId(), e);
+                    log.error("Single-item will DB fallback failed, clientId={}", task.clientId(), e);
                 }
             }
         }
@@ -239,14 +239,14 @@ public class LocalMessageStore implements MessageStore {
         List<RetainFlushTask> remainingRetain = new ArrayList<>();
         retainFlushQueue.drainTo(remainingRetain);
         if (!remainingRetain.isEmpty()) {
-            log.info("Draining {} remaining retain tasks to H2 before shutdown.", remainingRetain.size());
+            log.info("Draining {} remaining retain tasks to DB before shutdown.", remainingRetain.size());
             retainFlushBatch(remainingRetain);
         }
 
         List<WillFlushTask> remainingWill = new ArrayList<>();
         willFlushQueue.drainTo(remainingWill);
         if (!remainingWill.isEmpty()) {
-            log.info("Draining {} remaining will tasks to H2 before shutdown.", remainingWill.size());
+            log.info("Draining {} remaining will tasks to DB before shutdown.", remainingWill.size());
             willFlushBatch(remainingWill);
         }
 

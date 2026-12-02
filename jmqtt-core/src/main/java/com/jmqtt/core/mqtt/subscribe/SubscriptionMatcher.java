@@ -6,10 +6,7 @@ import java.util.Set;
 
 /**
  * Subscription tree
- * 订阅树处理
- *  TODO 1.支持共享订阅
- *  TODO 2.支持 p2p消息(jmqtt 特有)
- *  TODO 2.支持系统topic $SYS，需要定时采集本机节点等信息下发
+ * 订阅树
  */
 public interface SubscriptionMatcher {
 
@@ -28,15 +25,6 @@ public interface SubscriptionMatcher {
      * @return  return
      */
     Set<Subscription> match(String topic, String clientId);
-
-    /**
-     * 获取topic下所有订阅
-     * @param topic     topic
-     * @param clientId  clientId
-     * @param excludeShareSubscription  是否排除共享订阅
-     * @return  return
-     */
-    Set<Subscription> match(String topic, String clientId, boolean excludeShareSubscription);
 
     /**
      * 仅获取共享订阅
