@@ -82,19 +82,13 @@ public class MessageUtil {
             MqttProperties properties = new MqttProperties();
             propertyMap.forEach((k, v) -> {
                 if (k == MqttProperties.MqttPropertyType.USER_PROPERTY.value()) {
-                    if (v instanceof ArrayList) {
-                        ((ArrayList) v).forEach(p -> {
-                            Map<String, String> u = (HashMap<String, String>) p;
-                            properties.add(new MqttProperties.UserProperty(u.get("key"), u.get("value")));
-                        });
-                    } else if (v instanceof JSONArray) {
-                        ((JSONArray) v).forEach(pair -> {
-                            JSONObject pairObj = ((JSONObject) pair);
-                            properties.add(new MqttProperties.UserProperty(pairObj.getStr("key"), pairObj.getStr("value")));
+                    if (v instanceof Map<?, ?> userPropMap) {
+                        userPropMap.forEach((uk, uv) -> {
+                            properties.add(new MqttProperties.UserProperty((String) uk, (String) uv));
                         });
                     }
                 } else if (k == MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value()) {
-                    properties.add(new MqttProperties.IntegerProperty(k, (int) v));
+                    // 忽略发布的订阅标识符
                 } else if (k == MqttProperties.MqttPropertyType.CORRELATION_DATA.value()) {
                     properties.add(new MqttProperties.BinaryProperty(k, ((String) v).getBytes()));
                 } else if (v instanceof String) {
@@ -187,15 +181,19 @@ public class MessageUtil {
             if (p instanceof MqttProperties.BinaryProperty) {
                 propertyMap.put(p.propertyId(), new String((byte[]) p.value()));
             } else if (p instanceof MqttProperties.UserProperties userProperties) {
+                Map<String, String> userProperty = new HashMap<>();
                 List<MqttProperties.StringPair> value = userProperties.value();
-                List<Map<String, String>> kvList = value.stream().map(pair -> {
+                value.forEach(pair -> {
+                    userProperty.put(pair.key, pair.value);
+                });
+                /*List<Map<String, String>> kvList = value.stream().map(pair -> {
                     Map<String, String> kv = new HashMap<>();
                     kv.put("key", pair.key);
                     kv.put("value", pair.value);
                     return kv;
-                }).collect(Collectors.toList());
-                if (!kvList.isEmpty()) {
-                    propertyMap.put(p.propertyId(), kvList);
+                }).toList();*/
+                if (!userProperty.isEmpty()) {
+                    propertyMap.put(p.propertyId(), userProperty);
                 }
             } else {
                 propertyMap.put(p.propertyId(), p.value());
