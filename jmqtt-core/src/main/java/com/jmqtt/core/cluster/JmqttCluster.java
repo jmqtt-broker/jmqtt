@@ -481,6 +481,7 @@ public class JmqttCluster {
                     ClientSession local = ClientManager.getClient(clientId);
                     if (local != null) {
                         log.info("[Cluster] client {} connected to remote broker {}, kicking local connection.", clientId, state.getBrokerId());
+                        ClientManager.removeClient(clientId);
                         MessageUtil.sendDisconnect(local, Reason.SESSION_TAKEN_OVER);
                         JmqttContext.getSessionStore().clearSession(clientId, true);
                     }
@@ -492,6 +493,13 @@ public class JmqttCluster {
         }
 
         private void handleRemoteSessionRemoved(EntryEvent<String, SessionState> event) {
+            SessionState state = event.getOldValue();
+            if (state == null) {
+                return;
+            }
+            if (JmqttContext.currentNodeName().equals(state.getBrokerId())) {
+                return;
+            }
             String clientId = event.getKey();
             try {
                 ClientManager.removeClient(clientId);

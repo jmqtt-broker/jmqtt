@@ -129,7 +129,8 @@ public class Mqtt_3_4_connect implements ConnectHandler {
         boolean present;
         ClientSession previous = ClientManager.getClient(clientId);
         if (previous != null) {
-            MessageUtil.sendDisconnect(previous, Reason.SESSION_TAKEN_OVER);
+            ClientManager.removeClient(clientId);
+            MessageUtil.sendDisconnectSync(previous, Reason.SESSION_TAKEN_OVER);
             this.sessionStore.clearSession(clientId, true);
         }
         ClientSession clientSession = new ClientSession(clientId, cleanStart, version, ctx);

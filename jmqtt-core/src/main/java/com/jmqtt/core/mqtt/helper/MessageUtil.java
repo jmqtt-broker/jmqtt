@@ -5,10 +5,10 @@ import com.jmqtt.core.mqtt.JmqttContext;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.MessageHeader;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
-import com.jmqtt.core.netty.session.ClientManager;
 import com.jmqtt.core.netty.session.ClientSession;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.mqtt.*;
 
@@ -68,44 +68,37 @@ public class MessageUtil {
                 MqttQoS.valueOf((int) message.getHeader(MessageHeader.QOS)),
                 isRetain && option != null && option.getRetainAsPublished(),
                 remainingLength);
-        ClientSession clientSession = ClientManager.getClient(subClientId);
-        String topic = (String) message.getHeader(MessageHeader.TOPIC);
-        MqttPublishVariableHeader publishVariableHeader;
-        if (clientSession != null && clientSession.isMqtt5()) {
-            MqttProperties properties = getProperties(message.getProperties(), subClientId);
-            if (properties != null && option != null) {
-                Integer subscriptId = option.getSubscriptionIdentifier();
-                if (subscriptId != null) {
-                    properties.add(new MqttProperties.IntegerProperty(
-                            MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(),
-                            subscriptId));
-                }
+        MqttProperties properties = getProperties(message.getProperties(), subClientId);
+        if (properties != null && option != null) {
+            Integer subscriptId = option.getSubscriptionIdentifier();
+            if (subscriptId != null) {
+                properties.add(new MqttProperties.IntegerProperty(
+                        MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(),
+                        subscriptId));
             }
-
-            if (JmqttContext.getJmqttConfig().getBroker().isEnableDownTopicAlias()) {
-                int[] downAliasResult = null;
-                if (StrUtil.isNotBlank(subClientId) && StrUtil.isNotBlank(topic)) {
-                    Integer aliasMax = (Integer) JmqttContext.getSessionStore().getClientProperty(
-                            subClientId, MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM.value());
-                    if (aliasMax != null && aliasMax > 0) {
-                        downAliasResult = TopicAliasManager.getOrAssignDownAlias(subClientId, topic, aliasMax);
-                    }
-                }
-                if (downAliasResult != null) {
-                    if (properties == null) {
-                        properties = new MqttProperties();
-                    }
-                    properties.add(new MqttProperties.IntegerProperty(
-                            MqttProperties.MqttPropertyType.TOPIC_ALIAS.value(), downAliasResult[0]));
-                    if (downAliasResult[1] == 1) {
-                        topic = "";
-                    }
-                }
-            }
-            publishVariableHeader = new MqttPublishVariableHeader(topic, message.getMsgId(), properties);
-        } else {
-            publishVariableHeader = new MqttPublishVariableHeader(topic, message.getMsgId());
         }
+        String topic = (String) message.getHeader(MessageHeader.TOPIC);
+        if (JmqttContext.getJmqttConfig().getBroker().isEnableDownTopicAlias()) {
+            int[] downAliasResult = null;
+            if (StrUtil.isNotBlank(subClientId) && StrUtil.isNotBlank(topic)) {
+                Integer aliasMax = (Integer) JmqttContext.getSessionStore().getClientProperty(
+                        subClientId, MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM.value());
+                if (aliasMax != null && aliasMax > 0) {
+                    downAliasResult = TopicAliasManager.getOrAssignDownAlias(subClientId, topic, aliasMax);
+                }
+            }
+            if (downAliasResult != null) {
+                if (properties == null) {
+                    properties = new MqttProperties();
+                }
+                properties.add(new MqttProperties.IntegerProperty(
+                        MqttProperties.MqttPropertyType.TOPIC_ALIAS.value(), downAliasResult[0]));
+                if (downAliasResult[1] == 1) {
+                    topic = "";
+                }
+            }
+        }
+        MqttPublishVariableHeader publishVariableHeader = new MqttPublishVariableHeader(topic, message.getMsgId(), properties);
         ByteBuf heapBuf;
         if (message.getPayload() == null) {
             heapBuf = Unpooled.EMPTY_BUFFER;
@@ -220,6 +213,26 @@ public class MessageUtil {
                     ctx.close();
                 }
             });
+        } else {
+            ctx.close();
+        }
+    }
+
+    public static void sendDisconnectSync(ClientSession session, Reason reason) {
+        ChannelHandlerContext ctx = session.getCtx();
+        if (session.isMqtt5()) {
+            String clientId = session.getClientId();
+            Integer reqProbInfo = (Integer) JmqttContext.getSessionStore().getClientProperty(
+                    clientId, MqttProperties.MqttPropertyType.REQUEST_PROBLEM_INFORMATION.value());
+            boolean includeReasonString = (reqProbInfo == null || reqProbInfo != 0);
+            try {
+                ChannelFuture future = ctx.writeAndFlush(getDisconnectMessage(reason, includeReasonString)).sync();
+                if (future.isDone() && ctx.channel().isActive()) {
+                    ctx.close();
+                }
+            } catch (InterruptedException e) {
+                ctx.close();
+            }
         } else {
             ctx.close();
         }

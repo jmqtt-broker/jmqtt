@@ -50,6 +50,9 @@ public class Mqtt_3_4_subscription implements SubscriptionHandler {
 
     @Override
     public void handleSubscription(ClientSession clientSession, List<SubTopic> subTopics, MqttMessageIdAndPropertiesVariableHeader variableHeader) {
+        if (clientSession == null) {
+
+        }
         List<Integer> qosList = getTopicQos(subTopics);
         MqttMessage subAckMessage = MessageUtil.getSubAckMessage(variableHeader.messageId(), qosList);
         clientSession.getCtx().writeAndFlush(subAckMessage).addListener(future -> {

@@ -52,6 +52,9 @@ public class SubscribeCtrl extends BaseCtrl {
         MqttSubscribeMessage subscribeMessage = (MqttSubscribeMessage) mqttMessage;
         String clientId = ChannelUtil.getClientId(ctx.channel());
         ClientSession clientSession = ClientManager.getClient(clientId);
+        if (clientSession == null) {
+            throw BrokerException.of(Reason.UNSPECIFIED_ERROR);
+        }
         List<MqttTopicSubscription> subscriptions = subscribeMessage.payload().topicSubscriptions();
         List<SubTopic> subTopicList = getTopics(subscriptions);
         if (CollUtil.isEmpty(subTopicList)) {
