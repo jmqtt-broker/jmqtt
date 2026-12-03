@@ -5,6 +5,7 @@ import com.jmqtt.core.mqtt.JmqttContext;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.MessageHeader;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
+import com.jmqtt.core.netty.session.ClientManager;
 import com.jmqtt.core.netty.session.ClientSession;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -67,37 +68,44 @@ public class MessageUtil {
                 MqttQoS.valueOf((int) message.getHeader(MessageHeader.QOS)),
                 isRetain && option != null && option.getRetainAsPublished(),
                 remainingLength);
-        MqttProperties properties = getProperties(message.getProperties(), subClientId);
-        if (properties != null && option != null) {
-            Integer subscriptId = option.getSubscriptionIdentifier();
-            if (subscriptId != null) {
-                properties.add(new MqttProperties.IntegerProperty(
-                        MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(),
-                        subscriptId));
-            }
-        }
+        ClientSession clientSession = ClientManager.getClient(subClientId);
         String topic = (String) message.getHeader(MessageHeader.TOPIC);
-        if (JmqttContext.getJmqttConfig().getBroker().isEnableDownTopicAlias()) {
-            int[] downAliasResult = null;
-            if (StrUtil.isNotBlank(subClientId) && StrUtil.isNotBlank(topic)) {
-                Integer aliasMax = (Integer) JmqttContext.getSessionStore().getClientProperty(
-                        subClientId, MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM.value());
-                if (aliasMax != null && aliasMax > 0) {
-                    downAliasResult = TopicAliasManager.getOrAssignDownAlias(subClientId, topic, aliasMax);
+        MqttPublishVariableHeader publishVariableHeader;
+        if (clientSession != null && clientSession.isMqtt5()) {
+            MqttProperties properties = getProperties(message.getProperties(), subClientId);
+            if (properties != null && option != null) {
+                Integer subscriptId = option.getSubscriptionIdentifier();
+                if (subscriptId != null) {
+                    properties.add(new MqttProperties.IntegerProperty(
+                            MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(),
+                            subscriptId));
                 }
             }
-            if (downAliasResult != null) {
-                if (properties == null) {
-                    properties = new MqttProperties();
+
+            if (JmqttContext.getJmqttConfig().getBroker().isEnableDownTopicAlias()) {
+                int[] downAliasResult = null;
+                if (StrUtil.isNotBlank(subClientId) && StrUtil.isNotBlank(topic)) {
+                    Integer aliasMax = (Integer) JmqttContext.getSessionStore().getClientProperty(
+                            subClientId, MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM.value());
+                    if (aliasMax != null && aliasMax > 0) {
+                        downAliasResult = TopicAliasManager.getOrAssignDownAlias(subClientId, topic, aliasMax);
+                    }
                 }
-                properties.add(new MqttProperties.IntegerProperty(
-                        MqttProperties.MqttPropertyType.TOPIC_ALIAS.value(), downAliasResult[0]));
-                if (downAliasResult[1] == 1) {
-                    topic = "";
+                if (downAliasResult != null) {
+                    if (properties == null) {
+                        properties = new MqttProperties();
+                    }
+                    properties.add(new MqttProperties.IntegerProperty(
+                            MqttProperties.MqttPropertyType.TOPIC_ALIAS.value(), downAliasResult[0]));
+                    if (downAliasResult[1] == 1) {
+                        topic = "";
+                    }
                 }
             }
+            publishVariableHeader = new MqttPublishVariableHeader(topic, message.getMsgId(), properties);
+        } else {
+            publishVariableHeader = new MqttPublishVariableHeader(topic, message.getMsgId());
         }
-        MqttPublishVariableHeader publishVariableHeader = new MqttPublishVariableHeader(topic, message.getMsgId(), properties);
         ByteBuf heapBuf;
         if (message.getPayload() == null) {
             heapBuf = Unpooled.EMPTY_BUFFER;
