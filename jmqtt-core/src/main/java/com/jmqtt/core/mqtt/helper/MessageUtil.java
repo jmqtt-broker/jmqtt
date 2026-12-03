@@ -92,24 +92,12 @@ public class MessageUtil {
                 }
             }
         }
-        int topicLen = topic.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
-        int variableHeaderLen = 2 + topicLen;
-        if (qos > 0) {
-            variableHeaderLen += 2;
-        }
-        if (properties != null) {
-            int propsRawLen = calcPropertiesEncodedLength(properties);
-            variableHeaderLen += calcVarintLen(propsRawLen) + propsRawLen;
-        }
-        int payloadLen = message.getPayload() == null ? 0 : message.getPayload().length;
-        int remainingLength = variableHeaderLen + payloadLen;
-
         MqttFixedHeader fixedHeader = new MqttFixedHeader(
                 MqttMessageType.PUBLISH,
                 dup,
                 MqttQoS.valueOf(qos),
                 isRetain && option != null && option.getRetainAsPublished(),
-                remainingLength);
+                (int) message.getHeader(MessageHeader.REMAINING_LENGTH));
 
         MqttPublishVariableHeader publishVariableHeader = new MqttPublishVariableHeader(topic, message.getMsgId(), properties);
         ByteBuf heapBuf;
@@ -119,61 +107,6 @@ public class MessageUtil {
             heapBuf = Unpooled.wrappedBuffer(message.getPayload());
         }
         return new MqttPublishMessage(fixedHeader, publishVariableHeader, heapBuf);
-    }
-
-    private static int calcVarintLen(int value) {
-        int len = 1;
-        while (value > 127) {
-            value >>>= 7;
-            len++;
-        }
-        return len;
-    }
-
-    private static int calcPropertiesEncodedLength(MqttProperties properties) {
-        if (properties == null || properties.isEmpty()) {
-            return 0;
-        }
-        int total = 0;
-        for (var p : properties.listAll()) {
-            total += 1;
-            Object value = p.value();
-            if (p instanceof MqttProperties.IntegerProperty) {
-                if (p.propertyId() == MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value()) {
-                    total += calcVarintLen((int) value);
-                } else {
-                    total += 4;
-                }
-            } else if (p instanceof MqttProperties.BinaryProperty) {
-                byte[] data = (byte[]) value;
-                total += 2 + (data == null ? 0 : data.length);
-            } else if (p instanceof MqttProperties.StringProperty) {
-                byte[] data = ((String) value).getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                total += 2 + data.length;
-            } else if (p instanceof MqttProperties.UserProperty) {
-                byte[] kData = ((MqttProperties.StringPair) p.value()).key.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                byte[] vData = ((MqttProperties.StringPair) p.value()).value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                total += 2 + kData.length + 2 + vData.length;
-            } else if (p instanceof MqttProperties.UserProperties ups) {
-                for (MqttProperties.StringPair pair : ups.value()) {
-                    byte[] kData = pair.key.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                    byte[] vData = pair.value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                    total += 2 + kData.length + 2 + vData.length;
-                }
-            } else {
-                if (value instanceof Number n) {
-                    total += 4;
-                } else if (value instanceof String s) {
-                    byte[] data = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                    total += 2 + data.length;
-                } else if (value instanceof byte[] b) {
-                    total += 2 + b.length;
-                } else {
-                    total += 4;
-                }
-            }
-        }
-        return total;
     }
 
     private static MqttProperties getProperties(Map<Integer, Object> propertyMap, String subClientId) {
@@ -201,14 +134,18 @@ public class MessageUtil {
                             properties.add(new MqttProperties.UserProperty((String) uk, (String) uv));
                         });
                     }
+                } else if (v instanceof byte[]) {
+                    properties.add(new MqttProperties.BinaryProperty(k, (byte[]) v));
                 } else if (v instanceof String) {
                     properties.add(new MqttProperties.StringProperty(k, (String) v));
                 } else if (v instanceof Integer) {
                     if (k == MqttProperties.MqttPropertyType.TOPIC_ALIAS.value()) {
-                        // TopicAlias 方向独立，下行 Broker 会为订阅方独立分配，忽略发布方上行别名
+                        // 跳过别名
                     } else {
                         properties.add(new MqttProperties.IntegerProperty(k, (int) v));
                     }
+                } else if (v instanceof Long) {
+                    properties.add(new MqttProperties.IntegerProperty(k, ((Long) v).intValue()));
                 }
             }
             return properties;
@@ -312,9 +249,7 @@ public class MessageUtil {
         }
         Map<Integer, Object> propertyMap = new HashMap<>();
         properties.listAll().forEach(p -> {
-            if (p instanceof MqttProperties.BinaryProperty) {
-                propertyMap.put(p.propertyId(), new String((byte[]) p.value()));
-            } else if (p instanceof MqttProperties.UserProperties userProperties) {
+            if (p instanceof MqttProperties.UserProperties userProperties) {
                 Map<String, String> userProperty = new HashMap<>();
                 List<MqttProperties.StringPair> value = userProperties.value();
                 value.forEach(pair -> {
@@ -323,6 +258,8 @@ public class MessageUtil {
                 if (!userProperty.isEmpty()) {
                     propertyMap.put(p.propertyId(), userProperty);
                 }
+            } else if (p instanceof MqttProperties.BinaryProperty) {
+                propertyMap.put(p.propertyId(), p.value());
             } else {
                 propertyMap.put(p.propertyId(), p.value());
             }
