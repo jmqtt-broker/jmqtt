@@ -6,6 +6,7 @@ import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
+import com.jmqtt.core.mqtt.store.persist.po.OfflineMessage;
 import com.jmqtt.core.mqtt.store.persist.po.Session;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
 import com.jmqtt.core.mqtt.timer.TimerType;
@@ -220,7 +221,7 @@ public interface SessionStore {
         return storeOfflineMsg(clientId, message, option);
     }
 
-    Collection<Message> getOfflineBatch(String clientId, int offset, int limit);
+    Collection<OfflineMessage> getOfflineBatch(String clientId, int offset, int limit);
 
     boolean clearOfflineMsg(String clientId);
 

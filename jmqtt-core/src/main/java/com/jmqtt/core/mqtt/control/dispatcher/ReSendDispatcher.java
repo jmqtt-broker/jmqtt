@@ -1,6 +1,7 @@
 package com.jmqtt.core.mqtt.control.dispatcher;
 
 import cn.hutool.core.collection.CollUtil;
+import cn.hutool.json.JSONUtil;
 import com.jmqtt.core.common.Control;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.helper.Reason;
@@ -9,6 +10,7 @@ import com.jmqtt.core.mqtt.model.MessageHeader;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
+import com.jmqtt.core.mqtt.store.persist.po.OfflineMessage;
 import com.jmqtt.core.netty.session.ClientManager;
 import com.jmqtt.core.netty.session.ClientSession;
 import io.netty.handler.codec.mqtt.MqttMessage;
@@ -123,15 +125,16 @@ public class ReSendDispatcher implements Control {
             }
 
             int offset = 0;
-            int batchSize = 100;
+            int batchSize = 50;
             while (true) {
-                Collection<Message> batch = sessionStore.getOfflineBatch(clientId, offset, batchSize);
+                Collection<OfflineMessage> batch = sessionStore.getOfflineBatch(clientId, offset, batchSize);
                 if (CollUtil.isEmpty(batch)) {
                     break;
                 }
-                for (Message msg : batch) {
-                    SubscriptionOption subOption = (SubscriptionOption) msg.getHeader(MessageHeader.SUBSCRIPTION_OPTION);
-                    dispatcherMessage(clientId, msg, m ->
+                for (OfflineMessage msg : batch) {
+                    Message off = JSONUtil.toBean(msg.getContent(), Message.class);
+                    SubscriptionOption subOption = JSONUtil.toBean(msg.getSubscriptionOption(), SubscriptionOption.class);
+                    dispatcherMessage(clientId, off, m ->
                             MessageUtil.getPubMessage(m, false, subOption, clientId, false));
                 }
                 if (batch.size() < batchSize) {

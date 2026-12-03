@@ -14,6 +14,4 @@ public class MessageHeader {
 
     public static final String REMAINING_LENGTH = "remainingLength";
 
-    public static final String SUBSCRIPTION_OPTION = "subscriptionOption";
-
 }

@@ -8,7 +8,6 @@ import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.mqtt.model.Message;
-import com.jmqtt.core.mqtt.model.MessageHeader;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
 import com.jmqtt.core.mqtt.store.persist.DB;
@@ -115,7 +114,8 @@ public class LocalSessionStore implements SessionStore {
 
     enum OfflineFlushTaskType {UPSERT, CLEAR_CLIENT}
 
-    record OfflineFlushTask(OfflineFlushTaskType type, String clientId, String content, String subscriptionOption, Long gmtCreate) {
+    record OfflineFlushTask(OfflineFlushTaskType type, String clientId, String content, String subscriptionOption,
+                            Long gmtCreate) {
         static OfflineFlushTask upsert(String clientId, String content, String subscriptionOption, Long gmtCreate) {
             return new OfflineFlushTask(OfflineFlushTaskType.UPSERT, clientId, content, subscriptionOption, gmtCreate);
         }
@@ -614,7 +614,7 @@ public class LocalSessionStore implements SessionStore {
     }
 
     @Override
-    public Collection<Message> getOfflineBatch(String clientId, int offset, int limit) {
+    public Collection<OfflineMessage> getOfflineBatch(String clientId, int offset, int limit) {
         List<OfflineMessage> page = DB.getInstance().operate(sqlSession ->
                 sqlSession.getMapper(OfflineMessageMapper.class).selectList(Wrappers.lambdaQuery(OfflineMessage.class).eq(OfflineMessage::getClientId, clientId)
                         .orderByAsc(OfflineMessage::getGmtCreate).last("limit " + offset + "," + limit))
@@ -622,16 +622,7 @@ public class LocalSessionStore implements SessionStore {
         if (page == null || page.isEmpty()) {
             return Collections.emptyList();
         }
-        List<Message> result = new ArrayList<>(page.size());
-        for (OfflineMessage off : page) {
-            Message msg = JSONUtil.toBean(off.getContent(), Message.class);
-            if (StrUtil.isNotBlank(off.getSubscriptionOption())) {
-                SubscriptionOption opt = JSONUtil.toBean(off.getSubscriptionOption(), SubscriptionOption.class);
-                msg.putHeader(MessageHeader.SUBSCRIPTION_OPTION, opt);
-            }
-            result.add(msg);
-        }
-        return result;
+        return page;
     }
 
     @Override
