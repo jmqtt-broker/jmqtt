@@ -16,9 +16,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * transfer message from Message and MqttMessage
- */
 public class MessageUtil {
 
     public static byte[] readBytesFromByteBuf(ByteBuf byteBuf) {
