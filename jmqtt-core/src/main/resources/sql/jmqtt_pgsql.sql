@@ -3,16 +3,18 @@
 -- ----------------------------
 CREATE TABLE IF NOT EXISTS jmqtt_offline_message
 (
-    id         BIGINT       NOT NULL,
-    client_id  VARCHAR(64)  NOT NULL,
-    content    TEXT         NOT NULL,
-    gmt_create BIGINT       NOT NULL,
+    id                  BIGINT       NOT NULL,
+    client_id           VARCHAR(64)  NOT NULL,
+    content             TEXT         NOT NULL,
+    subscription_option TEXT         NULL,
+    gmt_create          BIGINT       NOT NULL,
     PRIMARY KEY (id)
 );
 
 COMMENT ON TABLE jmqtt_offline_message IS '离线消息表';
 COMMENT ON COLUMN jmqtt_offline_message.client_id IS '客户端id';
 COMMENT ON COLUMN jmqtt_offline_message.content IS '消息体';
+COMMENT ON COLUMN jmqtt_offline_message.subscription_option IS '订阅选项(JSON): subscriptionIdentifier、retainAsPublished 等';
 COMMENT ON COLUMN jmqtt_offline_message.gmt_create IS '创建时间';
 
 CREATE INDEX IF NOT EXISTS client_id_offline ON jmqtt_offline_message (client_id);

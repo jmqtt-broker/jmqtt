@@ -1,4 +1,4 @@
-# JMQTT 架构设计文档
+﻿# JMQTT 架构设计文档
 
 > 版本：v1.4 | 最后更新：2026-12-02
 
@@ -368,7 +368,7 @@ TimerUtil.exists("session:expire:client123");
 |------|----------|----------|
 | SESSION | 会话过期（MQTT 5 Session Expiry Interval） | timerId 触发时调用 `SessionStore.clearSession()` |
 | WILL | 遗嘱消息延迟发送（Will Delay Interval） | timerId 触发时发布遗嘱消息 |
-| **DELAY_PUB** | **延迟发布**（`$delay/{sec}/{realTopic}`） | JSON 序列化完整 Message → 触发时反序列化 → `MessageDispatcher` 正常分发 |
+| **DELAY_PUB** | **延迟发布**（`$delayed/{sec}/{realTopic}`） | JSON 序列化完整 Message → 触发时反序列化 → `MessageDispatcher` 正常分发 |
 | HEALTH_CHECK | Broker 健康检查（周期） | 自注册 + 周期性打日志 |
 
 ### 7.4 ScheduleTaskScheduler 异步批量 flush
@@ -389,18 +389,18 @@ TimerUtil.exists("session:expire:client123");
 #### 7.5.1 Topic 格式
 
 ```
-$delay/{DelayInterval}/{RealTopicPath}
+$delayed/{DelayInterval}/{RealTopicPath}
 ```
 
 - `DelayInterval`：正整数秒，解析失败 → 直接丢弃消息
-- `RealTopicPath`：真实主题路径，可为多级（`$delay/60/order/pay/123` → 60s 后向 `order/pay/123` 发布）
-- Topic 前缀定义：`JmqttConst.DELAY_IDENTIFIERS = "$delay"`，解析时拼接为 `"$delay/"`
+- `RealTopicPath`：真实主题路径，可为多级（`$delayed/60/order/pay/123` → 60s 后向 `order/pay/123` 发布）
+- Topic 前缀定义：`JmqttConst.DELAY_IDENTIFIERS = "$delay"`，解析时拼接为 `"$delayed/"`
 
 #### 7.5.2 BrokerConfig 配置项
 
 | 配置 | 默认值 | 说明 |
 |------|--------|------|
-| `enableDelayPub` | `true` | 延迟发布总开关，关闭后 `$delay/*` 作为普通 topic 正常分发 |
+| `enableDelayPub` | `true` | 延迟发布总开关，关闭后 `$delayed/*` 作为普通 topic 正常分发 |
 | `maxDelayPubConcurrency` | `65535` | 最大并发延迟消息数（`AtomicInteger` CAS 双检查），超过直接丢弃 |
 
 #### 7.5.3 并发控制
@@ -1439,7 +1439,7 @@ if (shouldPush) {
 |------|------|--------|------|
 | `maxOfflineMsgNum` | long | `1000` | 单客户端最大离线消息数，超过时自动 trim 最早的 |
 | `enableDownTopicAlias` | boolean | `true` | 下行 TopicAlias 总开关 |
-| `enableDelayPub` | boolean | `true` | 延迟发布（`$delay/*`）总开关 |
+| `enableDelayPub` | boolean | `true` | 延迟发布（`$delayed/*`）总开关 |
 | `maxDelayPubConcurrency` | Integer | `65535` | 最大并发延迟消息数 |
 | `maxSessionExpiryInterval` | Long | `4294967295` | MQTT 5 会话过期时间上限（秒） |
 | `maxQos` | Integer | `2` | Broker 最大支持 QoS |

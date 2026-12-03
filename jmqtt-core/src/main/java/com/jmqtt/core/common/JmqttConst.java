@@ -11,7 +11,7 @@ public interface JmqttConst {
     String SHARE_IDENTIFIERS = "$share";
     String SYS_IDENTIFIERS = "$sys";
     String FILE_IDENTIFIERS = "$file";
-    String DELAY_IDENTIFIERS = "$delay";
+    String DELAY_IDENTIFIERS = "$delayed";
     String DELAY_PREFIX = DELAY_IDENTIFIERS + "/";
 
     String WILDCARD_MULTY = "#";

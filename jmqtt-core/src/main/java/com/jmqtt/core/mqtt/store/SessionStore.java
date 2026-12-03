@@ -5,6 +5,7 @@ import cn.hutool.core.bean.BeanUtil;
 import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.Subscription;
+import com.jmqtt.core.mqtt.model.SubscriptionOption;
 import com.jmqtt.core.mqtt.store.persist.po.Session;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
 import com.jmqtt.core.mqtt.timer.TimerType;
@@ -213,10 +214,10 @@ public interface SessionStore {
      * @param message  message
      * @return return
      */
-    boolean storeOfflineMsg(String clientId, Message message);
+    boolean storeOfflineMsg(String clientId, Message message, SubscriptionOption option);
 
-    default boolean storeOfflineMsgLocalOnlyAsync(String clientId, Message message) {
-        return storeOfflineMsg(clientId, message);
+    default boolean storeOfflineMsgLocalOnlyAsync(String clientId, Message message, SubscriptionOption option) {
+        return storeOfflineMsg(clientId, message, option);
     }
 
     Collection<Message> getOfflineBatch(String clientId, int offset, int limit);

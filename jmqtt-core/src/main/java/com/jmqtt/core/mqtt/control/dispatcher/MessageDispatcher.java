@@ -203,7 +203,7 @@ public class MessageDispatcher implements Control {
         } else {
             SessionState session = sessionStore.getSession(subscription.getClientId());
             if (SessionState.StateEnum.OFFLINE.equals(session.getState())) {
-                storeOffline(subscription.getClientId(), message);
+                storeOffline(subscription, message);
             }
         }
     }
@@ -218,7 +218,7 @@ public class MessageDispatcher implements Control {
             });
         } else {
             if (!session.isCleanStart()) {
-                storeOffline(subscription.getClientId(), message);
+                storeOffline(subscription, message);
             }
             if (subscription.getQos() > 0 && session.isMqtt5()) {
                 ReceiveMaximumManager.releaseOutbound(subscription.getClientId());
@@ -232,8 +232,8 @@ public class MessageDispatcher implements Control {
         return maxPackageSize != null && (remainingLength + 5) > maxPackageSize;
     }
 
-    private void storeOffline(String clientId, Message message) {
-        sessionStore.storeOfflineMsgLocalOnlyAsync(clientId, message);
+    private void storeOffline(Subscription subscription, Message message) {
+        sessionStore.storeOfflineMsgLocalOnlyAsync(subscription.getClientId(), message, subscription.getOption());
     }
 
 }

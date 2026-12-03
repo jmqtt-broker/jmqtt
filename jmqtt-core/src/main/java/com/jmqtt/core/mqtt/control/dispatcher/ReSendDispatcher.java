@@ -5,6 +5,8 @@ import com.jmqtt.core.common.Control;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.helper.Reason;
 import com.jmqtt.core.mqtt.model.Message;
+import com.jmqtt.core.mqtt.model.MessageHeader;
+import com.jmqtt.core.mqtt.model.SubscriptionOption;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
 import com.jmqtt.core.netty.session.ClientManager;
@@ -58,14 +60,19 @@ public class ReSendDispatcher implements Control {
         sendMessageExecutor.shutdownNow();
     }
 
-    public boolean dispatcherMessage(String clientId, Message message, Function<Message, MqttMessage> func) {
+    public void dispatcherMessage(String clientId, Message message, Function<Message, MqttMessage> func) {
         ClientSession clientSession = ClientManager.getClient(clientId);
         if (clientSession == null) {
-            log.warn("offline again: {}", clientId);
-            return false;
+            log.warn("offline again, skip resend: {}", clientId);
+            return;
         }
         MqttMessage mqttMessage = func.apply(message);
-        return clientSession.getCtx().writeAndFlush(mqttMessage).isDone();
+        clientSession.getCtx().writeAndFlush(mqttMessage).addListener(future -> {
+            if (!future.isSuccess()) {
+                log.warn("resend failed, clientId={}, msgId={}, cause={}",
+                        clientId, message.getMsgId(), future.cause() != null ? future.cause().getMessage() : "unknown");
+            }
+        });
     }
 
     class ResendMessageTask implements Runnable {
@@ -94,18 +101,14 @@ public class ReSendDispatcher implements Control {
             Collection<Message> waitPubRecMsgs = sessionStore.getAllInboundMsg(clientId);
             if (CollUtil.isNotEmpty(waitPubRecMsgs)) {
                 for (Message msg : waitPubRecMsgs) {
-                    if (!dispatcherMessage(clientId, msg, m -> MessageUtil.getPubReplyMessage(m.getMsgId(), MqttMessageType.PUBREC, Reason.SUCCESS.getReasonCode(), null, true))) {
-                        log.warn("resend inbound PUBREC failed, clientId={}, msgId={}", clientId, msg.getMsgId());
-                    }
+                    dispatcherMessage(clientId, msg, m -> MessageUtil.getPubReplyMessage(m.getMsgId(), MqttMessageType.PUBREC, Reason.SUCCESS.getReasonCode(), null, true));
                 }
             }
 
             Collection<Message> outflowMsgs = sessionStore.getAllOutboundMsg(clientId);
             if (CollUtil.isNotEmpty(outflowMsgs)) {
                 for (Message msg : outflowMsgs) {
-                    if (!dispatcherMessage(clientId, msg, m -> MessageUtil.getPubMessage(m, false))) {
-                        log.warn("resend outbound PUBLISH failed, clientId={}, msgId={}", clientId, msg.getMsgId());
-                    }
+                    dispatcherMessage(clientId, msg, m -> MessageUtil.getPubMessage(m, false));
                 }
             }
 
@@ -114,10 +117,8 @@ public class ReSendDispatcher implements Control {
                 for (Integer msgId : qos2MsgIds) {
                     Message temp = new Message();
                     temp.setMsgId(msgId);
-                    if (!dispatcherMessage(clientId, temp, m ->
-                            MessageUtil.getPubReplyMessage(msgId, MqttMessageType.PUBREL, Reason.SUCCESS.getReasonCode(), null, true))) {
-                        log.warn("resend QoS2 PUBREL failed, clientId={}, msgId={}", clientId, msgId);
-                    }
+                    dispatcherMessage(clientId, temp, m ->
+                            MessageUtil.getPubReplyMessage(msgId, MqttMessageType.PUBREL, Reason.SUCCESS.getReasonCode(), null, true));
                 }
             }
 
@@ -129,9 +130,9 @@ public class ReSendDispatcher implements Control {
                     break;
                 }
                 for (Message msg : batch) {
-                    if (!dispatcherMessage(clientId, msg, m -> MessageUtil.getPubMessage(m, false))) {
-                        log.warn("send offline failed, clientId={}, msgId={}", clientId, msg.getMsgId());
-                    }
+                    SubscriptionOption subOption = (SubscriptionOption) msg.getHeader(MessageHeader.SUBSCRIPTION_OPTION);
+                    dispatcherMessage(clientId, msg, m ->
+                            MessageUtil.getPubMessage(m, false, subOption, clientId, false));
                 }
                 if (batch.size() < batchSize) {
                     break;

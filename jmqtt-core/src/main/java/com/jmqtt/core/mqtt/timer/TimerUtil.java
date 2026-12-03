@@ -118,8 +118,8 @@ public class TimerUtil {
         if (topic == null) return false;
         if (topic.charAt(0) != '$') return false;
         int len = topic.length();
-        if (len < 7) return false;
-        return topic.startsWith(JmqttConst.DELAY_PREFIX) && topic.indexOf('/', 7) > 0;
+        if (len < JmqttConst.DELAY_PREFIX.length()) return false;
+        return topic.startsWith(JmqttConst.DELAY_PREFIX) && topic.indexOf('/', JmqttConst.DELAY_PREFIX.length()) > 0;
     }
 
     public static String extractRealTopic(String topic) {

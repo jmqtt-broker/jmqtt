@@ -8,6 +8,7 @@ import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.mqtt.model.Message;
+import com.jmqtt.core.mqtt.model.MessageHeader;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
 import com.jmqtt.core.mqtt.store.persist.DB;
@@ -114,13 +115,13 @@ public class LocalSessionStore implements SessionStore {
 
     enum OfflineFlushTaskType {UPSERT, CLEAR_CLIENT}
 
-    record OfflineFlushTask(OfflineFlushTaskType type, String clientId, String content, Long gmtCreate) {
-        static OfflineFlushTask upsert(String clientId, String content, Long gmtCreate) {
-            return new OfflineFlushTask(OfflineFlushTaskType.UPSERT, clientId, content, gmtCreate);
+    record OfflineFlushTask(OfflineFlushTaskType type, String clientId, String content, String subscriptionOption, Long gmtCreate) {
+        static OfflineFlushTask upsert(String clientId, String content, String subscriptionOption, Long gmtCreate) {
+            return new OfflineFlushTask(OfflineFlushTaskType.UPSERT, clientId, content, subscriptionOption, gmtCreate);
         }
 
         static OfflineFlushTask clear(String clientId) {
-            return new OfflineFlushTask(OfflineFlushTaskType.CLEAR_CLIENT, clientId, null, null);
+            return new OfflineFlushTask(OfflineFlushTaskType.CLEAR_CLIENT, clientId, null, null, null);
         }
     }
 
@@ -577,12 +578,14 @@ public class LocalSessionStore implements SessionStore {
     }
 
     @Override
-    public boolean storeOfflineMsg(String clientId, Message message) {
+    public boolean storeOfflineMsg(String clientId, Message message, SubscriptionOption option) {
+        String optionJson = option != null ? JSONUtil.toJsonStr(option) : null;
         return DB.getInstance().operate(sqlSession -> {
             OfflineMessage offlineMessage = OfflineMessage.builder()
                     .id(IdWorker.getId())
                     .clientId(clientId)
                     .content(JSONUtil.toJsonStr(message))
+                    .subscriptionOption(optionJson)
                     .gmtCreate(message.getStoreTime())
                     .build();
             boolean inserted = sqlSession.getMapper(OfflineMessageMapper.class).insertOrUpdate(offlineMessage);
@@ -596,15 +599,16 @@ public class LocalSessionStore implements SessionStore {
     }
 
     @Override
-    public boolean storeOfflineMsgLocalOnlyAsync(String clientId, Message message) {
+    public boolean storeOfflineMsgLocalOnlyAsync(String clientId, Message message, SubscriptionOption option) {
         String content = JSONUtil.toJsonStr(message);
+        String optionJson = option != null ? JSONUtil.toJsonStr(option) : null;
         if (!offlineFlushRunning.get()) {
-            return storeOfflineMsg(clientId, message);
+            return storeOfflineMsg(clientId, message, option);
         }
-        if (!offlineFlushQueue.offer(OfflineFlushTask.upsert(clientId, content, message.getStoreTime()))) {
+        if (!offlineFlushQueue.offer(OfflineFlushTask.upsert(clientId, content, optionJson, message.getStoreTime()))) {
             log.warn("Offline flush queue full ({}), fallback to sync storeOfflineMsg, clientId={}",
                     OFFLINE_FLUSH_QUEUE_CAPACITY, clientId);
-            return storeOfflineMsg(clientId, message);
+            return storeOfflineMsg(clientId, message, option);
         }
         return true;
     }
@@ -620,7 +624,12 @@ public class LocalSessionStore implements SessionStore {
         }
         List<Message> result = new ArrayList<>(page.size());
         for (OfflineMessage off : page) {
-            result.add(JSONUtil.toBean(off.getContent(), Message.class));
+            Message msg = JSONUtil.toBean(off.getContent(), Message.class);
+            if (StrUtil.isNotBlank(off.getSubscriptionOption())) {
+                SubscriptionOption opt = JSONUtil.toBean(off.getSubscriptionOption(), SubscriptionOption.class);
+                msg.putHeader(MessageHeader.SUBSCRIPTION_OPTION, opt);
+            }
+            result.add(msg);
         }
         return result;
     }
@@ -775,6 +784,7 @@ public class LocalSessionStore implements SessionStore {
                                     .id(IdWorker.getId())
                                     .clientId(task.clientId())
                                     .content(task.content())
+                                    .subscriptionOption(task.subscriptionOption())
                                     .gmtCreate(task.gmtCreate())
                                     .build());
                             upsertClientIds.add(task.clientId());
@@ -808,8 +818,12 @@ public class LocalSessionStore implements SessionStore {
             for (OfflineFlushTask task : batch) {
                 try {
                     switch (task.type()) {
-                        case UPSERT -> storeOfflineMsg(task.clientId(),
-                                JSONUtil.toBean(task.content(), Message.class));
+                        case UPSERT -> {
+                            SubscriptionOption taskOpt = StrUtil.isNotBlank(task.subscriptionOption())
+                                    ? JSONUtil.toBean(task.subscriptionOption(), SubscriptionOption.class) : null;
+                            storeOfflineMsg(task.clientId(),
+                                    JSONUtil.toBean(task.content(), Message.class), taskOpt);
+                        }
                         case CLEAR_CLIENT -> clearOfflineMsg(task.clientId());
                     }
                 } catch (Throwable e) {

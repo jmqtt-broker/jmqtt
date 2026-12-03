@@ -19,5 +19,7 @@ public class OfflineMessage {
 
     private String content;
 
+    private String subscriptionOption;
+
     private Long gmtCreate;
 }

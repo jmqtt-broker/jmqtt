@@ -6,10 +6,11 @@ SET FOREIGN_KEY_CHECKS = 0;
 -- ----------------------------
 CREATE TABLE IF NOT EXISTS `jmqtt_offline_message`
 (
-    `id`         bigint(20)  NOT NULL,
-    `client_id`  varchar(64) NOT NULL COMMENT '客户端id',
-    `content`    text        NOT NULL COMMENT '消息体',
-    `gmt_create` bigint(20)  NOT NULL COMMENT '创建时间',
+    `id`                  bigint(20)  NOT NULL,
+    `client_id`           varchar(64) NOT NULL COMMENT '客户端id',
+    `content`             text        NOT NULL COMMENT '消息体',
+    `subscription_option` text        NULL     COMMENT '订阅选项(JSON): subscriptionIdentifier、retainAsPublished 等',
+    `gmt_create`          bigint(20)  NOT NULL COMMENT '创建时间',
     PRIMARY KEY (`id`),
     KEY `client_id_offline` (`client_id`),
     KEY `idx_gmt_create` (`gmt_create`)
