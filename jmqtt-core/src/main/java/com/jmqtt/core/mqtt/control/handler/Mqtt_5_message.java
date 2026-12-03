@@ -69,9 +69,9 @@ public class Mqtt_5_message extends Mqtt_3_4_message {
             // broker没有开启保留消息功能，禁止发布保留消息
             log.warn("retain not available, clientId: {}", clientId);
             throw BrokerException.of(Reason.RETAIN_NOT_SUPPORTED);
-        } else if ((fixedHeader.remainingLength() + 5) > brokerConfig.getMaximumPacketSize()) {
-            // 消息超出约定的大小
-            log.warn("exceeding message, clientId: {}", clientId);
+        } else if (MessageUtil.getTotalPacketSize(fixedHeader.remainingLength()) > brokerConfig.getMaximumPacketSize()) {
+            log.warn("exceeding packet size, clientId: {}, packetSize: {}, maxSize: {}", clientId,
+                    MessageUtil.getTotalPacketSize(fixedHeader.remainingLength()), brokerConfig.getMaximumPacketSize());
             throw BrokerException.of(Reason.PACKET_TOO_LARGE);
         }
         return this;

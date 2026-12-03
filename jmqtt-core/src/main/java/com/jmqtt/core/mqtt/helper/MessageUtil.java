@@ -44,6 +44,17 @@ public class MessageUtil {
         return Math.min(qos1, qos2);
     }
 
+    public static int getFixedHeaderLength(int remainingLength) {
+        if (remainingLength <= 127) return 2;
+        if (remainingLength <= 16383) return 3;
+        if (remainingLength <= 2097151) return 4;
+        return 5;
+    }
+
+    public static int getTotalPacketSize(int remainingLength) {
+        return getFixedHeaderLength(remainingLength) + remainingLength;
+    }
+
     public static MqttPublishMessage getPubMessage(Message message, boolean dup) {
         return getPubMessage(message, dup, null, null, false);
     }
@@ -201,12 +212,6 @@ public class MessageUtil {
                 value.forEach(pair -> {
                     userProperty.put(pair.key, pair.value);
                 });
-                /*List<Map<String, String>> kvList = value.stream().map(pair -> {
-                    Map<String, String> kv = new HashMap<>();
-                    kv.put("key", pair.key);
-                    kv.put("value", pair.value);
-                    return kv;
-                }).toList();*/
                 if (!userProperty.isEmpty()) {
                     propertyMap.put(p.propertyId(), userProperty);
                 }

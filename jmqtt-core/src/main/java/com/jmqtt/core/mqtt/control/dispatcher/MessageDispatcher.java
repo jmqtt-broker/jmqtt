@@ -212,7 +212,7 @@ public class MessageDispatcher implements Control {
         if (session.getCtx().channel().isActive()) {
             MqttPublishMessage publishMessage = MessageUtil.getPubMessage(message, false, subscription.getOption(), subscription.getClientId(), isRetain);
             session.getCtx().writeAndFlush(publishMessage).addListener(future -> {
-                if (!future.isDone() && subscription.getQos() > 0 && session.isMqtt5()) {
+                if (future.isDone() && subscription.getQos() > 0 && session.isMqtt5()) {
                     ReceiveMaximumManager.releaseOutbound(session.getClientId());
                 }
             });
@@ -229,7 +229,7 @@ public class MessageDispatcher implements Control {
     private boolean checkPackageSize(ClientSession clientSession, int remainingLength) {
         String clientId = clientSession.getClientId();
         Integer maxPackageSize = (Integer) sessionStore.getClientProperty(clientId, MqttProperties.MqttPropertyType.MAXIMUM_PACKET_SIZE.value());
-        return maxPackageSize != null && (remainingLength + 5) > maxPackageSize;
+        return maxPackageSize != null && MessageUtil.getTotalPacketSize(remainingLength) > maxPackageSize;
     }
 
     private void storeOffline(Subscription subscription, Message message) {
