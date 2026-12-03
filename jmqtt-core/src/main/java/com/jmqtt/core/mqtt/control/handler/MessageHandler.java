@@ -16,10 +16,6 @@ public interface MessageHandler {
 
     void handleMessage(ClientSession clientSession, Message message, MqttQoS qos);
 
-    default void handlePostAck(Message message) {
-        dispatcherMessage(message);
-    }
-
     void dispatcherMessage(Message message);
 
 }

@@ -115,19 +115,15 @@ public class TimerUtil {
     }
 
     public static boolean isDelayTopic(String topic) {
-        if (StrUtil.isBlank(topic)) {
-            return false;
-        }
-        String prefix = JmqttConst.DELAY_IDENTIFIERS + "/";
-        return topic.startsWith(prefix) && topic.indexOf('/', prefix.length()) > 0;
+        if (topic == null) return false;
+        if (topic.charAt(0) != '$') return false;
+        int len = topic.length();
+        if (len < 7) return false;
+        return topic.startsWith(JmqttConst.DELAY_PREFIX) && topic.indexOf('/', 7) > 0;
     }
 
     public static String extractRealTopic(String topic) {
-        if (!isDelayTopic(topic)) {
-            return null;
-        }
-        String prefix = JmqttConst.DELAY_IDENTIFIERS + "/";
-        int secondSlash = topic.indexOf('/', prefix.length());
+        int secondSlash = topic.indexOf('/', JmqttConst.DELAY_PREFIX.length());
         if (secondSlash < 0 || secondSlash == topic.length() - 1) {
             return null;
         }
@@ -135,15 +131,11 @@ public class TimerUtil {
     }
 
     public static int extractDelaySeconds(String topic) {
-        if (!isDelayTopic(topic)) {
+        int secondSlash = topic.indexOf('/', JmqttConst.DELAY_PREFIX.length());
+        if (secondSlash < 0 || secondSlash == JmqttConst.DELAY_PREFIX.length()) {
             return -1;
         }
-        String prefix = JmqttConst.DELAY_IDENTIFIERS + "/";
-        int secondSlash = topic.indexOf('/', prefix.length());
-        if (secondSlash < 0 || secondSlash == prefix.length()) {
-            return -1;
-        }
-        String delayStr = topic.substring(prefix.length(), secondSlash);
+        String delayStr = topic.substring(JmqttConst.DELAY_PREFIX.length(), secondSlash);
         try {
             int sec = Integer.parseInt(delayStr);
             return sec > 0 ? sec : -1;
@@ -154,9 +146,6 @@ public class TimerUtil {
 
     public static boolean createDelayPubTask(Message message) {
         String topic = (String) message.getHeader(MessageHeader.TOPIC);
-        if (!isDelayTopic(topic)) {
-            return false;
-        }
         int delaySec = extractDelaySeconds(topic);
         String realTopic = extractRealTopic(topic);
         if (delaySec < 0 || StrUtil.isBlank(realTopic)) {

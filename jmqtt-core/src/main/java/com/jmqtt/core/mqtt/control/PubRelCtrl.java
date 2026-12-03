@@ -41,7 +41,7 @@ public class PubRelCtrl extends BaseCtrl {
                 MessageHandler handler = messageHandlerMap.get(ChannelUtil.getVersion(ctx.channel()).byteValue());
                 MqttMessage pubComMessage = MessageUtil.getPubReplyMessage(msgId, MqttMessageType.PUBCOMP, Reason.SUCCESS.getReasonCode(), null, false);
                 ctx.writeAndFlush(pubComMessage);
-                handler.handlePostAck(message);
+                handler.dispatcherMessage(message);
             } else {
                 // 重发pubCom, 不转发消息、不释放配额
                 MqttMessage pubComMessage = MessageUtil.getPubReplyMessage(msgId, MqttMessageType.PUBCOMP, Reason.SUCCESS.getReasonCode(), null, true);
