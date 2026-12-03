@@ -92,6 +92,7 @@ public class MessageUtil {
                 }
             }
         }
+        // ！！！坑，这里remainingLength不用计算，随便赋值，这里直接用发布时的remainingLength，netty编码后会自动计算
         MqttFixedHeader fixedHeader = new MqttFixedHeader(
                 MqttMessageType.PUBLISH,
                 dup,
