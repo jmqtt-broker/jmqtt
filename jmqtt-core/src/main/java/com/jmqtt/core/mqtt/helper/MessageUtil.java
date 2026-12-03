@@ -109,29 +109,39 @@ public class MessageUtil {
 
     private static MqttProperties getProperties(Map<Integer, Object> propertyMap, String subClientId) {
         if (propertyMap != null && !propertyMap.isEmpty()) {
+            boolean filterResponseInfo = false;
+            if (StrUtil.isNotBlank(subClientId)) {
+                Integer reqRespInfo = (Integer) JmqttContext.getSessionStore().getClientProperty(
+                        subClientId, MqttProperties.MqttPropertyType.REQUEST_RESPONSE_INFORMATION.value());
+                filterResponseInfo = (reqRespInfo != null && reqRespInfo == 0);
+            }
             MqttProperties properties = new MqttProperties();
-            propertyMap.forEach((k, v) -> {
+            for (Map.Entry<Integer, Object> entry : propertyMap.entrySet()) {
+                int k = entry.getKey();
+                Object v = entry.getValue();
+                if (k == MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value()) {
+                    continue;
+                }
+                if (filterResponseInfo && (k == MqttProperties.MqttPropertyType.RESPONSE_TOPIC.value()
+                        || k == MqttProperties.MqttPropertyType.CORRELATION_DATA.value())) {
+                    continue;
+                }
                 if (k == MqttProperties.MqttPropertyType.USER_PROPERTY.value()) {
                     if (v instanceof Map<?, ?> userPropMap) {
                         userPropMap.forEach((uk, uv) -> {
                             properties.add(new MqttProperties.UserProperty((String) uk, (String) uv));
                         });
                     }
-                } else if (k == MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value()) {
-                    // 忽略发布的订阅标识符
-                } else if (k == MqttProperties.MqttPropertyType.CORRELATION_DATA.value()) {
-                    properties.add(new MqttProperties.BinaryProperty(k, ((String) v).getBytes()));
                 } else if (v instanceof String) {
                     properties.add(new MqttProperties.StringProperty(k, (String) v));
                 } else if (v instanceof Integer) {
                     if (k == MqttProperties.MqttPropertyType.TOPIC_ALIAS.value()) {
-                        // TopicAlias 是方向独立的，下行时 Broker 会为订阅方独立分配，
-                        // 发布方上行自带的别名对订阅方无意义，直接忽略
+                        // TopicAlias 方向独立，下行 Broker 会为订阅方独立分配，忽略发布方上行别名
                     } else {
                         properties.add(new MqttProperties.IntegerProperty(k, (int) v));
                     }
                 }
-            });
+            }
             return properties;
         }
         return null;
@@ -172,23 +182,32 @@ public class MessageUtil {
     public static MqttMessage getDisconnectMessage(byte reasonCode) {
         MqttFixedHeader fixedHeader = new MqttFixedHeader(MqttMessageType.DISCONNECT, false, MqttQoS.AT_MOST_ONCE, false, 0);
         MqttReasonCodeAndPropertiesVariableHeader variableHeader = new MqttReasonCodeAndPropertiesVariableHeader(reasonCode, null);
-        MqttProperties properties = new MqttProperties();
-        properties.add(new MqttProperties.StringProperty(MqttProperties.MqttPropertyType.REASON_STRING.value(), ""));
+        return new MqttMessage(fixedHeader, variableHeader);
+    }
+
+    public static MqttMessage getDisconnectMessage(Reason reason, boolean includeReasonString) {
+        MqttFixedHeader fixedHeader = new MqttFixedHeader(MqttMessageType.DISCONNECT, false, MqttQoS.AT_MOST_ONCE, false, 0);
+        MqttProperties properties = null;
+        if (includeReasonString) {
+            properties = new MqttProperties();
+            properties.add(new MqttProperties.StringProperty(MqttProperties.MqttPropertyType.REASON_STRING.value(), reason.getReasonString()));
+        }
+        MqttReasonCodeAndPropertiesVariableHeader variableHeader = new MqttReasonCodeAndPropertiesVariableHeader(reason.getReasonCode(), properties);
         return new MqttMessage(fixedHeader, variableHeader);
     }
 
     public static MqttMessage getDisconnectMessage(Reason reason) {
-        MqttFixedHeader fixedHeader = new MqttFixedHeader(MqttMessageType.DISCONNECT, false, MqttQoS.AT_MOST_ONCE, false, 0);
-        MqttProperties properties = new MqttProperties();
-        properties.add(new MqttProperties.StringProperty(MqttProperties.MqttPropertyType.REASON_STRING.value(), reason.getReasonString()));
-        MqttReasonCodeAndPropertiesVariableHeader variableHeader = new MqttReasonCodeAndPropertiesVariableHeader(reason.getReasonCode(), properties);
-        return new MqttMessage(fixedHeader, variableHeader);
+        return getDisconnectMessage(reason, true);
     }
 
     public static void sendDisconnect(ClientSession session, Reason reason) {
         ChannelHandlerContext ctx = session.getCtx();
         if (session.isMqtt5()) {
-            ctx.writeAndFlush(MessageUtil.getDisconnectMessage(reason)).addListener(future -> {
+            String clientId = session.getClientId();
+            Integer reqProbInfo = (Integer) JmqttContext.getSessionStore().getClientProperty(
+                    clientId, MqttProperties.MqttPropertyType.REQUEST_PROBLEM_INFORMATION.value());
+            boolean includeReasonString = (reqProbInfo == null || reqProbInfo != 0);
+            ctx.writeAndFlush(getDisconnectMessage(reason, includeReasonString)).addListener(future -> {
                 if (future.isDone() && ctx.channel().isActive()) {
                     ctx.close();
                 }
