@@ -2,9 +2,9 @@ package com.jmqtt.core.mqtt.store;
 
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.map.MapUtil;
+import cn.hutool.core.util.IdUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
-import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.mqtt.model.Message;
@@ -343,7 +343,7 @@ public class LocalSessionStore implements SessionStore {
     @Override
     public boolean storeSubscription(Subscription subscription) {
         return DB.getInstance().operate(sqlSession ->
-                sqlSession.getMapper(SubscriptionMapper.class).upsert(buildSubscriptionDO(subscription))
+                sqlSession.getMapper(SubscriptionMapper.class).insertOrUpdate(buildSubscriptionDO(subscription))
         );
     }
 
@@ -376,7 +376,7 @@ public class LocalSessionStore implements SessionStore {
 
     private SubscriptionDO buildSubscriptionDO(Subscription subscription) {
         SubscriptionDO subscriptionDO = SubscriptionDO.builder()
-                .id(IdWorker.getId())
+                .id(IdUtil.getSnowflakeNextId())
                 .brokerId(subscription.getBrokerId())
                 .clientId(subscription.getClientId())
                 .topic(subscription.getTopic())
@@ -386,6 +386,10 @@ public class LocalSessionStore implements SessionStore {
         SubscriptionOption option = subscription.getOption();
         if (option != null) {
             subscriptionDO.setOpt(JSONUtil.toJsonStr(option));
+        }
+        Map<String, String> property = subscription.getProperty();
+        if (property != null && !property.isEmpty()) {
+            subscriptionDO.setProperty(JSONUtil.toJsonStr(property));
         }
         return subscriptionDO;
     }
@@ -582,7 +586,7 @@ public class LocalSessionStore implements SessionStore {
         String optionJson = option != null ? JSONUtil.toJsonStr(option) : null;
         return DB.getInstance().operate(sqlSession -> {
             OfflineMessage offlineMessage = OfflineMessage.builder()
-                    .id(IdWorker.getId())
+                    .id(IdUtil.getSnowflakeNextId())
                     .clientId(clientId)
                     .content(JSONUtil.toJsonStr(message))
                     .subscriptionOption(optionJson)
@@ -693,7 +697,7 @@ public class LocalSessionStore implements SessionStore {
                 SubscriptionMapper mapper = sqlSession.getMapper(SubscriptionMapper.class);
                 for (SubFlushTask task : batch) {
                     if (task.type() == SubFlushTaskType.UPSERT) {
-                        mapper.upsert(buildSubscriptionDO(task.subscription()));
+                        mapper.insertOrUpdate(buildSubscriptionDO(task.subscription()));
                     } else {
                         mapper.delete(Wrappers.lambdaUpdate(SubscriptionDO.class)
                                 .eq(SubscriptionDO::getClientId, task.subscription().getClientId())
@@ -772,7 +776,7 @@ public class LocalSessionStore implements SessionStore {
                     switch (task.type()) {
                         case UPSERT -> {
                             mapper.insertOrUpdate(OfflineMessage.builder()
-                                    .id(IdWorker.getId())
+                                    .id(IdUtil.getSnowflakeNextId())
                                     .clientId(task.clientId())
                                     .content(task.content())
                                     .subscriptionOption(task.subscriptionOption())

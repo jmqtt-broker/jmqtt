@@ -327,7 +327,7 @@ public class JmqttCluster {
     }
 
     public static void putSubscription(String clientId, Subscription subscription) {
-        if (subscriptionMap != null && clientId != null && subscription != null) {
+        if (isClusterEnabled() && subscriptionMap != null && clientId != null && subscription != null) {
             try {
                 subscriptionMap.put(subscriptionKey(clientId, subscription.getTopic()), subscription);
                 if (subscriptionIndexMap != null) {

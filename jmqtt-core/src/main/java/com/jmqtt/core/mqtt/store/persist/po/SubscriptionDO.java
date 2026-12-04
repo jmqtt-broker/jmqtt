@@ -26,4 +26,6 @@ public class SubscriptionDO {
     private Boolean subRes;
 
     private String opt;
+
+    private String property;
 }

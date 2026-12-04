@@ -4,6 +4,7 @@ SET FOREIGN_KEY_CHECKS = 0;
 -- ----------------------------
 -- Table structure for jmqtt_offline_message
 -- ----------------------------
+-- DROP TABLE `jmqtt_offline_message`;
 CREATE TABLE IF NOT EXISTS `jmqtt_offline_message`
 (
     `id`                  bigint(20)  NOT NULL,
@@ -52,6 +53,7 @@ CREATE TABLE IF NOT EXISTS `jmqtt_session`
 -- ----------------------------
 -- Table structure for jmqtt_subscription
 -- ----------------------------
+-- DROP TABLE `jmqtt_subscription`;
 CREATE TABLE IF NOT EXISTS `jmqtt_subscription`
 (
     `id`        bigint(20)   NOT NULL COMMENT '主键',
@@ -59,6 +61,7 @@ CREATE TABLE IF NOT EXISTS `jmqtt_subscription`
     `client_id` varchar(100)  NOT NULL COMMENT '客户端id',
     `topic`     varchar(128) NOT NULL COMMENT '订阅的topic',
     `qos`       tinyint(4)   NOT NULL COMMENT '对应的qos',
+    `property`  varchar(1000) DEFAULT NULL COMMENT 'mqtt5 client订阅属性',
     `sub_res`   boolean   COMMENT '订阅结果, true新订阅，false订阅已存在，重复订阅',
     `opt`       varchar(100) DEFAULT NULL COMMENT '订阅选项',
     PRIMARY KEY (`id`),

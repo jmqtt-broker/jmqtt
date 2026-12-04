@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS jmqtt_subscription
     client_id VARCHAR(100) NOT NULL,
     topic     VARCHAR(128) NOT NULL,
     qos       SMALLINT     NOT NULL,
+    property  VARCHAR(1000) DEFAULT NULL,
     sub_res   BOOLEAN,
     opt       VARCHAR(100) DEFAULT NULL,
     PRIMARY KEY (id),
@@ -89,6 +90,7 @@ COMMENT ON COLUMN jmqtt_subscription.broker_id IS 'brokerId';
 COMMENT ON COLUMN jmqtt_subscription.client_id IS '客户端id';
 COMMENT ON COLUMN jmqtt_subscription.topic IS '订阅的topic';
 COMMENT ON COLUMN jmqtt_subscription.qos IS '对应的qos';
+COMMENT ON COLUMN jmqtt_subscription.property IS 'mqtt5 client订阅属性';
 COMMENT ON COLUMN jmqtt_subscription.sub_res IS '订阅结果, true新订阅，false订阅已存在，重复订阅';
 COMMENT ON COLUMN jmqtt_subscription.opt IS '订阅选项';
 

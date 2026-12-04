@@ -1,7 +1,7 @@
 package com.jmqtt.core.cluster;
 
+import cn.hutool.core.util.IdUtil;
 import cn.hutool.core.util.StrUtil;
-import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -32,7 +32,7 @@ public class ClusterConfig {
             try {
                 this.currentNodeName = "JMQTT-CLUSTER-NODE-" + InetAddress.getLocalHost().getHostAddress() + ":" + port;
             } catch (UnknownHostException e) {
-                this.currentNodeName = "JMQTT-CLUSTER-NODE-UNKNOWN" + IdWorker.getIdStr();
+                this.currentNodeName = "JMQTT-CLUSTER-NODE-UNKNOWN" + IdUtil.getSnowflakeNextIdStr();
             }
         }
         return currentNodeName;
@@ -44,7 +44,7 @@ public class ClusterConfig {
          * keeper节点
          */
         keeper,
-         /**
+        /**
          * worker节点
          */
         worker

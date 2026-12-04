@@ -5,6 +5,9 @@ import cn.hutool.json.JSONUtil;
 import com.jmqtt.core.mqtt.store.persist.po.SubscriptionDO;
 import lombok.*;
 
+import java.util.HashMap;
+import java.util.Map;
+
 /**
  * 订阅关系
  */
@@ -20,6 +23,7 @@ public class Subscription {
     private String topic;
     private Boolean subRes = true;
     private SubscriptionOption option;
+    private Map<String, String> property;
 
     public Subscription(String clientId, String topic, int qos) {
         this.clientId = clientId;
@@ -40,6 +44,11 @@ public class Subscription {
         String opt = subscriptionDO.getOpt();
         if (opt != null) {
             this.option = JSONUtil.toBean(opt, SubscriptionOption.class);
+        }
+        String properties = subscriptionDO.getProperty();
+        if (properties != null) {
+            this.property = new HashMap<>();
+            JSONUtil.parseObj(properties).forEach((key, value) -> this.property.put(key, value.toString()));
         }
     }
 
