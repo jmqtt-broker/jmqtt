@@ -187,12 +187,6 @@ public class MessageDispatcher implements Control {
                         }
                     }
                 } else {
-                    Object remainingLength = message.getHeader(MessageHeader.REMAINING_LENGTH);
-                    if (remainingLength != null && checkPackageSize(clientSession, (int) remainingLength)) {
-                        // 消息大小超过client声明的最大包大小，不能发送，直接丢弃
-                        log.warn("message size exceeds max package size. clientId: {}, remainingLength: {}", subClientId, remainingLength);
-                        return;
-                    }
                     // 消息未设置过期间隔，发送
                     write(clientSession, subscription, message, isRetain);
                 }
@@ -211,6 +205,12 @@ public class MessageDispatcher implements Control {
     private void write(ClientSession session, Subscription subscription, Message message, boolean isRetain) {
         if (session.getCtx().channel().isActive()) {
             MqttPublishMessage publishMessage = MessageUtil.getPubMessage(message, false, subscription.getOption(), subscription.getClientId(), isRetain);
+            int remainingLength = publishMessage.fixedHeader().remainingLength();
+            if (session.isMqtt5() && checkPackageSize(session, remainingLength)) {
+                // 消息大小超过client声明的最大包大小，不能发送，直接丢弃
+                log.warn("message size exceeds max package size. clientId: {}, remainingLength: {}", session.getClientId(), remainingLength);
+                return;
+            }
             session.getCtx().writeAndFlush(publishMessage).addListener(future -> {
                 if (future.isDone() && subscription.getQos() > 0 && session.isMqtt5()) {
                     ReceiveMaximumManager.releaseOutbound(session.getClientId());

@@ -16,6 +16,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * transfer message from Message and MqttMessage
+ */
 public class MessageUtil {
 
     public static byte[] readBytesFromByteBuf(ByteBuf byteBuf) {
@@ -59,13 +62,16 @@ public class MessageUtil {
 
     public static MqttPublishMessage getPubMessage(Message message, boolean dup, SubscriptionOption option, String subClientId, boolean isRetain) {
         int qos = (int) message.getHeader(MessageHeader.QOS);
-        MqttProperties properties = getProperties(message.getProperties(), subClientId);
+        PropsResult propsResult = getProperties(message.getProperties(), subClientId);
+        MqttProperties properties = propsResult.properties;
+        int propsRawLen = propsResult.rawLen;
         if (properties != null && option != null) {
             Integer subscriptId = option.getSubscriptionIdentifier();
             if (subscriptId != null) {
                 properties.add(new MqttProperties.IntegerProperty(
                         MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(),
                         subscriptId));
+                propsRawLen += 1 + calcVarintLen(subscriptId);
             }
         }
         String topic = (String) message.getHeader(MessageHeader.TOPIC);
@@ -84,18 +90,29 @@ public class MessageUtil {
                 }
                 properties.add(new MqttProperties.IntegerProperty(
                         MqttProperties.MqttPropertyType.TOPIC_ALIAS.value(), downAliasResult[0]));
+                propsRawLen += 5;
                 if (downAliasResult[1] == 1) {
                     topic = "";
                 }
             }
         }
-        // ！！！坑，这里remainingLength不用计算，随便赋值，这里直接用发布时的remainingLength，netty编码后会自动计算
+        int topicLen = topic.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        int variableHeaderLen = 2 + topicLen;
+        if (qos > 0) {
+            variableHeaderLen += 2;
+        }
+        if (properties != null && propsRawLen > 0) {
+            variableHeaderLen += calcVarintLen(propsRawLen) + propsRawLen;
+        }
+        int payloadLen = message.getPayload() == null ? 0 : message.getPayload().length;
+        int remainingLength = variableHeaderLen + payloadLen;
+
         MqttFixedHeader fixedHeader = new MqttFixedHeader(
                 MqttMessageType.PUBLISH,
                 dup,
                 MqttQoS.valueOf(qos),
                 isRetain && option != null && option.getRetainAsPublished(),
-                (int) message.getHeader(MessageHeader.REMAINING_LENGTH));
+                remainingLength);
 
         MqttPublishVariableHeader publishVariableHeader = new MqttPublishVariableHeader(topic, message.getMsgId(), properties);
         ByteBuf heapBuf;
@@ -107,7 +124,16 @@ public class MessageUtil {
         return new MqttPublishMessage(fixedHeader, publishVariableHeader, heapBuf);
     }
 
-    private static MqttProperties getProperties(Map<Integer, Object> propertyMap, String subClientId) {
+    private static int calcVarintLen(int value) {
+        int len = 1;
+        while (value > 127) {
+            value >>>= 7;
+            len++;
+        }
+        return len;
+    }
+
+    private static PropsResult getProperties(Map<Integer, Object> propertyMap, String subClientId) {
         if (propertyMap != null && !propertyMap.isEmpty()) {
             boolean filterResponseInfo = false;
             if (StrUtil.isNotBlank(subClientId)) {
@@ -116,6 +142,7 @@ public class MessageUtil {
                 filterResponseInfo = (reqRespInfo != null && reqRespInfo == 0);
             }
             MqttProperties properties = new MqttProperties();
+            int rawLen = 0;
             for (Map.Entry<Integer, Object> entry : propertyMap.entrySet()) {
                 int k = entry.getKey();
                 Object v = entry.getValue();
@@ -128,27 +155,36 @@ public class MessageUtil {
                 }
                 if (k == MqttProperties.MqttPropertyType.USER_PROPERTY.value()) {
                     if (v instanceof Map<?, ?> userPropMap) {
-                        userPropMap.forEach((uk, uv) -> {
-                            properties.add(new MqttProperties.UserProperty((String) uk, (String) uv));
-                        });
+                        for (Map.Entry<?, ?> e : userPropMap.entrySet()) {
+                            String uk = (String) e.getKey();
+                            String uv = (String) e.getValue();
+                            properties.add(new MqttProperties.UserProperty(uk, uv));
+                            byte[] kB = uk.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                            byte[] vB = uv.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                            rawLen += 1 + 2 + kB.length + 2 + vB.length;
+                        }
                     }
                 } else if (v instanceof byte[]) {
-                    properties.add(new MqttProperties.BinaryProperty(k, (byte[]) v));
+                    byte[] data = (byte[]) v;
+                    properties.add(new MqttProperties.BinaryProperty(k, data));
+                    rawLen += 1 + 2 + data.length;
                 } else if (v instanceof String) {
+                    byte[] data = ((String) v).getBytes(java.nio.charset.StandardCharsets.UTF_8);
                     properties.add(new MqttProperties.StringProperty(k, (String) v));
+                    rawLen += 1 + 2 + data.length;
                 } else if (v instanceof Integer) {
-                    if (k == MqttProperties.MqttPropertyType.TOPIC_ALIAS.value()) {
-                        // 跳过别名
-                    } else {
+                    if (k != MqttProperties.MqttPropertyType.TOPIC_ALIAS.value()) {
                         properties.add(new MqttProperties.IntegerProperty(k, (int) v));
+                        rawLen += 1 + 4;
                     }
                 } else if (v instanceof Long) {
                     properties.add(new MqttProperties.IntegerProperty(k, ((Long) v).intValue()));
+                    rawLen += 1 + 4;
                 }
             }
-            return properties;
+            return new PropsResult(properties, rawLen);
         }
-        return null;
+        return new PropsResult(null, 0);
     }
 
     public static MqttMessage getSubAckMessage(int messageId, List<Integer> qos) {
@@ -264,5 +300,7 @@ public class MessageUtil {
         });
         return propertyMap;
     }
+
+    private record PropsResult(MqttProperties properties, int rawLen) {}
 
 }
