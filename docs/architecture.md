@@ -103,7 +103,7 @@ jmqtt-core (唯一子模块)
 │   ├── event/       ← ChannelEvent 事件模型
 │   └── helper/      ← ChannelUtil, ChannelHelper
 └── mqtt/            ← ⭐ 核心协议层
-    ├── auth/        ← 认证接口
+    ├── auth/        ← JmqttAuth 接口 + SCRAM 子模块（scram/）
     ├── config/      ← BrokerConfig
     ├── control/     ← 报文处理 Ctrl 组
     │   ├── handler/     ← 版本差异化 Handler
@@ -160,7 +160,7 @@ JmqttBroker.start()
   │      └── DefaultSubscriptionTreeMatcher ← 空树
   │
   ├── 4. 初始化认证
-  │      └── DefaultJmqttAuth ← 空实现（走 broker 配置的 user/password）
+  │      └── DefaultJmqttAuth ← 用户名密码认证 + SCRAM-SHA-1/256/512 增强认证（见 §17）
   │
   ├── 5. 初始化消息分发器
   │      └── MessageDispatcher ← LinkedBlockingQueue + VirtualThread Executor
@@ -1472,3 +1472,148 @@ if (shouldPush) {
 | 11 | ~~定时任务异步批量 flush~~ | timer | ✅ 已实现（ScheduleTaskScheduler.flushQueue） |
 | 12 | ~~离线消息异步批量 flush + maxOfflineMsgNum 自动 trim~~ | store | ✅ 已实现 |
 | 13 | ~~共享订阅失效 Bug 修复~~ | subscribe | ✅ 已实现（matchShareGroup 独立方法） |
+
+---
+
+## 17. MQTT 5 Enhanced Authentication — SCRAM
+
+### 17.1 设计概述
+
+JMQTT 实现了 MQTT 5.0 Enhanced Authentication 机制，采用 **SCRAM**（Salted Challenge Response Authentication Mechanism, RFC 5802）协议支持三种哈希算法：
+
+| 机制 | 算法 | Java Algorithm |
+|------|------|----------------|
+| SCRAM-SHA-1 | SHA-1 | SHA-1 |
+| SCRAM-SHA-256 | SHA-256 | SHA-256 |
+| SCRAM-SHA-512 | SHA-512 | SHA-512 |
+
+SCRAM 是一种**双向认证**机制：客户端证明自己知道密码（不上传明文），服务端也证明自己持有正确的密钥。
+
+### 17.2 为什么不用 AUTH(Success) 报文
+
+MQTT 5 规范中 `AUTH(Success)`（reason code `0x00`）**仅用于重新认证（re-authentication）场景**，不应在初始认证成功后发送。
+
+正确的初始认证流程：
+```
+CONNECT → AUTH(Continue, server-first-message) → AUTH(client-final-message) → CONNACK(+server-signature)
+                                                                      ↑
+                                                          直接发 CONNACK，把 server-signature
+                                                          放在 authenticationData 属性里
+```
+
+如果初始认证成功后先发 AUTH(Success) 再发 CONNACK，mqtt.js 客户端会因状态冲突报 `TypeError [ERR_INVALID_ARG_TYPE]`。
+
+### 17.3 认证流程
+
+```
+Client (MQTTX/mqtt.js)                         Broker (JMQTT)
+  │                                                │
+  │── CONNECT ────────────────────────────────────►│
+  │   properties:                                  │
+  │     authenticationMethod = SCRAM-SHA-256       │── ConnectCtrl.handleEnhancedAuth()
+  │     authenticationData   = "n,,n=user,r=..."   │   ├─ 解析 client-first-message
+  │                                                │   ├─ 生成 server-nonce, combined-nonce
+  │                                                │   └─ 构造 server-first-message
+  │                                                │
+  │◄── AUTH(Continue, r=...,s=...,i=...) ──────────│
+  │   reasonCode = 0x18 (Continue)                 │   (server first message)
+  │                                                │
+  │── AUTH ───────────────────────────────────────►│
+  │   reasonCode = 0x19 (Continue)                │── AuthCtrl.handleContinue()
+  │   authenticationMethod = SCRAM-SHA-256         │   ├─ 解析 client-proof (client-final-message)
+  │   authenticationData   = "c=biws,r=...,p=..." │   ├─ 验证 clientProof vs storedKey
+  │                                                │   ├─ 计算 serverSignature
+  │                                                │   └─ 将 serverSignature 存入 Channel attr
+  │                                                │
+  │◄── CONNACK(Success) ────────────────────────── │
+  │   properties:                                  │── Mqtt_5_connect.verifySuccess()
+  │     authenticationMethod = SCRAM-SHA-256       │   (从 Channel attr 取出 auth props 合并)
+  │     authenticationData   = "v=server-sig"      │
+```
+
+### 17.4 类结构
+
+```
+auth/
+├── JmqttAuth.java                    ← 认证接口（工厂方法 + 增强认证能力查询）
+├── DefaultJmqttAuth.java             ← 默认实现，从 BrokerConfig 创建 SCRAM 用户
+└── scram/
+    ├── ScramMechanism.java           ← 枚举：SCRAM-SHA-1/256/512，封装 hash/HMAC
+    ├── ScramState.java               ← 会话状态（nonce、phase、credentials 引用）
+    ├── ScramServer.java              ← 核心算法（parseClientFirst / handleClientFirst / handleClientProof）
+    ├── ScramPasswordVerifier.java    ← 凭证提供者接口
+    └── DefaultScramPasswordVerifier.java ← 内存实现（Map<username+mechanism, Credentials>）
+
+config/
+└── ScramConfig.java                  ← SCRAM 配置（enable、迭代数、盐长度、超时等）
+
+control/
+├── ConnectCtrl.java                  ← 启动增强认证，解析 client-first-message
+├── AuthCtrl.java                     ← 处理 AUTH 报文（Continue），验证 client proof
+└── handler/Mqtt_5_connect.java       ← verifySuccess() 时从 Channel attr 取 server-signature 放入 CONNACK
+```
+
+### 17.5 SCRAM 算法核心步骤
+
+```
+用户注册时（一次性）：
+  saltedPassword = PBKDF2(password, salt, iterations, SHA-N)
+  clientKey      = HMAC(saltedPassword, "Client Key", SHA-N)
+  storedKey      = HASH(clientKey, SHA-N)
+  serverKey      = HMAC(saltedPassword, "Server Key", SHA-N)
+  → 存储 (username, mechanism, salt, iterations, storedKey, serverKey)
+
+认证时：
+  1. Server: 生成 serverNonce, combinedNonce = clientNonce + serverNonce
+  2. Client → Server: clientFinalMessage = "c=biws,r=combinedNonce,p=clientProof"
+     (客户端自行计算 clientProof)
+  3. Server:
+     authMessage = clientFirstMessageBare + "," + serverFirstMessage + "," + clientProofWithoutP
+     clientSig   = HMAC(storedKey, authMessage)
+     clientProvided = BASE64_DECODE(p)
+     serverStoredKey = clientProvided XOR clientSig
+     reComputedStoredKey = HASH(serverStoredKey)
+     验证 reComputedStoredKey == storedKey (constant-time compare) ✓
+  4. Server → Client: serverSignature = HMAC(serverKey, authMessage)
+     放在 CONNACK authenticationData = "v=" + BASE64(serverSignature)
+```
+
+### 17.6 配置项
+
+```yaml
+broker:
+  scram:
+    enable: true                           # 是否启用 SCRAM 增强认证
+    supportedMechanisms:                   # 支持的机制列表
+      - "SCRAM-SHA-1"
+      - "SCRAM-SHA-256"
+      - "SCRAM-SHA-512"
+    iterations: 4096                       # PBKDF2 迭代次数
+    saltLength: 16                         # 盐长度（字节）
+    authTimeoutSec: 30                     # 认证超时时间（秒）
+    maxAttempts: 3                         # 最大尝试次数
+```
+
+### 17.7 Channel 属性传递
+
+SCRAM 认证是**跨报文有状态**的，通过 Netty Channel Attribute 在各 Ctrl 间传递状态：
+
+| AttributeKey | 类型 | 创建位置 | 消费位置 | 用途 |
+|---|---|---|---|---|
+| `SCRAM_STATE_KEY` | `ScramState` | `ConnectCtrl` | `AuthCtrl` | nonce、phase、credentials 等会话状态 |
+| `AUTH_PENDING_KEY` | `Boolean` | `ConnectCtrl` | `AuthCtrl` / `ConnectCtrl` | 标记当前连接是否处于认证中 |
+| `PENDING_CLIENT_ID_KEY` | `String` | `ConnectCtrl` | `AuthCtrl` | 保存 clientId 供后续使用 |
+| `CONNECT_MESSAGE_KEY` | `MqttConnectMessage` | `ConnectCtrl` | `AuthCtrl` | 认证完成后复用 CONNECT 消息 |
+| `CONNECT_HANDLER_KEY` | `ConnectHandler` | `ConnectCtrl` | `AuthCtrl` | 认证完成后调用完整连接建立流程 |
+| `CONNACK_AUTH_PROPS_KEY` | `MqttProperties` | `AuthCtrl` | `Mqtt_5_connect` | 认证成功后存放 authenticationMethod + authenticationData |
+
+### 17.8 关键设计决策
+
+| 决策 | 原因 |
+|------|------|
+| 认证成功直接发 CONNACK，不发 AUTH(Success) | MQTT 5 规范：AUTH(Success) 仅用于 re-auth，初始认证应直接 CONNACK |
+| server-signature 放在 CONNACK 的 authenticationData 里 | 与 EMQX 等主流 Broker 行为一致，客户端 mqtt.js 能正确处理 |
+| storedKey 比对使用 constant-time compare | 防止时序侧信道攻击 |
+| ScramServer.parseKv() 用 HashMap 解析 key=value 对 | 避免手工 split 出错 |
+| 默认内存存储（DefaultScramPasswordVerifier） | 可替换为数据库实现，支持多节点共享 |
+| SCRAM 算法日志默认 debug 级别 | 生产环境不打印敏感算法中间态，排查时可临时开启 |

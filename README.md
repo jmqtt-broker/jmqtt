@@ -16,6 +16,7 @@
 - ✅ 内置 H2 文件数据库持久化（无需外部 DB）
 - ✅ QoS 0 / 1 / 2 完整消息流程（含幂等处理）
 - ✅ MQTT 5 Receive Maximum 双向独立配额管理
+- ✅ MQTT 5 Enhanced Authentication — SCRAM-SHA-1 / SCRAM-SHA-256 / SCRAM-SHA-512
 - ✅ 遗嘱消息 (Will Message)、保留消息 (Retain Message)、离线消息
 - ✅ 基于 Netty HashedWheelTimer 的定时调度模块
 - ✅ 全链路 Virtual Thread（Java 21）

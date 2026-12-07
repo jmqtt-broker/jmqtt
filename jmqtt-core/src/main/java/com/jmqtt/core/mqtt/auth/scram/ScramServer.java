@@ -3,6 +3,8 @@ package com.jmqtt.core.mqtt.auth.scram;
 import lombok.extern.slf4j.Slf4j;
 
 import javax.crypto.Mac;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
@@ -22,10 +24,6 @@ public class ScramServer {
     public ScramServer(ScramMechanism mechanism) {
         this.mechanism = mechanism;
         this.secureRandom = new SecureRandom();
-    }
-
-    public ScramMechanism getMechanism() {
-        return mechanism;
     }
 
     public String generateNonce(int length) {
@@ -202,8 +200,8 @@ public class ScramServer {
                                                 byte[] salt, int iterations) {
         try {
             String algorithm = "PBKDF2WithHmac" + mechanism.getJavaAlgorithm().replace("-", "");
-            javax.crypto.SecretKeyFactory factory = javax.crypto.SecretKeyFactory.getInstance(algorithm);
-            javax.crypto.spec.PBEKeySpec spec = new javax.crypto.spec.PBEKeySpec(
+            SecretKeyFactory factory = SecretKeyFactory.getInstance(algorithm);
+            PBEKeySpec spec = new PBEKeySpec(
                     new String(password, StandardCharsets.UTF_8).toCharArray(), salt,
                     iterations, mechanism.hash(new byte[0]).length * 8);
             return factory.generateSecret(spec).getEncoded();

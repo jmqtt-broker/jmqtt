@@ -2,6 +2,7 @@ package com.jmqtt.core.mqtt.control;
 
 import com.jmqtt.core.cluster.ClusterConfig;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
+import com.jmqtt.core.mqtt.auth.scram.AuthCode;
 import com.jmqtt.core.mqtt.auth.scram.ScramMechanism;
 import com.jmqtt.core.mqtt.auth.scram.ScramServer;
 import com.jmqtt.core.mqtt.auth.scram.ScramState;
@@ -97,11 +98,18 @@ public class AuthCtrl extends BaseCtrl {
         }
 
         try {
-            switch (reasonCode) {
-                case 0x18 -> handleContinue(ctx, state, authData);
-                case 0x19 -> handleReAuthenticate(ctx, state, authData);
+            AuthCode authCode = AuthCode.fromCode(reasonCode);
+            if (authCode == null) {
+                log.warn("Unexpected AUTH reason code: {}", reasonCode);
+                ctx.writeAndFlush(MessageUtil.getDisconnectMessage((byte) 0x82));
+                ctx.close();
+                return;
+            }
+            switch (authCode) {
+                case CONTINUE -> handleContinue(ctx, state, authData);
+                case RE_AUTHENTICATE -> handleReAuthenticate(ctx, state, authData);
                 default -> {
-                    log.warn("Unexpected AUTH reason code: {}", reasonCode);
+                    log.warn("AUTH {} not handled in enhanced auth context", authCode);
                     ctx.writeAndFlush(MessageUtil.getDisconnectMessage((byte) 0x82));
                     ctx.close();
                 }
@@ -178,7 +186,7 @@ public class AuthCtrl extends BaseCtrl {
         String serverFirstMessage = scramServer.handleClientFirst(newState, credentials);
         byte[] responseData = serverFirstMessage.getBytes(java.nio.charset.StandardCharsets.UTF_8);
         ctx.channel().attr(SCRAM_STATE_KEY).set(newState);
-        ctx.writeAndFlush(MessageUtil.getAuthMessage((byte) 0x18, mechanism.getName(), responseData));
+        ctx.writeAndFlush(MessageUtil.getAuthMessage(AuthCode.CONTINUE.getReasonCode(), mechanism.getName(), responseData));
     }
 
 }

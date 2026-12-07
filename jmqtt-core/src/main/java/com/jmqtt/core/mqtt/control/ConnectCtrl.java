@@ -3,6 +3,7 @@ package com.jmqtt.core.mqtt.control;
 import com.jmqtt.core.cluster.ClusterConfig;
 import com.jmqtt.core.exception.ConnectException;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
+import com.jmqtt.core.mqtt.auth.scram.AuthCode;
 import com.jmqtt.core.mqtt.auth.scram.ScramMechanism;
 import com.jmqtt.core.mqtt.auth.scram.ScramServer;
 import com.jmqtt.core.mqtt.auth.scram.ScramState;
@@ -202,7 +203,7 @@ public class ConnectCtrl extends BaseCtrl {
             ctx.channel().attr(AuthCtrl.CONNECT_HANDLER_KEY).set(handler);
 
             byte[] responseData = serverFirstMessage.getBytes(StandardCharsets.UTF_8);
-            ctx.writeAndFlush(MessageUtil.getAuthMessage((byte) 0x18, mechanism.getName(), responseData));
+            ctx.writeAndFlush(MessageUtil.getAuthMessage(AuthCode.CONTINUE.getReasonCode(), mechanism.getName(), responseData));
             log.info("Enhanced SCRAM auth started for clientId={}, mechanism={}, user={}",
                     clientId, mechanism.getName(), state.getUsername());
         } catch (Exception e) {
