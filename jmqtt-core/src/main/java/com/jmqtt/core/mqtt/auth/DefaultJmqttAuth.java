@@ -8,6 +8,8 @@ import com.jmqtt.core.mqtt.config.ScramConfig;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
+import java.security.SecureRandom;
+import java.util.Base64;
 import java.util.List;
 
 @Slf4j
@@ -17,12 +19,6 @@ public class DefaultJmqttAuth implements JmqttAuth {
     private final DefaultScramPasswordVerifier scramVerifier;
     private final ScramConfig scramConfig;
     private boolean scramEnabled;
-
-    public DefaultJmqttAuth() {
-        this.scramVerifier = null;
-        this.scramConfig = null;
-        this.scramEnabled = false;
-    }
 
     public DefaultJmqttAuth(BrokerConfig brokerConfig) {
         this.scramConfig = brokerConfig.getScram();
@@ -35,7 +31,7 @@ public class DefaultJmqttAuth implements JmqttAuth {
                         ScramMechanism mechanism = ScramMechanism.fromName(mechName);
                         if (mechanism == null) continue;
                         byte[] salt = new byte[this.scramConfig.getSaltLength()];
-                        new java.security.SecureRandom().nextBytes(salt);
+                        new SecureRandom().nextBytes(salt);
                         scramVerifier.registerUser(
                                 brokerConfig.getUser(),
                                 brokerConfig.getPassword(),
@@ -46,8 +42,8 @@ public class DefaultJmqttAuth implements JmqttAuth {
                         ScramPasswordVerifier.ScramCredentials cred = scramVerifier.getCredentials(brokerConfig.getUser(), mechanism);
                         log.info("[SCRAM] registered user='{}' mechanism='{}' iterations={} salt={} storedKey={}",
                                 brokerConfig.getUser(), mechanism.getName(), this.scramConfig.getIterations(),
-                                java.util.Base64.getEncoder().encodeToString(salt),
-                                cred != null ? java.util.Base64.getEncoder().encodeToString(cred.storedKey()) : "null");
+                                Base64.getEncoder().encodeToString(salt),
+                                cred != null ? Base64.getEncoder().encodeToString(cred.storedKey()) : "null");
                     }
                 } catch (Exception e) {
                     log.error("Failed to initialize SCRAM verifier", e);

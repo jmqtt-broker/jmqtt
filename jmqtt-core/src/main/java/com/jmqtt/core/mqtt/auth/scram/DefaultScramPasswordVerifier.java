@@ -41,12 +41,6 @@ public class DefaultScramPasswordVerifier implements ScramPasswordVerifier {
         return credentialsCache.get(key(username, mechanism));
     }
 
-    public ScramCredentials getCredentials(String username) {
-        return credentialsCache.values().stream()
-                .findFirst()
-                .orElse(null);
-    }
-
     public boolean hasUser(String username, ScramMechanism mechanism) {
         return credentialsCache.containsKey(key(username, mechanism));
     }
