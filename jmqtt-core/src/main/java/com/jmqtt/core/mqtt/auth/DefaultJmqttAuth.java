@@ -5,11 +5,13 @@ import com.jmqtt.core.mqtt.auth.scram.ScramMechanism;
 import com.jmqtt.core.mqtt.auth.scram.ScramPasswordVerifier;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.mqtt.config.ScramConfig;
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.List;
 
 @Slf4j
+@Getter
 public class DefaultJmqttAuth implements JmqttAuth {
 
     private final DefaultScramPasswordVerifier scramVerifier;
@@ -22,12 +24,12 @@ public class DefaultJmqttAuth implements JmqttAuth {
         this.scramEnabled = false;
     }
 
-    public DefaultJmqttAuth(BrokerConfig brokerConfig, ScramConfig scramConfig) {
-        this.scramConfig = scramConfig != null ? scramConfig : new ScramConfig();
+    public DefaultJmqttAuth(BrokerConfig brokerConfig) {
+        this.scramConfig = brokerConfig.getScram();
         this.scramEnabled = Boolean.TRUE.equals(this.scramConfig.getEnable());
         if (this.scramEnabled) {
             this.scramVerifier = new DefaultScramPasswordVerifier();
-            if (brokerConfig != null && brokerConfig.getUser() != null) {
+            if (brokerConfig.getUser() != null) {
                 try {
                     ScramMechanism mechanism = ScramMechanism.SCRAM_SHA_256;
                     byte[] salt = new byte[this.scramConfig.getSaltLength()];
@@ -47,18 +49,6 @@ public class DefaultJmqttAuth implements JmqttAuth {
         } else {
             this.scramVerifier = null;
         }
-    }
-
-    public boolean isScramEnabled() {
-        return scramEnabled;
-    }
-
-    public ScramConfig getScramConfig() {
-        return scramConfig;
-    }
-
-    public DefaultScramPasswordVerifier getDefaultScramVerifier() {
-        return scramVerifier;
     }
 
     @Override

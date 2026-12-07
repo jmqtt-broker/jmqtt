@@ -11,7 +11,7 @@ import java.util.List;
 @NoArgsConstructor
 public class ScramConfig {
 
-    private Boolean enable = false;
+    private Boolean enable = true;
 
     private List<String> supportedMechanisms = List.of("SCRAM-SHA-256", "SCRAM-SHA-512");
 

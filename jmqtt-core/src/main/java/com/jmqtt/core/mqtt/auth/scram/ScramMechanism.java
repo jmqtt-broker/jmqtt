@@ -1,8 +1,11 @@
 package com.jmqtt.core.mqtt.auth.scram;
 
+import lombok.Getter;
+
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
+@Getter
 public enum ScramMechanism {
 
     SCRAM_SHA_1("SCRAM-SHA-1", "SHA-1"),
@@ -15,14 +18,6 @@ public enum ScramMechanism {
     ScramMechanism(String name, String javaAlgorithm) {
         this.name = name;
         this.javaAlgorithm = javaAlgorithm;
-    }
-
-    public String getName() {
-        return name;
-    }
-
-    public String getJavaAlgorithm() {
-        return javaAlgorithm;
     }
 
     public static ScramMechanism fromName(String name) {

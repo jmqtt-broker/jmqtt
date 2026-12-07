@@ -137,12 +137,18 @@ public class AuthCtrl extends BaseCtrl {
         ScramMechanism mechanism = state.getMechanism();
         ScramServer scramServer = new ScramServer(mechanism);
         ScramState newState = scramServer.parseClientFirstMessage(
-                new String(authData, java.nio.charset.StandardCharsets.UTF_8),
-                scramConfig.getIterations(),
-                scramConfig.getSaltLength()
-        );
+                new String(authData, java.nio.charset.StandardCharsets.UTF_8));
         newState.setClientId(state.getClientId());
-        String serverFirstMessage = scramServer.handleClientFirst(newState);
+
+        ScramPasswordVerifier verifier = jmqttAuth.getScramVerifier();
+        ScramPasswordVerifier.ScramCredentials credentials = verifier.getCredentials(newState.getUsername());
+        if (credentials == null) {
+            ctx.writeAndFlush(MessageUtil.getDisconnectMessage((byte) 0x86));
+            ctx.close();
+            return;
+        }
+
+        String serverFirstMessage = scramServer.handleClientFirst(newState, credentials);
         byte[] responseData = serverFirstMessage.getBytes(java.nio.charset.StandardCharsets.UTF_8);
         ctx.channel().attr(SCRAM_STATE_KEY).set(newState);
         ctx.writeAndFlush(MessageUtil.getAuthMessage((byte) 0x18, mechanism.getName(), responseData));

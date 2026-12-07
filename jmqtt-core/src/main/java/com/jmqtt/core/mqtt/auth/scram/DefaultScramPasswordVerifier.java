@@ -18,11 +18,12 @@ public class DefaultScramPasswordVerifier implements ScramPasswordVerifier {
         byte[] clientKey = ScramServer.computeClientKey(mechanism, saltedPassword);
         byte[] storedKey = ScramServer.computeStoredKey(mechanism, clientKey);
         byte[] serverKey = ScramServer.computeServerKey(mechanism, saltedPassword);
-        credentialsCache.put(username, new ScramCredentials(saltedPassword, serverKey, storedKey));
+        credentialsCache.put(username, new ScramCredentials(salt, iterations, saltedPassword, serverKey, storedKey));
     }
 
-    public void registerUser(String username, byte[] saltedPassword, byte[] serverKey, byte[] storedKey) {
-        credentialsCache.put(username, new ScramCredentials(saltedPassword, serverKey, storedKey));
+    public void registerUser(String username, byte[] salt, int iterations,
+                             byte[] saltedPassword, byte[] serverKey, byte[] storedKey) {
+        credentialsCache.put(username, new ScramCredentials(salt, iterations, saltedPassword, serverKey, storedKey));
     }
 
     public void removeUser(String username) {

@@ -6,6 +6,7 @@ import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.auth.scram.ScramMechanism;
 import com.jmqtt.core.mqtt.auth.scram.ScramServer;
 import com.jmqtt.core.mqtt.auth.scram.ScramState;
+import com.jmqtt.core.mqtt.auth.scram.ScramPasswordVerifier;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.mqtt.config.ScramConfig;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
@@ -14,6 +15,7 @@ import com.jmqtt.core.mqtt.control.handler.ConnectHandler;
 import com.jmqtt.core.mqtt.control.handler.Mqtt_3_4_connect;
 import com.jmqtt.core.mqtt.control.handler.Mqtt_5_connect;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
+import com.jmqtt.core.mqtt.helper.Reason;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
@@ -164,7 +166,7 @@ public class ConnectCtrl extends BaseCtrl {
 
         if (authData == null) {
             log.warn("Missing auth data in CONNECT for enhanced auth, clientId={}", clientId);
-            ctx.writeAndFlush(MessageUtil.getDisconnectMessage((byte) 0x82));
+            ctx.writeAndFlush(MessageUtil.getDisconnectMessage(Reason.PROTOCOL_ERROR));
             ctx.close();
             return;
         }
@@ -172,10 +174,26 @@ public class ConnectCtrl extends BaseCtrl {
         try {
             ScramServer scramServer = new ScramServer(mechanism);
             String clientFirstMessage = new String(authData, StandardCharsets.UTF_8);
-            ScramState state = scramServer.parseClientFirstMessage(
-                    clientFirstMessage, scramConfig.getIterations(), scramConfig.getSaltLength());
+            ScramState state = scramServer.parseClientFirstMessage(clientFirstMessage);
             state.setClientId(clientId);
-            String serverFirstMessage = scramServer.handleClientFirst(state);
+
+            ScramPasswordVerifier verifier = jmqttAuth.getScramVerifier();
+            if (verifier == null) {
+                log.warn("SCRAM verifier not available, clientId={}", clientId);
+                ctx.writeAndFlush(MessageUtil.getDisconnectMessage(Reason.PROTOCOL_ERROR));
+                ctx.close();
+                return;
+            }
+            ScramPasswordVerifier.ScramCredentials credentials = verifier.getCredentials(state.getUsername());
+            if (credentials == null) {
+                log.warn("User not found in SCRAM verifier: {}", state.getUsername());
+                ctx.writeAndFlush(MessageUtil.getConnectAckMessage(
+                        MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USERNAME_OR_PASSWORD, false, null))
+                        .addListener(future -> { if (future.isDone()) ctx.close(); });
+                return;
+            }
+
+            String serverFirstMessage = scramServer.handleClientFirst(state, credentials);
 
             ctx.channel().attr(AuthCtrl.SCRAM_STATE_KEY).set(state);
             ctx.channel().attr(AuthCtrl.AUTH_PENDING_KEY).set(true);
@@ -183,10 +201,11 @@ public class ConnectCtrl extends BaseCtrl {
 
             byte[] responseData = serverFirstMessage.getBytes(StandardCharsets.UTF_8);
             ctx.writeAndFlush(MessageUtil.getAuthMessage((byte) 0x18, mechanism.getName(), responseData));
-            log.info("Enhanced SCRAM auth started for clientId={}, mechanism={}", clientId, mechanism.getName());
+            log.info("Enhanced SCRAM auth started for clientId={}, mechanism={}, user={}",
+                    clientId, mechanism.getName(), state.getUsername());
         } catch (Exception e) {
             log.warn("Failed to start enhanced auth, clientId={}, error={}", clientId, e.getMessage());
-            ctx.writeAndFlush(MessageUtil.getDisconnectMessage((byte) 0x82));
+            ctx.writeAndFlush(MessageUtil.getDisconnectMessage(Reason.PROTOCOL_ERROR));
             ctx.close();
         }
     }

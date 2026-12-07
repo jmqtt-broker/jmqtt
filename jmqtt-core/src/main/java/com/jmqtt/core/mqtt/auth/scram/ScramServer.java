@@ -31,27 +31,17 @@ public class ScramServer {
         return Base64.getEncoder().withoutPadding().encodeToString(bytes);
     }
 
-    public byte[] generateRandomBytes(int length) {
-        byte[] bytes = new byte[length];
-        secureRandom.nextBytes(bytes);
-        return bytes;
-    }
-
-    public String buildServerFirstMessage(String combinedNonce, byte[] salt, int iterations) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("r=").append(combinedNonce);
-        sb.append(",s=").append(Base64.getEncoder().encodeToString(salt));
-        sb.append(",i=").append(iterations);
-        return sb.toString();
-    }
-
-    public ScramState parseClientFirstMessage(String clientFirstMessageRaw, int iterations, int saltLength) {
-        int commaIdx = clientFirstMessageRaw.indexOf(',');
-        if (commaIdx < 0) {
+    public ScramState parseClientFirstMessage(String clientFirstMessageRaw) {
+        int firstComma = clientFirstMessageRaw.indexOf(',');
+        if (firstComma < 0) {
             throw new IllegalArgumentException("invalid client first message: no comma");
         }
-        String gs2Header = clientFirstMessageRaw.substring(0, commaIdx);
-        String bare = clientFirstMessageRaw.substring(commaIdx + 1);
+        int secondComma = clientFirstMessageRaw.indexOf(',', firstComma + 1);
+        if (secondComma < 0) {
+            throw new IllegalArgumentException("invalid client first message: only one comma");
+        }
+        String gs2Header = clientFirstMessageRaw.substring(0, secondComma + 1);
+        String bare = clientFirstMessageRaw.substring(secondComma + 1);
 
         Map<String, String> kv = parseKv(bare);
         String n = kv.get("n");
@@ -67,8 +57,6 @@ public class ScramServer {
                 .clientNonce(r)
                 .clientFirstMessageBare(bare)
                 .clientFirstMessageRaw(clientFirstMessageRaw)
-                .iterations(iterations)
-                .saltLength(saltLength)
                 .startTime(System.currentTimeMillis())
                 .attempts(0)
                 .phase(ScramState.Phase.EXPECT_CLIENT_PROOF)
@@ -76,15 +64,23 @@ public class ScramServer {
         return state;
     }
 
-    public String handleClientFirst(ScramState state) {
-        byte[] salt = generateRandomBytes(state.getSaltLength());
-        state.setSalt(salt);
+    public String handleClientFirst(ScramState state, ScramPasswordVerifier.ScramCredentials credentials) {
         String serverNonce = generateNonce(24);
         state.setServerNonce(serverNonce);
         String combinedNonce = state.getClientNonce() + serverNonce;
-        String serverFirstMessage = buildServerFirstMessage(combinedNonce, salt, state.getIterations());
+        state.setSalt(credentials.salt());
+        state.setIterations(credentials.iterations());
+        String serverFirstMessage = buildServerFirstMessage(combinedNonce, credentials.salt(), credentials.iterations());
         state.setServerFirstMessage(serverFirstMessage);
         return serverFirstMessage;
+    }
+
+    private String buildServerFirstMessage(String combinedNonce, byte[] salt, int iterations) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("r=").append(combinedNonce);
+        sb.append(",s=").append(Base64.getEncoder().encodeToString(salt));
+        sb.append(",i=").append(iterations);
+        return sb.toString();
     }
 
     public String handleClientProof(ScramState state, String clientProofRaw,

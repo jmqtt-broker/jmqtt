@@ -69,7 +69,7 @@ public class JmqttBroker {
         this.sessionStore = new LocalSessionStore(this.subscriptionMatcher, this.jmqttConfig.getBroker().getMaxOfflineMsgNum());
         this.messageStore = new LocalMessageStore();
         // 初始化认证器
-        this.jmqttAuth = new DefaultJmqttAuth(this.jmqttConfig.getBroker(), this.jmqttConfig.getBroker().getScram());
+        this.jmqttAuth = new DefaultJmqttAuth(this.jmqttConfig.getBroker());
         // 初始化消息分发器
         this.messageDispatcher = new MessageDispatcher(this.sessionStore, this.messageStore, this.subscriptionMatcher);
         RetainDispatcher.init(this.messageStore, this.messageDispatcher);
