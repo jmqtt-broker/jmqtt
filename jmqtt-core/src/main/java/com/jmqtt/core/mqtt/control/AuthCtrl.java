@@ -8,6 +8,7 @@ import com.jmqtt.core.mqtt.config.ScramConfig;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
 import com.jmqtt.core.mqtt.control.handler.ConnectHandler;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
+import com.jmqtt.core.mqtt.helper.Reason;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
@@ -16,6 +17,8 @@ import com.jmqtt.core.netty.helper.ChannelUtil;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.mqtt.*;
 import lombok.extern.slf4j.Slf4j;
+
+import java.nio.charset.StandardCharsets;
 
 @Slf4j
 public class AuthCtrl extends BaseCtrl {
@@ -35,7 +38,7 @@ public class AuthCtrl extends BaseCtrl {
         Boolean authPending = ctx.channel().attr(ChannelUtil.AUTH_PENDING_KEY).get();
         if (authPending == null || !authPending) {
             log.warn("AUTH received without pending auth, remoteAddr={}", ctx.channel().remoteAddress());
-            ctx.writeAndFlush(MessageUtil.getDisconnectMessage((byte) 0x82));
+            ctx.writeAndFlush(MessageUtil.getDisconnectMessage(Reason.PROTOCOL_ERROR));
             ctx.close();
             return;
         }
@@ -45,14 +48,14 @@ public class AuthCtrl extends BaseCtrl {
                 || state.getPhase() == ScramState.Phase.AUTHENTICATED) {
             log.warn("AUTH received but ScramState is invalid, phase={}, remoteAddr={}",
                     state != null ? state.getPhase() : "null", ctx.channel().remoteAddress());
-            ctx.writeAndFlush(MessageUtil.getDisconnectMessage((byte) 0x82));
+            ctx.writeAndFlush(MessageUtil.getDisconnectMessage(Reason.PROTOCOL_ERROR));
             ctx.close();
             return;
         }
 
         if (state.isExpired(scramConfig.getAuthTimeoutSec())) {
             log.warn("SCRAM auth timeout, clientId={}", state.getClientId());
-            ctx.writeAndFlush(MessageUtil.getDisconnectMessage((byte) 0x82));
+            ctx.writeAndFlush(MessageUtil.getDisconnectMessage(Reason.PROTOCOL_ERROR));
             ctx.close();
             return;
         }
@@ -62,7 +65,7 @@ public class AuthCtrl extends BaseCtrl {
         byte reasonCode = variableHeader.reasonCode();
         MqttProperties properties = variableHeader.properties();
         if (properties == null) {
-            ctx.writeAndFlush(MessageUtil.getDisconnectMessage((byte) 0x82));
+            ctx.writeAndFlush(MessageUtil.getDisconnectMessage(Reason.PROTOCOL_ERROR));
             ctx.close();
             return;
         }
@@ -79,7 +82,7 @@ public class AuthCtrl extends BaseCtrl {
 
         if (authMethod == null || !authMethod.equals(state.getMechanism().getName())) {
             log.warn("AUTH method mismatch, expected={}, got={}", state.getMechanism().getName(), authMethod);
-            ctx.writeAndFlush(MessageUtil.getDisconnectMessage((byte) 0x8C));
+            ctx.writeAndFlush(MessageUtil.getDisconnectMessage(Reason.BAD_AUTHENTICATION_METHOD));
             ctx.close();
             return;
         }
@@ -88,7 +91,7 @@ public class AuthCtrl extends BaseCtrl {
             AuthCode authCode = AuthCode.fromCode(reasonCode);
             if (authCode == null) {
                 log.warn("Unexpected AUTH reason code: {}", reasonCode);
-                ctx.writeAndFlush(MessageUtil.getDisconnectMessage((byte) 0x82));
+                ctx.writeAndFlush(MessageUtil.getDisconnectMessage(Reason.PROTOCOL_ERROR));
                 ctx.close();
                 return;
             }
@@ -97,14 +100,14 @@ public class AuthCtrl extends BaseCtrl {
                 case RE_AUTHENTICATE -> handleReAuthenticate(ctx, state, authData);
                 default -> {
                     log.warn("AUTH {} not handled in enhanced auth context", authCode);
-                    ctx.writeAndFlush(MessageUtil.getDisconnectMessage((byte) 0x82));
+                    ctx.writeAndFlush(MessageUtil.getDisconnectMessage(Reason.PROTOCOL_ERROR));
                     ctx.close();
                 }
             }
         } catch (Exception e) {
             log.warn("SCRAM auth failed: {}, clientId={}", e.getMessage(), state.getClientId());
             state.markFailed();
-            ctx.writeAndFlush(MessageUtil.getDisconnectMessage((byte) 0x86));
+            ctx.writeAndFlush(MessageUtil.getDisconnectMessage(Reason.BAD_USER_NAME_OR_PASSWORD));
             ctx.close();
         }
     }
@@ -159,19 +162,19 @@ public class AuthCtrl extends BaseCtrl {
         ScramMechanism mechanism = state.getMechanism();
         ScramServer scramServer = new ScramServer(mechanism);
         ScramState newState = scramServer.parseClientFirstMessage(
-                new String(authData, java.nio.charset.StandardCharsets.UTF_8));
+                new String(authData, StandardCharsets.UTF_8));
         newState.setClientId(state.getClientId());
 
         ScramPasswordVerifier verifier = jmqttAuth.getScramVerifier();
         ScramPasswordVerifier.ScramCredentials credentials = verifier.getCredentials(newState.getUsername(), mechanism);
         if (credentials == null) {
-            ctx.writeAndFlush(MessageUtil.getDisconnectMessage((byte) 0x86));
+            ctx.writeAndFlush(MessageUtil.getDisconnectMessage(Reason.BAD_USER_NAME_OR_PASSWORD));
             ctx.close();
             return;
         }
 
         String serverFirstMessage = scramServer.handleClientFirst(newState, credentials);
-        byte[] responseData = serverFirstMessage.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] responseData = serverFirstMessage.getBytes(StandardCharsets.UTF_8);
         ctx.channel().attr(ChannelUtil.SCRAM_STATE_KEY).set(newState);
         ctx.writeAndFlush(MessageUtil.getAuthMessage(AuthCode.CONTINUE.getReasonCode(), mechanism.getName(), responseData));
     }
