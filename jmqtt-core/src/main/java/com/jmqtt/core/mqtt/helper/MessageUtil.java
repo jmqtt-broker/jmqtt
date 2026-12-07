@@ -216,6 +216,22 @@ public class MessageUtil {
         return new MqttConnAckMessage(fixedHeader, variableHeader);
     }
 
+    public static MqttMessage getAuthMessage(byte reasonCode, String authMethod, byte[] authData) {
+        MqttFixedHeader fixedHeader = new MqttFixedHeader(MqttMessageType.AUTH, false, MqttQoS.AT_MOST_ONCE, false, 0);
+        MqttProperties properties = new MqttProperties();
+        if (StrUtil.isNotBlank(authMethod)) {
+            properties.add(new MqttProperties.StringProperty(
+                    MqttProperties.MqttPropertyType.AUTHENTICATION_METHOD.value(), authMethod));
+        }
+        if (authData != null && authData.length > 0) {
+            properties.add(new MqttProperties.BinaryProperty(
+                    MqttProperties.MqttPropertyType.AUTHENTICATION_DATA.value(), authData));
+        }
+        MqttReasonCodeAndPropertiesVariableHeader variableHeader =
+                new MqttReasonCodeAndPropertiesVariableHeader(reasonCode, properties);
+        return new MqttMessage(fixedHeader, variableHeader);
+    }
+
     public static MqttMessage getDisconnectMessage(byte reasonCode) {
         MqttFixedHeader fixedHeader = new MqttFixedHeader(MqttMessageType.DISCONNECT, false, MqttQoS.AT_MOST_ONCE, false, 0);
         MqttReasonCodeAndPropertiesVariableHeader variableHeader = new MqttReasonCodeAndPropertiesVariableHeader(reasonCode, null);

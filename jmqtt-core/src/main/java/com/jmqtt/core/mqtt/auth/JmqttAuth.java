@@ -1,5 +1,9 @@
 package com.jmqtt.core.mqtt.auth;
 
+import com.jmqtt.core.mqtt.auth.scram.ScramPasswordVerifier;
+
+import java.util.List;
+
 /**
  * Connect permission manager
  */
@@ -76,5 +80,13 @@ public interface JmqttAuth {
      */
     default boolean subscribeVerify(String clientId,String topic) {
         return true;
+    }
+
+    default List<String> supportedEnhancedAuthMethods() {
+        return List.of();
+    }
+
+    default ScramPasswordVerifier getScramVerifier() {
+        return null;
     }
 }

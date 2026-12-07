@@ -3,12 +3,16 @@ package com.jmqtt.core.mqtt.control;
 import com.jmqtt.core.cluster.ClusterConfig;
 import com.jmqtt.core.exception.ConnectException;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
+import com.jmqtt.core.mqtt.auth.scram.ScramMechanism;
+import com.jmqtt.core.mqtt.auth.scram.ScramServer;
+import com.jmqtt.core.mqtt.auth.scram.ScramState;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
+import com.jmqtt.core.mqtt.config.ScramConfig;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
+import com.jmqtt.core.mqtt.control.dispatcher.ReSendDispatcher;
 import com.jmqtt.core.mqtt.control.handler.ConnectHandler;
 import com.jmqtt.core.mqtt.control.handler.Mqtt_3_4_connect;
 import com.jmqtt.core.mqtt.control.handler.Mqtt_5_connect;
-import com.jmqtt.core.mqtt.control.dispatcher.ReSendDispatcher;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
@@ -19,6 +23,8 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.mqtt.*;
 import lombok.extern.slf4j.Slf4j;
 
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -32,9 +38,14 @@ public class ConnectCtrl extends BaseCtrl {
 
     private final Semaphore connectSemaphore;
 
-    public ConnectCtrl(JmqttAuth jmqttAuth, BrokerConfig brokerConfig, ClusterConfig clusterConfig, SessionStore sessionStore,
-                       MessageStore messageStore, SubscriptionMatcher subscriptionMatcher, MessageDispatcher messageDispatcher) {
+    private final ScramConfig scramConfig;
+
+    public ConnectCtrl(JmqttAuth jmqttAuth, BrokerConfig brokerConfig, ClusterConfig clusterConfig,
+                       ScramConfig scramConfig, SessionStore sessionStore,
+                       MessageStore messageStore, SubscriptionMatcher subscriptionMatcher,
+                       MessageDispatcher messageDispatcher) {
         super(jmqttAuth, brokerConfig, clusterConfig, sessionStore, messageStore, subscriptionMatcher, messageDispatcher);
+        this.scramConfig = scramConfig != null ? scramConfig : new ScramConfig();
         Mqtt_3_4_connect mqtt_3_4_connect = new Mqtt_3_4_connect(jmqttAuth, brokerConfig, clusterConfig, sessionStore, messageStore, subscriptionMatcher);
         Mqtt_5_connect mqtt_5_connect = new Mqtt_5_connect(jmqttAuth, brokerConfig, clusterConfig, sessionStore, messageStore, subscriptionMatcher);
         this.connectHandlerMap = Map.of(
@@ -78,6 +89,17 @@ public class ConnectCtrl extends BaseCtrl {
             if (handler == null) {
                 throw ConnectException.of(MqttConnectReturnCode.CONNECTION_REFUSED_UNACCEPTABLE_PROTOCOL_VERSION, "authentication failed! protocol version not supported.");
             }
+
+            if (mqttVersion == MqttVersion.MQTT_5.protocolLevel()) {
+                String authMethod = getAuthMethod(variableHeader.properties());
+                byte[] authData = getAuthData(variableHeader.properties());
+                if (authMethod != null) {
+                    handleEnhancedAuth(ctx, connectMessage, handler, authMethod, authData,
+                            clientId, remoteAddress);
+                    return;
+                }
+            }
+
             handler.versionVerify(mqttVersion)
                     .clientIdVerify(clientId)
                     .blackListVerify(remoteAddress, clientId)
@@ -110,8 +132,80 @@ public class ConnectCtrl extends BaseCtrl {
         }
     }
 
+    private void handleEnhancedAuth(ChannelHandlerContext ctx, MqttConnectMessage connectMessage,
+                                     ConnectHandler handler, String authMethod, byte[] authData,
+                                     String clientId, String remoteAddress) {
+        try {
+            handler.versionVerify(MqttVersion.MQTT_5.protocolLevel())
+                    .clientIdVerify(clientId)
+                    .blackListVerify(remoteAddress, clientId);
+        } catch (ConnectException e) {
+            ctx.writeAndFlush(MessageUtil.getConnectAckMessage(e.getReasonCode(), false, null))
+                    .addListener(future -> { if (future.isDone()) ctx.close(); });
+            return;
+        }
+
+        List<String> supportedMethods = jmqttAuth.supportedEnhancedAuthMethods();
+        if (supportedMethods == null || !supportedMethods.contains(authMethod)) {
+            log.warn("Unsupported auth method: {}, clientId={}", authMethod, clientId);
+            ctx.writeAndFlush(MessageUtil.getConnectAckMessage(
+                    MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USERNAME_OR_PASSWORD, false, null))
+                    .addListener(future -> { if (future.isDone()) ctx.close(); });
+            return;
+        }
+
+        ScramMechanism mechanism = ScramMechanism.fromName(authMethod);
+        if (mechanism == null) {
+            ctx.writeAndFlush(MessageUtil.getConnectAckMessage(
+                    MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USERNAME_OR_PASSWORD, false, null))
+                    .addListener(future -> { if (future.isDone()) ctx.close(); });
+            return;
+        }
+
+        if (authData == null) {
+            log.warn("Missing auth data in CONNECT for enhanced auth, clientId={}", clientId);
+            ctx.writeAndFlush(MessageUtil.getDisconnectMessage((byte) 0x82));
+            ctx.close();
+            return;
+        }
+
+        try {
+            ScramServer scramServer = new ScramServer(mechanism);
+            String clientFirstMessage = new String(authData, StandardCharsets.UTF_8);
+            ScramState state = scramServer.parseClientFirstMessage(
+                    clientFirstMessage, scramConfig.getIterations(), scramConfig.getSaltLength());
+            state.setClientId(clientId);
+            String serverFirstMessage = scramServer.handleClientFirst(state);
+
+            ctx.channel().attr(AuthCtrl.SCRAM_STATE_KEY).set(state);
+            ctx.channel().attr(AuthCtrl.AUTH_PENDING_KEY).set(true);
+            ctx.channel().attr(AuthCtrl.PENDING_CLIENT_ID_KEY).set(clientId);
+
+            byte[] responseData = serverFirstMessage.getBytes(StandardCharsets.UTF_8);
+            ctx.writeAndFlush(MessageUtil.getAuthMessage((byte) 0x18, mechanism.getName(), responseData));
+            log.info("Enhanced SCRAM auth started for clientId={}, mechanism={}", clientId, mechanism.getName());
+        } catch (Exception e) {
+            log.warn("Failed to start enhanced auth, clientId={}, error={}", clientId, e.getMessage());
+            ctx.writeAndFlush(MessageUtil.getDisconnectMessage((byte) 0x82));
+            ctx.close();
+        }
+    }
+
+    private String getAuthMethod(MqttProperties properties) {
+        if (properties == null) return null;
+        MqttProperties.StringProperty prop = (MqttProperties.StringProperty) properties.getProperty(
+                MqttProperties.MqttPropertyType.AUTHENTICATION_METHOD.value());
+        return prop != null ? prop.value() : null;
+    }
+
+    private byte[] getAuthData(MqttProperties properties) {
+        if (properties == null) return null;
+        MqttProperties.BinaryProperty prop = (MqttProperties.BinaryProperty) properties.getProperty(
+                MqttProperties.MqttPropertyType.AUTHENTICATION_DATA.value());
+        return prop != null ? prop.value() : null;
+    }
+
     private void reconnectAndSendUnConfirmMessage(String clientId) {
         this.reSendMessageService.put(clientId);
     }
-
 }

@@ -69,7 +69,7 @@ public class JmqttBroker {
         this.sessionStore = new LocalSessionStore(this.subscriptionMatcher, this.jmqttConfig.getBroker().getMaxOfflineMsgNum());
         this.messageStore = new LocalMessageStore();
         // 初始化认证器
-        this.jmqttAuth = new DefaultJmqttAuth();
+        this.jmqttAuth = new DefaultJmqttAuth(this.jmqttConfig.getBroker(), this.jmqttConfig.getBroker().getScram());
         // 初始化消息分发器
         this.messageDispatcher = new MessageDispatcher(this.sessionStore, this.messageStore, this.subscriptionMatcher);
         RetainDispatcher.init(this.messageStore, this.messageDispatcher);
@@ -96,7 +96,12 @@ public class JmqttBroker {
     private void registerCtrl() {
         JmqttContext.registerCtrl(MqttMessageType.CONNECT,
                 new ConnectCtrl(this.jmqttAuth, this.jmqttConfig.getBroker(), this.jmqttConfig.getCluster(),
-                        this.sessionStore, this.messageStore, this.subscriptionMatcher, this.messageDispatcher));
+                        this.jmqttConfig.getBroker().getScram(), this.sessionStore, this.messageStore,
+                        this.subscriptionMatcher, this.messageDispatcher));
+        JmqttContext.registerCtrl(MqttMessageType.AUTH,
+                new AuthCtrl(this.jmqttAuth, this.jmqttConfig.getBroker(), this.jmqttConfig.getCluster(),
+                        this.jmqttConfig.getBroker().getScram(), this.sessionStore, this.messageStore,
+                        this.subscriptionMatcher, this.messageDispatcher));
         JmqttContext.registerCtrl(MqttMessageType.DISCONNECT, new DisconnectCtrl(this.jmqttAuth, this.jmqttConfig.getBroker(), this.jmqttConfig.getCluster(),
                 this.sessionStore, this.messageStore, this.subscriptionMatcher, this.messageDispatcher));
         JmqttContext.registerCtrl(MqttMessageType.PINGREQ, new PingCtrl(this.jmqttAuth, this.jmqttConfig.getBroker(), this.jmqttConfig.getCluster(),

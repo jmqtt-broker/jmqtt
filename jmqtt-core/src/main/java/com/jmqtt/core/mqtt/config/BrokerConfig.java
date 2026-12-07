@@ -52,4 +52,7 @@ public class BrokerConfig {
     // 延迟发布最大并发数，超过直接丢弃
     private Integer maxDelayPubConcurrency = 65535;
 
+    // SCRAM 增强认证配置
+    private ScramConfig scram = new ScramConfig();
+
 }
