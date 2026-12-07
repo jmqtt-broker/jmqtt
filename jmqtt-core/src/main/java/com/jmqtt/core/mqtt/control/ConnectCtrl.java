@@ -21,6 +21,7 @@ import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
 import com.jmqtt.core.netty.helper.ChannelHelper;
+import com.jmqtt.core.netty.helper.ChannelUtil;
 import com.jmqtt.core.netty.session.ClientManager;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.mqtt.*;
@@ -196,11 +197,11 @@ public class ConnectCtrl extends BaseCtrl {
 
             String serverFirstMessage = scramServer.handleClientFirst(state, credentials);
 
-            ctx.channel().attr(AuthCtrl.SCRAM_STATE_KEY).set(state);
-            ctx.channel().attr(AuthCtrl.AUTH_PENDING_KEY).set(true);
-            ctx.channel().attr(AuthCtrl.PENDING_CLIENT_ID_KEY).set(clientId);
-            ctx.channel().attr(AuthCtrl.CONNECT_MESSAGE_KEY).set(connectMessage);
-            ctx.channel().attr(AuthCtrl.CONNECT_HANDLER_KEY).set(handler);
+            ctx.channel().attr(ChannelUtil.SCRAM_STATE_KEY).set(state);
+            ctx.channel().attr(ChannelUtil.AUTH_PENDING_KEY).set(true);
+            ctx.channel().attr(ChannelUtil.PENDING_CLIENT_ID_KEY).set(clientId);
+            ctx.channel().attr(ChannelUtil.CONNECT_MESSAGE_KEY).set(connectMessage);
+            ctx.channel().attr(ChannelUtil.CONNECT_HANDLER_KEY).set(handler);
 
             byte[] responseData = serverFirstMessage.getBytes(StandardCharsets.UTF_8);
             ctx.writeAndFlush(MessageUtil.getAuthMessage(AuthCode.CONTINUE.getReasonCode(), mechanism.getName(), responseData));

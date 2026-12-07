@@ -2,11 +2,7 @@ package com.jmqtt.core.mqtt.control;
 
 import com.jmqtt.core.cluster.ClusterConfig;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
-import com.jmqtt.core.mqtt.auth.scram.AuthCode;
-import com.jmqtt.core.mqtt.auth.scram.ScramMechanism;
-import com.jmqtt.core.mqtt.auth.scram.ScramServer;
-import com.jmqtt.core.mqtt.auth.scram.ScramState;
-import com.jmqtt.core.mqtt.auth.scram.ScramPasswordVerifier;
+import com.jmqtt.core.mqtt.auth.scram.*;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.mqtt.config.ScramConfig;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
@@ -16,22 +12,13 @@ import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
 import com.jmqtt.core.netty.helper.ChannelHelper;
-import com.jmqtt.core.netty.session.ClientManager;
+import com.jmqtt.core.netty.helper.ChannelUtil;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.mqtt.*;
-import io.netty.util.AttributeKey;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 public class AuthCtrl extends BaseCtrl {
-
-    public static final AttributeKey<ScramState> SCRAM_STATE_KEY = AttributeKey.valueOf("jmqtt.scram.state");
-    public static final AttributeKey<String> PENDING_CLIENT_ID_KEY = AttributeKey.valueOf("jmqtt.pending.clientId");
-    public static final AttributeKey<Boolean> AUTH_PENDING_KEY = AttributeKey.valueOf("jmqtt.auth.pending");
-    public static final AttributeKey<MqttVersion> AUTH_MQTT_VERSION_KEY = AttributeKey.valueOf("jmqtt.auth.mqtt.version");
-    public static final AttributeKey<MqttConnectMessage> CONNECT_MESSAGE_KEY = AttributeKey.valueOf("jmqtt.connect.message");
-    public static final AttributeKey<ConnectHandler> CONNECT_HANDLER_KEY = AttributeKey.valueOf("jmqtt.connect.handler");
-    public static final AttributeKey<MqttProperties> CONNACK_AUTH_PROPS_KEY = AttributeKey.valueOf("jmqtt.connack.auth.props");
 
     private final ScramConfig scramConfig;
 
@@ -45,7 +32,7 @@ public class AuthCtrl extends BaseCtrl {
 
     @Override
     public void processCtrl(ChannelHandlerContext ctx, MqttMessage mqttMessage) {
-        Boolean authPending = ctx.channel().attr(AUTH_PENDING_KEY).get();
+        Boolean authPending = ctx.channel().attr(ChannelUtil.AUTH_PENDING_KEY).get();
         if (authPending == null || !authPending) {
             log.warn("AUTH received without pending auth, remoteAddr={}", ctx.channel().remoteAddress());
             ctx.writeAndFlush(MessageUtil.getDisconnectMessage((byte) 0x82));
@@ -53,7 +40,7 @@ public class AuthCtrl extends BaseCtrl {
             return;
         }
 
-        ScramState state = ctx.channel().attr(SCRAM_STATE_KEY).get();
+        ScramState state = ctx.channel().attr(ChannelUtil.SCRAM_STATE_KEY).get();
         if (state == null || state.getPhase() == ScramState.Phase.FAILED
                 || state.getPhase() == ScramState.Phase.AUTHENTICATED) {
             log.warn("AUTH received but ScramState is invalid, phase={}, remoteAddr={}",
@@ -136,17 +123,17 @@ public class AuthCtrl extends BaseCtrl {
             byte[] responseData = serverSignature.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             String clientId = state.getClientId();
 
-            MqttConnectMessage connectMessage = ctx.channel().attr(CONNECT_MESSAGE_KEY).get();
-            ConnectHandler handler = ctx.channel().attr(CONNECT_HANDLER_KEY).get();
+            MqttConnectMessage connectMessage = ctx.channel().attr(ChannelUtil.CONNECT_MESSAGE_KEY).get();
+            ConnectHandler handler = ctx.channel().attr(ChannelUtil.CONNECT_HANDLER_KEY).get();
             state.markAuthenticated();
-            ctx.channel().attr(AUTH_PENDING_KEY).set(false);
+            ctx.channel().attr(ChannelUtil.AUTH_PENDING_KEY).set(false);
 
             MqttProperties connackAuthProps = new MqttProperties();
             connackAuthProps.add(new MqttProperties.StringProperty(
                     MqttProperties.MqttPropertyType.AUTHENTICATION_METHOD.value(), mechanism.getName()));
             connackAuthProps.add(new MqttProperties.BinaryProperty(
                     MqttProperties.MqttPropertyType.AUTHENTICATION_DATA.value(), responseData));
-            ctx.channel().attr(CONNACK_AUTH_PROPS_KEY).set(connackAuthProps);
+            ctx.channel().attr(ChannelUtil.CONNACK_AUTH_PROPS_KEY).set(connackAuthProps);
 
             log.info("SCRAM auth success, clientId={}, mechanism={}, user={}", clientId, mechanism.getName(), state.getUsername());
 
@@ -157,11 +144,11 @@ public class AuthCtrl extends BaseCtrl {
             handler.keepAliveVerify(clientId, ctx, variableHeader.keepAliveTimeSeconds())
                     .verifySuccess(ctx, clientId, cleanStart, remoteAddress, connectMessage);
 
-            ctx.channel().attr(SCRAM_STATE_KEY).set(null);
-            ctx.channel().attr(PENDING_CLIENT_ID_KEY).set(null);
-            ctx.channel().attr(CONNECT_MESSAGE_KEY).set(null);
-            ctx.channel().attr(CONNECT_HANDLER_KEY).set(null);
-            ctx.channel().attr(CONNACK_AUTH_PROPS_KEY).set(null);
+            ctx.channel().attr(ChannelUtil.SCRAM_STATE_KEY).set(null);
+            ctx.channel().attr(ChannelUtil.PENDING_CLIENT_ID_KEY).set(null);
+            ctx.channel().attr(ChannelUtil.CONNECT_MESSAGE_KEY).set(null);
+            ctx.channel().attr(ChannelUtil.CONNECT_HANDLER_KEY).set(null);
+            ctx.channel().attr(ChannelUtil.CONNACK_AUTH_PROPS_KEY).set(null);
         } else {
             throw new IllegalArgumentException("unexpected phase: " + state.getPhase());
         }
@@ -185,7 +172,7 @@ public class AuthCtrl extends BaseCtrl {
 
         String serverFirstMessage = scramServer.handleClientFirst(newState, credentials);
         byte[] responseData = serverFirstMessage.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        ctx.channel().attr(SCRAM_STATE_KEY).set(newState);
+        ctx.channel().attr(ChannelUtil.SCRAM_STATE_KEY).set(newState);
         ctx.writeAndFlush(MessageUtil.getAuthMessage(AuthCode.CONTINUE.getReasonCode(), mechanism.getName(), responseData));
     }
 
