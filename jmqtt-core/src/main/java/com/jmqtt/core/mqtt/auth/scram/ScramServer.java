@@ -1,5 +1,7 @@
 package com.jmqtt.core.mqtt.auth.scram;
 
+import lombok.extern.slf4j.Slf4j;
+
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
@@ -8,6 +10,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
 
+@Slf4j
 public class ScramServer {
 
     private static final byte[] CLIENT_KEY = "Client Key".getBytes(StandardCharsets.US_ASCII);
@@ -32,6 +35,7 @@ public class ScramServer {
     }
 
     public ScramState parseClientFirstMessage(String clientFirstMessageRaw) {
+        log.debug("[SCRAM] parseClientFirstMessage raw='{}'", clientFirstMessageRaw);
         int firstComma = clientFirstMessageRaw.indexOf(',');
         if (firstComma < 0) {
             throw new IllegalArgumentException("invalid client first message: no comma");
@@ -42,10 +46,12 @@ public class ScramServer {
         }
         String gs2Header = clientFirstMessageRaw.substring(0, secondComma + 1);
         String bare = clientFirstMessageRaw.substring(secondComma + 1);
+        log.debug("[SCRAM] gs2Header='{}' bare='{}'", gs2Header, bare);
 
         Map<String, String> kv = parseKv(bare);
         String n = kv.get("n");
         String r = kv.get("r");
+        log.debug("[SCRAM] parsed username='{}' clientNonce='{}'", n, r);
         if (r == null) {
             throw new IllegalArgumentException("missing r= in client first message");
         }
@@ -70,8 +76,13 @@ public class ScramServer {
         String combinedNonce = state.getClientNonce() + serverNonce;
         state.setSalt(credentials.salt());
         state.setIterations(credentials.iterations());
+
+        log.debug("[SCRAM] handleClientFirst username='{}' iterations={}",
+                state.getUsername(), credentials.iterations());
+
         String serverFirstMessage = buildServerFirstMessage(combinedNonce, credentials.salt(), credentials.iterations());
         state.setServerFirstMessage(serverFirstMessage);
+        log.debug("[SCRAM] serverFirstMessage='{}'", serverFirstMessage);
         return serverFirstMessage;
     }
 
@@ -85,6 +96,7 @@ public class ScramServer {
 
     public String handleClientProof(ScramState state, String clientProofRaw,
                                      ScramPasswordVerifier verifier) {
+        log.debug("[SCRAM] handleClientProof raw='{}'", clientProofRaw);
         Map<String, String> kv = parseKv(clientProofRaw);
         String c = kv.get("c");
         String r = kv.get("r");
@@ -95,12 +107,13 @@ public class ScramServer {
 
         String combinedNonce = state.getClientNonce() + state.getServerNonce();
         if (!combinedNonce.equals(r)) {
+            log.warn("[SCRAM] combined nonce mismatch, expected='{}' got='{}'", combinedNonce, r);
             throw new IllegalArgumentException("combined nonce mismatch");
         }
 
         ScramPasswordVerifier.ScramCredentials credentials;
         if (verifier != null) {
-            credentials = verifier.getCredentials(state.getUsername());
+            credentials = verifier.getCredentials(state.getUsername(), this.mechanism);
         } else {
             throw new IllegalArgumentException("no verifier");
         }
@@ -110,17 +123,19 @@ public class ScramServer {
 
         String clientFirstMessageBare = state.getClientFirstMessageBare();
         String serverFirstMessage = state.getServerFirstMessage();
-        String clientProofWithoutP = clientProofRaw.replaceFirst(",p=[^,]*", ",p=");
+        String clientProofWithoutP = clientProofRaw.replaceFirst(",p=[^,]*$", "");
         String authMessage = clientFirstMessageBare + "," + serverFirstMessage + "," + clientProofWithoutP;
 
-        byte[] clientSig = hmac(credentials.storedKey(), authMessage.getBytes(StandardCharsets.UTF_8));
+        log.debug("[SCRAM] authMessage='{}'", authMessage);
 
+        byte[] clientSig = hmac(credentials.storedKey(), authMessage.getBytes(StandardCharsets.UTF_8));
         byte[] clientProvided = Base64.getDecoder().decode(p);
         byte[] serverStoredKey = xor(clientProvided, clientSig);
-
         byte[] reComputedStoredKey = hash(serverStoredKey);
         byte[] expectedStoredKey = credentials.storedKey();
+
         if (!constantTimeEquals(reComputedStoredKey, expectedStoredKey)) {
+            log.warn("[SCRAM] client verification failed, username='{}'", state.getUsername());
             throw new IllegalArgumentException("client verification failed");
         }
 

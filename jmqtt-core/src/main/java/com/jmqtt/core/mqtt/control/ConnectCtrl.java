@@ -184,9 +184,9 @@ public class ConnectCtrl extends BaseCtrl {
                 ctx.close();
                 return;
             }
-            ScramPasswordVerifier.ScramCredentials credentials = verifier.getCredentials(state.getUsername());
+            ScramPasswordVerifier.ScramCredentials credentials = verifier.getCredentials(state.getUsername(), mechanism);
             if (credentials == null) {
-                log.warn("User not found in SCRAM verifier: {}", state.getUsername());
+                log.warn("User not found in SCRAM verifier: {}, mechanism={}", state.getUsername(), mechanism.getName());
                 ctx.writeAndFlush(MessageUtil.getConnectAckMessage(
                         MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USERNAME_OR_PASSWORD, false, null))
                         .addListener(future -> { if (future.isDone()) ctx.close(); });
@@ -198,6 +198,8 @@ public class ConnectCtrl extends BaseCtrl {
             ctx.channel().attr(AuthCtrl.SCRAM_STATE_KEY).set(state);
             ctx.channel().attr(AuthCtrl.AUTH_PENDING_KEY).set(true);
             ctx.channel().attr(AuthCtrl.PENDING_CLIENT_ID_KEY).set(clientId);
+            ctx.channel().attr(AuthCtrl.CONNECT_MESSAGE_KEY).set(connectMessage);
+            ctx.channel().attr(AuthCtrl.CONNECT_HANDLER_KEY).set(handler);
 
             byte[] responseData = serverFirstMessage.getBytes(StandardCharsets.UTF_8);
             ctx.writeAndFlush(MessageUtil.getAuthMessage((byte) 0x18, mechanism.getName(), responseData));

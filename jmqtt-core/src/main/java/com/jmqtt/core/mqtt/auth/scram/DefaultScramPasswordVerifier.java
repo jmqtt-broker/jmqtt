@@ -8,6 +8,10 @@ public class DefaultScramPasswordVerifier implements ScramPasswordVerifier {
 
     private final Map<String, ScramCredentials> credentialsCache = new ConcurrentHashMap<>();
 
+    private static String key(String username, ScramMechanism mechanism) {
+        return username + "|" + mechanism.getName();
+    }
+
     public DefaultScramPasswordVerifier() {
     }
 
@@ -18,24 +22,32 @@ public class DefaultScramPasswordVerifier implements ScramPasswordVerifier {
         byte[] clientKey = ScramServer.computeClientKey(mechanism, saltedPassword);
         byte[] storedKey = ScramServer.computeStoredKey(mechanism, clientKey);
         byte[] serverKey = ScramServer.computeServerKey(mechanism, saltedPassword);
-        credentialsCache.put(username, new ScramCredentials(salt, iterations, saltedPassword, serverKey, storedKey));
+        credentialsCache.put(key(username, mechanism),
+                new ScramCredentials(salt, iterations, saltedPassword, serverKey, storedKey));
     }
 
-    public void registerUser(String username, byte[] salt, int iterations,
+    public void registerUser(String username, ScramMechanism mechanism, byte[] salt, int iterations,
                              byte[] saltedPassword, byte[] serverKey, byte[] storedKey) {
-        credentialsCache.put(username, new ScramCredentials(salt, iterations, saltedPassword, serverKey, storedKey));
+        credentialsCache.put(key(username, mechanism),
+                new ScramCredentials(salt, iterations, saltedPassword, serverKey, storedKey));
     }
 
-    public void removeUser(String username) {
-        credentialsCache.remove(username);
+    public void removeUser(String username, ScramMechanism mechanism) {
+        credentialsCache.remove(key(username, mechanism));
     }
 
     @Override
-    public ScramCredentials getCredentials(String username) {
-        return credentialsCache.get(username);
+    public ScramCredentials getCredentials(String username, ScramMechanism mechanism) {
+        return credentialsCache.get(key(username, mechanism));
     }
 
-    public boolean hasUser(String username) {
-        return credentialsCache.containsKey(username);
+    public ScramCredentials getCredentials(String username) {
+        return credentialsCache.values().stream()
+                .findFirst()
+                .orElse(null);
+    }
+
+    public boolean hasUser(String username, ScramMechanism mechanism) {
+        return credentialsCache.containsKey(key(username, mechanism));
     }
 }

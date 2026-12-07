@@ -9,19 +9,17 @@ import com.jmqtt.core.mqtt.auth.scram.ScramPasswordVerifier;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.mqtt.config.ScramConfig;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
+import com.jmqtt.core.mqtt.control.handler.ConnectHandler;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
+import com.jmqtt.core.netty.helper.ChannelHelper;
+import com.jmqtt.core.netty.session.ClientManager;
 import io.netty.channel.ChannelHandlerContext;
-import io.netty.handler.codec.mqtt.MqttMessage;
-import io.netty.handler.codec.mqtt.MqttProperties;
-import io.netty.handler.codec.mqtt.MqttReasonCodeAndPropertiesVariableHeader;
-import io.netty.handler.codec.mqtt.MqttVersion;
+import io.netty.handler.codec.mqtt.*;
 import io.netty.util.AttributeKey;
 import lombok.extern.slf4j.Slf4j;
-
-import java.util.Base64;
 
 @Slf4j
 public class AuthCtrl extends BaseCtrl {
@@ -30,6 +28,9 @@ public class AuthCtrl extends BaseCtrl {
     public static final AttributeKey<String> PENDING_CLIENT_ID_KEY = AttributeKey.valueOf("jmqtt.pending.clientId");
     public static final AttributeKey<Boolean> AUTH_PENDING_KEY = AttributeKey.valueOf("jmqtt.auth.pending");
     public static final AttributeKey<MqttVersion> AUTH_MQTT_VERSION_KEY = AttributeKey.valueOf("jmqtt.auth.mqtt.version");
+    public static final AttributeKey<MqttConnectMessage> CONNECT_MESSAGE_KEY = AttributeKey.valueOf("jmqtt.connect.message");
+    public static final AttributeKey<ConnectHandler> CONNECT_HANDLER_KEY = AttributeKey.valueOf("jmqtt.connect.handler");
+    public static final AttributeKey<MqttProperties> CONNACK_AUTH_PROPS_KEY = AttributeKey.valueOf("jmqtt.connack.auth.props");
 
     private final ScramConfig scramConfig;
 
@@ -125,8 +126,34 @@ public class AuthCtrl extends BaseCtrl {
             String clientProof = new String(authData, java.nio.charset.StandardCharsets.UTF_8);
             String serverSignature = scramServer.handleClientProof(state, clientProof, verifier);
             byte[] responseData = serverSignature.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            ctx.writeAndFlush(MessageUtil.getAuthMessage((byte) 0x00, mechanism.getName(), responseData));
-            completeAuthentication(ctx, state);
+            String clientId = state.getClientId();
+
+            MqttConnectMessage connectMessage = ctx.channel().attr(CONNECT_MESSAGE_KEY).get();
+            ConnectHandler handler = ctx.channel().attr(CONNECT_HANDLER_KEY).get();
+            state.markAuthenticated();
+            ctx.channel().attr(AUTH_PENDING_KEY).set(false);
+
+            MqttProperties connackAuthProps = new MqttProperties();
+            connackAuthProps.add(new MqttProperties.StringProperty(
+                    MqttProperties.MqttPropertyType.AUTHENTICATION_METHOD.value(), mechanism.getName()));
+            connackAuthProps.add(new MqttProperties.BinaryProperty(
+                    MqttProperties.MqttPropertyType.AUTHENTICATION_DATA.value(), responseData));
+            ctx.channel().attr(CONNACK_AUTH_PROPS_KEY).set(connackAuthProps);
+
+            log.info("SCRAM auth success, clientId={}, mechanism={}, user={}", clientId, mechanism.getName(), state.getUsername());
+
+            MqttConnectVariableHeader variableHeader = connectMessage.variableHeader();
+            boolean cleanStart = variableHeader.isCleanSession();
+            String remoteAddress = ChannelHelper.getRemoteAddr(ctx.channel());
+
+            handler.keepAliveVerify(clientId, ctx, variableHeader.keepAliveTimeSeconds())
+                    .verifySuccess(ctx, clientId, cleanStart, remoteAddress, connectMessage);
+
+            ctx.channel().attr(SCRAM_STATE_KEY).set(null);
+            ctx.channel().attr(PENDING_CLIENT_ID_KEY).set(null);
+            ctx.channel().attr(CONNECT_MESSAGE_KEY).set(null);
+            ctx.channel().attr(CONNECT_HANDLER_KEY).set(null);
+            ctx.channel().attr(CONNACK_AUTH_PROPS_KEY).set(null);
         } else {
             throw new IllegalArgumentException("unexpected phase: " + state.getPhase());
         }
@@ -141,7 +168,7 @@ public class AuthCtrl extends BaseCtrl {
         newState.setClientId(state.getClientId());
 
         ScramPasswordVerifier verifier = jmqttAuth.getScramVerifier();
-        ScramPasswordVerifier.ScramCredentials credentials = verifier.getCredentials(newState.getUsername());
+        ScramPasswordVerifier.ScramCredentials credentials = verifier.getCredentials(newState.getUsername(), mechanism);
         if (credentials == null) {
             ctx.writeAndFlush(MessageUtil.getDisconnectMessage((byte) 0x86));
             ctx.close();
@@ -154,15 +181,4 @@ public class AuthCtrl extends BaseCtrl {
         ctx.writeAndFlush(MessageUtil.getAuthMessage((byte) 0x18, mechanism.getName(), responseData));
     }
 
-    private void completeAuthentication(ChannelHandlerContext ctx, ScramState state) {
-        state.markAuthenticated();
-        ctx.channel().attr(AUTH_PENDING_KEY).set(false);
-        String clientId = state.getClientId();
-        String pendingClientId = ctx.channel().attr(PENDING_CLIENT_ID_KEY).get();
-        if (pendingClientId != null) {
-            state.setClientId(pendingClientId);
-        }
-        log.info("SCRAM authentication success for clientId={}, mechanism={}",
-                state.getClientId(), state.getMechanism().getName());
-    }
 }

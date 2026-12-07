@@ -31,17 +31,24 @@ public class DefaultJmqttAuth implements JmqttAuth {
             this.scramVerifier = new DefaultScramPasswordVerifier();
             if (brokerConfig.getUser() != null) {
                 try {
-                    ScramMechanism mechanism = ScramMechanism.SCRAM_SHA_256;
-                    byte[] salt = new byte[this.scramConfig.getSaltLength()];
-                    new java.security.SecureRandom().nextBytes(salt);
-                    scramVerifier.registerUser(
-                            brokerConfig.getUser(),
-                            brokerConfig.getPassword(),
-                            mechanism,
-                            salt,
-                            this.scramConfig.getIterations()
-                    );
-                    log.info("SCRAM verifier initialized for default user: {}", brokerConfig.getUser());
+                    for (String mechName : this.scramConfig.getSupportedMechanisms()) {
+                        ScramMechanism mechanism = ScramMechanism.fromName(mechName);
+                        if (mechanism == null) continue;
+                        byte[] salt = new byte[this.scramConfig.getSaltLength()];
+                        new java.security.SecureRandom().nextBytes(salt);
+                        scramVerifier.registerUser(
+                                brokerConfig.getUser(),
+                                brokerConfig.getPassword(),
+                                mechanism,
+                                salt,
+                                this.scramConfig.getIterations()
+                        );
+                        ScramPasswordVerifier.ScramCredentials cred = scramVerifier.getCredentials(brokerConfig.getUser(), mechanism);
+                        log.info("[SCRAM] registered user='{}' mechanism='{}' iterations={} salt={} storedKey={}",
+                                brokerConfig.getUser(), mechanism.getName(), this.scramConfig.getIterations(),
+                                java.util.Base64.getEncoder().encodeToString(salt),
+                                cred != null ? java.util.Base64.getEncoder().encodeToString(cred.storedKey()) : "null");
+                    }
                 } catch (Exception e) {
                     log.error("Failed to initialize SCRAM verifier", e);
                 }

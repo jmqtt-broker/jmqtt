@@ -47,7 +47,8 @@ public class NettyConnectHandler extends ChannelDuplexHandler {
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
         String remoteAddr = ChannelHelper.getRemoteAddr(ctx.channel());
-        log.warn("Jmqtt netty channel exception, clientId = {}, remoteAddr = {}", ChannelUtil.getClientId(ctx.channel()), remoteAddr);
+        log.warn("Jmqtt netty channel exception, clientId = {}, remoteAddr = {}, cause = {}",
+                ChannelUtil.getClientId(ctx.channel()), remoteAddr, cause.getMessage());
         this.eventExecutor.putEvent(ChannelEvent.of(remoteAddr, NettyEventType.EXCEPTION, ctx.channel()));
     }
 }

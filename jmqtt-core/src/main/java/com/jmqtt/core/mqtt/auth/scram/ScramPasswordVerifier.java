@@ -5,7 +5,11 @@ import lombok.Getter;
 
 public interface ScramPasswordVerifier {
 
-    ScramCredentials getCredentials(String username);
+    ScramCredentials getCredentials(String username, ScramMechanism mechanism);
+
+    default ScramCredentials getCredentials(String username) {
+        return null;
+    }
 
     record ScramCredentials(
             byte[] salt,

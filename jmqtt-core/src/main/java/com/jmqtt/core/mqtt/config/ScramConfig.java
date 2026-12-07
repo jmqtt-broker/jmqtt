@@ -13,7 +13,7 @@ public class ScramConfig {
 
     private Boolean enable = true;
 
-    private List<String> supportedMechanisms = List.of("SCRAM-SHA-256", "SCRAM-SHA-512");
+    private List<String> supportedMechanisms = List.of("SCRAM-SHA-1", "SCRAM-SHA-256", "SCRAM-SHA-512");
 
     private int iterations = 4096;
 

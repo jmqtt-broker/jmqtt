@@ -15,6 +15,7 @@ import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
 import com.jmqtt.core.mqtt.timer.TimerType;
 import com.jmqtt.core.mqtt.timer.TimerUtil;
 import com.jmqtt.core.netty.helper.ChannelUtil;
+import com.jmqtt.core.mqtt.control.AuthCtrl;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.mqtt.*;
 import lombok.extern.slf4j.Slf4j;
@@ -43,6 +44,12 @@ public class Mqtt_5_connect extends Mqtt_3_4_connect {
         ChannelUtil.setClientId(ctx.channel(), clientId);
         ChannelUtil.setVersion(ctx.channel(), version);
         MqttProperties responseProperties = new MqttProperties();
+        MqttProperties authProps = ctx.channel().attr(AuthCtrl.CONNACK_AUTH_PROPS_KEY).get();
+        if (authProps != null) {
+            for (MqttProperties.MqttProperty<?> p : authProps.listAll()) {
+                responseProperties.add(p);
+            }
+        }
         if (clientId.isEmpty()) {
             clientId = brokerConfig.getClientIdPrefix() + IdUtil.getSnowflakeNextIdStr();
             responseProperties.add(new MqttProperties.StringProperty(MqttProperties.MqttPropertyType.ASSIGNED_CLIENT_IDENTIFIER.value(), clientId));
