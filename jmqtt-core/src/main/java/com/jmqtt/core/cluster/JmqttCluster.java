@@ -22,7 +22,6 @@ import com.jmqtt.core.netty.session.ClientSession;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
-import java.io.File;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -35,7 +34,6 @@ public class JmqttCluster {
 
     private static final String BROADCAST_TOPIC = "jmqtt-broadcast";
     private static final String KEEPER_BROADCAST_TOPIC = "jmqtt-keeper-broadcast";
-    private static final String GLOBAL_BROKER_CONFIG_MAP = "jmqtt-global-broker-config-map";
     private static final String SESSION_IMAP_NAME = "jmqtt-session";
     private static final String SUBSCRIPTION_IMAP_NAME = "jmqtt-subscription";
     private static final String SUBSCRIPTION_INDEX_IMAP_NAME = "jmqtt-subscription-index";
@@ -49,8 +47,6 @@ public class JmqttCluster {
     private static final AtomicBoolean SHUTTING_DOWN = new AtomicBoolean(false);
 
     private static final Map<String, Member> memberMap = new ConcurrentHashMap<>();
-
-    private static IMap<String, Object> globalBrokerConfigMap;
 
     private static IMap<String, SessionState> sessionMap;
 
@@ -72,7 +68,6 @@ public class JmqttCluster {
         }
         String localBrokerId = config.getCurrentNodeName();
         createCluster(config);
-        globalBrokerConfigMap = CLUSTER.getMap(GLOBAL_BROKER_CONFIG_MAP);
         sessionMap = CLUSTER.getMap(SESSION_IMAP_NAME);
         sessionMap.addEntryListener(new SessionEntryListener(), true);
         subscriptionMap = CLUSTER.getMap(SUBSCRIPTION_IMAP_NAME);
@@ -89,7 +84,7 @@ public class JmqttCluster {
             @Override
             public void memberAdded(MembershipEvent event) {
                 Member m = event.getMember();
-                log.warn("member {} joined to cluster.", m);
+                log.info("member {} joined to cluster.", m);
                 memberMap.put(m.getAttribute(INSTANCE_NAME), m);
             }
 
@@ -116,9 +111,9 @@ public class JmqttCluster {
             hazelcastConfig.getMemberAttributeConfig().setAttribute(INSTANCE_NAME, config.getCurrentNodeName());
             hazelcastConfig.getMemberAttributeConfig().setAttribute(INSTANCE_ROLE, config.getRole().name());
 
-            // 使用Kryo序列化器
+            // 使用Kryo序列化器（仅用于JMQTT业务对象，不覆盖Hazelcast内部序列化）
             hazelcastConfig.getSerializationConfig().setGlobalSerializerConfig(
-                    new GlobalSerializerConfig().setImplementation(new KryoSerializer()).setOverrideJavaSerialization(true)
+                    new GlobalSerializerConfig().setImplementation(new KryoSerializer())
             );
 
             NetworkConfig network = hazelcastConfig.getNetworkConfig();
@@ -142,20 +137,6 @@ public class JmqttCluster {
             hazelcastConfig.addTopicConfig(broadcastTopic);
 
             hazelcastConfig.setProperty("hazelcast.shutdownhook.enabled", "false");
-
-            // 开启持久化
-            PersistenceConfig persistenceRootConfig = new PersistenceConfig();
-            persistenceRootConfig.setEnabled(true);
-            persistenceRootConfig.setBaseDir(new File(config.getNodeDataPath(), "hazelcast-persistence"));
-            hazelcastConfig.setPersistenceConfig(persistenceRootConfig);
-
-            MapConfig globalBrokerConfigMapConfig = new MapConfig(GLOBAL_BROKER_CONFIG_MAP);
-            globalBrokerConfigMapConfig.setAsyncBackupCount(1);
-            DataPersistenceConfig mapPersistenceConfig = new DataPersistenceConfig();
-            mapPersistenceConfig.setEnabled(true);
-            mapPersistenceConfig.setFsync(true);
-            globalBrokerConfigMapConfig.setDataPersistenceConfig(mapPersistenceConfig);
-            hazelcastConfig.addMapConfig(globalBrokerConfigMapConfig);
 
             MapConfig sessionMapConfig = new MapConfig(SESSION_IMAP_NAME);
             sessionMapConfig.setTimeToLiveSeconds(86400);
@@ -517,7 +498,9 @@ public class JmqttCluster {
             }
             String clientId = event.getKey();
             try {
-                ClientManager.removeClient(clientId);
+                state.setOfflineTime(System.currentTimeMillis());
+                state.setState(SessionState.StateEnum.NEVER_CONNECTED);
+                JmqttContext.getSessionStore().storeSession(state);
             } catch (Exception e) {
                 log.warn("EntryListener removeClient failed, clientId={}", clientId, e);
             }

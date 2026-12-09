@@ -1,12 +1,9 @@
 package com.jmqtt.core.mqtt.config;
 
-import com.jmqtt.core.mqtt.auth.AuthUser;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
-
-import java.util.List;
 
 @Getter
 @Setter
@@ -16,8 +13,6 @@ public class BrokerConfig {
     private Boolean anonymous = false;
     private String user = "jmqtt";
     private String password = "jmqtt";
-
-    private List<AuthUser> users;
 
     // 单个客户端最大离线消息数，默认100条
     private Long maxOfflineMsgNum = 100L;

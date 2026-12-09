@@ -4,6 +4,7 @@ import cn.hutool.core.util.StrUtil;
 import cn.hutool.setting.yaml.YamlUtil;
 import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.common.Banner;
+import com.jmqtt.core.config.ConfigSync;
 import com.jmqtt.core.config.JmqttConfig;
 import com.jmqtt.core.mqtt.JmqttContext;
 import com.jmqtt.core.mqtt.auth.DefaultJmqttAuth;
@@ -137,6 +138,7 @@ public class JmqttBroker {
         DB.startDB(dataSource, this.jmqttConfig.getDataSource().getDataPath());
         // 启动集群
         JmqttCluster.start(this.jmqttConfig.getCluster());
+        ConfigSync.syncGlobalConfig(this.jmqttConfig);
         // 启动消息分发器
         this.messageDispatcher.start();
         // 启动 retain 消息异步分发器
@@ -161,6 +163,7 @@ public class JmqttBroker {
         if (this.messageStore instanceof LocalMessageStore) {
             ((LocalMessageStore) this.messageStore).drainAndFlushAll();
         }
+        ConfigSync.saveSnapshot();
         JmqttCluster.shutdown();
         log.info("Jmqtt broker shutdown!");
     }

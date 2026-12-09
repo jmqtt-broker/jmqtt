@@ -1,5 +1,6 @@
 package com.jmqtt.core.netty.config;
 
+import com.jmqtt.core.config.LocalConfig;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -7,6 +8,7 @@ import lombok.Setter;
 @Getter
 @Setter
 @NoArgsConstructor
+@LocalConfig
 public class NettyConfig {
     private int tcpBackLog = 8192;
     private Boolean noDelay = true;

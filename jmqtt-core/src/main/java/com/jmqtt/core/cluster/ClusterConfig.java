@@ -2,6 +2,7 @@ package com.jmqtt.core.cluster;
 
 import cn.hutool.core.util.IdUtil;
 import cn.hutool.core.util.StrUtil;
+import com.jmqtt.core.config.LocalConfig;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -13,6 +14,7 @@ import java.util.List;
 @Getter
 @Setter
 @NoArgsConstructor
+@LocalConfig
 public class ClusterConfig {
 
     private String clusterName = "JMQTT-CLUSTER";

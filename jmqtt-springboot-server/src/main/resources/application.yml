@@ -23,9 +23,12 @@ spring:
     time-zone: GMT+8
   datasource:
     url: ${DB_URL:jdbc:postgresql://192.168.100.26:5432/zb_sso}
+#    url: ${DB_URL:jdbc:mysql://192.168.100.26:3366/zb_algo?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=Asia/Shanghai}
     username: ${DB_USERNAME:postgres}
+#    username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD:zhibo2022}
     driver-class-name: org.postgresql.Driver
+#    driver-class-name: com.mysql.cj.jdbc.Driver
 
 mybatis-plus:
   configuration:
@@ -48,14 +51,14 @@ jmqtt:
     anonymous: true
     enable-down-topic-alias: false
   netty:
-    tcp-port: 1883
-    websocket-port: 1884
-#    sslTcpPort: 8883
-#    sslWebsocketPort: 8884
+    tcp-port: 1885
+    websocket-port: 1886
+    sslTcpPort: 8885
+    sslWebsocketPort: 8886
   cluster:
     cluster-name: "JMQTT-CLUSTER"
-    port: 5701
+    port: 5702
     seed-nodes: [ "127.0.0.1:5701" ]
-#  dataSource:
+  dataSource:
     # 禁用本地数据库。如果用户配置了数据源，可以使用用户的数据源
-#   useLocal: false
+    useLocal: false

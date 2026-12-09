@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS jmqtt_session
     property     VARCHAR(500) DEFAULT NULL,
     version      INTEGER      DEFAULT NULL,
     address      VARCHAR(50)  DEFAULT NULL,
-    clean_start  SMALLINT     DEFAULT NULL,
+    clean_start  boolean      DEFAULT NULL,
     keepalive    INTEGER      DEFAULT NULL,
     PRIMARY KEY (client_id)
 );

@@ -37,7 +37,7 @@ public class DefaultJmqttAuth implements JmqttAuth {
                             this.scramConfig.getIterations()
                     );
                     ScramPasswordVerifier.ScramCredentials cred = scramVerifier.getCredentials(brokerConfig.getUser(), mechanism);
-                    log.info("[SCRAM] registered user='{}' mechanism='{}' iterations={} salt={} storedKey={}",
+                    log.debug("[SCRAM] registered user='{}' mechanism='{}' iterations={} salt={} storedKey={}",
                             brokerConfig.getUser(), mechanism.getName(), this.scramConfig.getIterations(),
                             Base64.getEncoder().encodeToString(salt),
                             cred != null ? Base64.getEncoder().encodeToString(cred.storedKey()) : "null");

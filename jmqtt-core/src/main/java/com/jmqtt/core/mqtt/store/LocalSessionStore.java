@@ -342,9 +342,20 @@ public class LocalSessionStore implements SessionStore {
 
     @Override
     public boolean storeSubscription(Subscription subscription) {
-        return DB.getInstance().operate(sqlSession ->
-                sqlSession.getMapper(SubscriptionMapper.class).insertOrUpdate(buildSubscriptionDO(subscription))
-        );
+        return DB.getInstance().operate(sqlSession -> {
+            SubscriptionMapper mapper = sqlSession.getMapper(SubscriptionMapper.class);
+            SubscriptionDO subscriptionDO = buildSubscriptionDO(subscription);
+            SubscriptionDO exist = mapper.selectOne(Wrappers.lambdaQuery(SubscriptionDO.class)
+                    .eq(SubscriptionDO::getClientId, subscriptionDO.getClientId())
+                    .eq(SubscriptionDO::getTopic, subscriptionDO.getTopic()));
+            if (exist != null) {
+                subscriptionDO.setId(exist.getId());
+                mapper.updateById(subscriptionDO);
+            } else {
+                mapper.insert(subscriptionDO);
+            }
+            return null;
+        });
     }
 
     @Override
@@ -621,7 +632,7 @@ public class LocalSessionStore implements SessionStore {
     public Collection<OfflineMessage> getOfflineBatch(String clientId, int offset, int limit) {
         List<OfflineMessage> page = DB.getInstance().operate(sqlSession ->
                 sqlSession.getMapper(OfflineMessageMapper.class).selectList(Wrappers.lambdaQuery(OfflineMessage.class).eq(OfflineMessage::getClientId, clientId)
-                        .orderByAsc(OfflineMessage::getGmtCreate).last("limit " + offset + "," + limit))
+                        .orderByAsc(OfflineMessage::getGmtCreate).last("limit " + limit + " offset " + offset))
         );
         if (page == null || page.isEmpty()) {
             return Collections.emptyList();
@@ -697,7 +708,16 @@ public class LocalSessionStore implements SessionStore {
                 SubscriptionMapper mapper = sqlSession.getMapper(SubscriptionMapper.class);
                 for (SubFlushTask task : batch) {
                     if (task.type() == SubFlushTaskType.UPSERT) {
-                        mapper.insertOrUpdate(buildSubscriptionDO(task.subscription()));
+                        SubscriptionDO subscriptionDO = buildSubscriptionDO(task.subscription());
+                        SubscriptionDO exist = mapper.selectOne(Wrappers.lambdaQuery(SubscriptionDO.class)
+                                .eq(SubscriptionDO::getClientId, subscriptionDO.getClientId())
+                                .eq(SubscriptionDO::getTopic, subscriptionDO.getTopic()));
+                        if (exist != null) {
+                            subscriptionDO.setId(exist.getId());
+                            mapper.updateById(subscriptionDO);
+                        } else {
+                            mapper.insert(subscriptionDO);
+                        }
                     } else {
                         mapper.delete(Wrappers.lambdaUpdate(SubscriptionDO.class)
                                 .eq(SubscriptionDO::getClientId, task.subscription().getClientId())
