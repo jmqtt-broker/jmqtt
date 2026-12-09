@@ -17,6 +17,7 @@ import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.helper.Reason;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.store.SessionState;
+import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
 import com.jmqtt.core.netty.session.ClientManager;
 import com.jmqtt.core.netty.session.ClientSession;
 import lombok.Getter;
@@ -98,7 +99,37 @@ public class JmqttCluster {
                 cleanupSubscriptionsOfNode(removedNodeName);
             }
         });
+        replayToLocal();
         log.info("jmqtt cluster started, currentNodeName = {}, members = {}", config.getCurrentNodeName(), CLUSTER.getCluster().getMembers());
+    }
+
+    private static void replayToLocal() {
+        String localBrokerId = JmqttContext.currentNodeName();
+        SubscriptionMatcher matcher = JmqttContext.getSubscriptionMatcher();
+
+        int subCount = 0;
+        if (subscriptionMap != null && matcher != null) {
+            for (Subscription sub : subscriptionMap.values()) {
+                if (sub != null && !localBrokerId.equals(sub.getBrokerId())) {
+                    matcher.subscribe(sub);
+                    subCount++;
+                }
+            }
+        }
+
+        int sessionCount = 0;
+        if (sessionMap != null) {
+            for (SessionState state : sessionMap.values()) {
+                if (state != null && !localBrokerId.equals(state.getBrokerId())) {
+                    JmqttContext.getSessionStore().storeSessionLocalOnly(state);
+                    sessionCount++;
+                }
+            }
+        }
+
+        if (subCount > 0 || sessionCount > 0) {
+            log.info("Replayed cluster state: {} remote subscriptions, {} remote sessions loaded to local.", subCount, sessionCount);
+        }
     }
 
     private static void createCluster(ClusterConfig config) throws Exception {
