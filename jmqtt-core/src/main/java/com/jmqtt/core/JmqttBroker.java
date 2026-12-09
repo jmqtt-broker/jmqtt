@@ -135,7 +135,7 @@ public class JmqttBroker {
         long start = System.currentTimeMillis();
         // 启动存储
         DB.startDB(dataSource, this.jmqttConfig.getDataSource().getDataPath());
-        // 启动集群，若配置未开启，则不启动
+        // 启动集群
         JmqttCluster.start(this.jmqttConfig.getCluster());
         // 启动消息分发器
         this.messageDispatcher.start();

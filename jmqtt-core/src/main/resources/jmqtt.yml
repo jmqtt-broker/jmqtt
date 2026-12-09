@@ -10,8 +10,6 @@ netty:
   sslWebsocketPort: 8884
 
 cluster:
-  # 是否开启集群功能，默认false
-  enable: true
   # 集群名称，所有节点必须相同，非必填，默认值为JMQTT-CLUSTER
   clusterName: "JMQTT-CLUSTER"
   # 当前节点名称，集群中唯一，否则会脑裂。非必填，默认值为节点IP和集群通讯端口

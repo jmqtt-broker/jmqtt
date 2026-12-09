@@ -15,8 +15,6 @@ import java.util.List;
 @NoArgsConstructor
 public class ClusterConfig {
 
-    private Boolean enable = false;
-
     private String clusterName = "JMQTT-CLUSTER";
 
     private String currentNodeName;
@@ -26,6 +24,8 @@ public class ClusterConfig {
     private Integer port = 5701;
 
     private List<String> seedNodes = List.of("127.0.0.1:5701");
+
+    private String nodeDataPath = "/opt/node/data";
 
     public String getCurrentNodeName() {
         if (StrUtil.isBlank(currentNodeName)) {

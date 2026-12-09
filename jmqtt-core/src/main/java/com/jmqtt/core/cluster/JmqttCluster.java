@@ -22,6 +22,7 @@ import com.jmqtt.core.netty.session.ClientSession;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.File;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -34,6 +35,7 @@ public class JmqttCluster {
 
     private static final String BROADCAST_TOPIC = "jmqtt-broadcast";
     private static final String KEEPER_BROADCAST_TOPIC = "jmqtt-keeper-broadcast";
+    private static final String GLOBAL_BROKER_CONFIG_MAP = "jmqtt-global-broker-config-map";
     private static final String SESSION_IMAP_NAME = "jmqtt-session";
     private static final String SUBSCRIPTION_IMAP_NAME = "jmqtt-subscription";
     private static final String SUBSCRIPTION_INDEX_IMAP_NAME = "jmqtt-subscription-index";
@@ -47,6 +49,8 @@ public class JmqttCluster {
     private static final AtomicBoolean SHUTTING_DOWN = new AtomicBoolean(false);
 
     private static final Map<String, Member> memberMap = new ConcurrentHashMap<>();
+
+    private static IMap<String, Object> globalBrokerConfigMap;
 
     private static IMap<String, SessionState> sessionMap;
 
@@ -66,12 +70,9 @@ public class JmqttCluster {
         if (CLUSTER != null) {
             return;
         }
-        if (config == null || !Boolean.TRUE.equals(config.getEnable())) {
-            log.info("jmqtt broker run in local mode (cluster disabled).");
-            return;
-        }
         String localBrokerId = config.getCurrentNodeName();
         createCluster(config);
+        globalBrokerConfigMap = CLUSTER.getMap(GLOBAL_BROKER_CONFIG_MAP);
         sessionMap = CLUSTER.getMap(SESSION_IMAP_NAME);
         sessionMap.addEntryListener(new SessionEntryListener(), true);
         subscriptionMap = CLUSTER.getMap(SUBSCRIPTION_IMAP_NAME);
@@ -142,21 +143,35 @@ public class JmqttCluster {
 
             hazelcastConfig.setProperty("hazelcast.shutdownhook.enabled", "false");
 
+            // 开启持久化
+            PersistenceConfig persistenceRootConfig = new PersistenceConfig();
+            persistenceRootConfig.setEnabled(true);
+            persistenceRootConfig.setBaseDir(new File(config.getNodeDataPath(), "hazelcast-persistence"));
+            hazelcastConfig.setPersistenceConfig(persistenceRootConfig);
+
+            MapConfig globalBrokerConfigMapConfig = new MapConfig(GLOBAL_BROKER_CONFIG_MAP);
+            globalBrokerConfigMapConfig.setAsyncBackupCount(1);
+            DataPersistenceConfig mapPersistenceConfig = new DataPersistenceConfig();
+            mapPersistenceConfig.setEnabled(true);
+            mapPersistenceConfig.setFsync(true);
+            globalBrokerConfigMapConfig.setDataPersistenceConfig(mapPersistenceConfig);
+            hazelcastConfig.addMapConfig(globalBrokerConfigMapConfig);
+
             MapConfig sessionMapConfig = new MapConfig(SESSION_IMAP_NAME);
             sessionMapConfig.setTimeToLiveSeconds(86400);
-            sessionMapConfig.setBackupCount(1);
+            sessionMapConfig.setAsyncBackupCount(1);
             hazelcastConfig.addMapConfig(sessionMapConfig);
 
             MapConfig subscriptionMapConfig = new MapConfig(SUBSCRIPTION_IMAP_NAME);
-            subscriptionMapConfig.setBackupCount(1);
+            subscriptionMapConfig.setAsyncBackupCount(1);
             hazelcastConfig.addMapConfig(subscriptionMapConfig);
 
             MapConfig subscriptionIndexMapConfig = new MapConfig(SUBSCRIPTION_INDEX_IMAP_NAME);
-            subscriptionIndexMapConfig.setBackupCount(1);
+            subscriptionIndexMapConfig.setAsyncBackupCount(1);
             hazelcastConfig.addMapConfig(subscriptionIndexMapConfig);
 
             MapConfig subscriptionBrokerIndexMapConfig = new MapConfig(SUBSCRIPTION_BROKER_INDEX_IMAP_NAME);
-            subscriptionBrokerIndexMapConfig.setBackupCount(1);
+            subscriptionBrokerIndexMapConfig.setAsyncBackupCount(1);
             hazelcastConfig.addMapConfig(subscriptionBrokerIndexMapConfig);
 
             CLUSTER = Hazelcast.newHazelcastInstance(hazelcastConfig);

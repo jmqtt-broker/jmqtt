@@ -18,45 +18,39 @@ public class DefaultJmqttAuth implements JmqttAuth {
 
     private final DefaultScramPasswordVerifier scramVerifier;
     private final ScramConfig scramConfig;
-    private boolean scramEnabled;
 
     public DefaultJmqttAuth(BrokerConfig brokerConfig) {
         this.scramConfig = brokerConfig.getScram();
-        this.scramEnabled = Boolean.TRUE.equals(this.scramConfig.getEnable());
-        if (this.scramEnabled) {
-            this.scramVerifier = new DefaultScramPasswordVerifier();
-            if (brokerConfig.getUser() != null) {
-                try {
-                    for (String mechName : this.scramConfig.getSupportedMechanisms()) {
-                        ScramMechanism mechanism = ScramMechanism.fromName(mechName);
-                        if (mechanism == null) continue;
-                        byte[] salt = new byte[this.scramConfig.getSaltLength()];
-                        new SecureRandom().nextBytes(salt);
-                        scramVerifier.registerUser(
-                                brokerConfig.getUser(),
-                                brokerConfig.getPassword(),
-                                mechanism,
-                                salt,
-                                this.scramConfig.getIterations()
-                        );
-                        ScramPasswordVerifier.ScramCredentials cred = scramVerifier.getCredentials(brokerConfig.getUser(), mechanism);
-                        log.info("[SCRAM] registered user='{}' mechanism='{}' iterations={} salt={} storedKey={}",
-                                brokerConfig.getUser(), mechanism.getName(), this.scramConfig.getIterations(),
-                                Base64.getEncoder().encodeToString(salt),
-                                cred != null ? Base64.getEncoder().encodeToString(cred.storedKey()) : "null");
-                    }
-                } catch (Exception e) {
-                    log.error("Failed to initialize SCRAM verifier", e);
+        this.scramVerifier = new DefaultScramPasswordVerifier();
+        if (brokerConfig.getUser() != null) {
+            try {
+                for (String mechName : this.scramConfig.getSupportedMechanisms()) {
+                    ScramMechanism mechanism = ScramMechanism.fromName(mechName);
+                    if (mechanism == null) continue;
+                    byte[] salt = new byte[this.scramConfig.getSaltLength()];
+                    new SecureRandom().nextBytes(salt);
+                    scramVerifier.registerUser(
+                            brokerConfig.getUser(),
+                            brokerConfig.getPassword(),
+                            mechanism,
+                            salt,
+                            this.scramConfig.getIterations()
+                    );
+                    ScramPasswordVerifier.ScramCredentials cred = scramVerifier.getCredentials(brokerConfig.getUser(), mechanism);
+                    log.info("[SCRAM] registered user='{}' mechanism='{}' iterations={} salt={} storedKey={}",
+                            brokerConfig.getUser(), mechanism.getName(), this.scramConfig.getIterations(),
+                            Base64.getEncoder().encodeToString(salt),
+                            cred != null ? Base64.getEncoder().encodeToString(cred.storedKey()) : "null");
                 }
+            } catch (Exception e) {
+                log.error("Failed to initialize SCRAM verifier", e);
             }
-        } else {
-            this.scramVerifier = null;
         }
     }
 
     @Override
     public List<String> supportedEnhancedAuthMethods() {
-        if (scramEnabled && scramConfig != null) {
+        if (scramConfig != null) {
             return scramConfig.getSupportedMechanisms();
         }
         return List.of();

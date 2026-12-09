@@ -1,7 +1,6 @@
 package com.jmqtt.boot.starter.config;
 
 import com.jmqtt.boot.starter.session.store.ClusterWebSessionCache;
-import com.jmqtt.boot.starter.session.store.LocalWebSessionCache;
 import com.jmqtt.boot.starter.session.store.WebSessionCache;
 import com.jmqtt.core.JmqttBroker;
 import com.jmqtt.core.mqtt.store.persist.DB;
@@ -42,11 +41,7 @@ public class AutoStart {
 
     @Bean
     public WebSessionCache webSessionCache(StarterConfig config, JmqttBroker broker) {
-        if (Boolean.TRUE.equals(config.getCluster().getEnable())) {
-            return new ClusterWebSessionCache();
-        } else {
-            return new LocalWebSessionCache();
-        }
+        return new ClusterWebSessionCache();
     }
 
 }
