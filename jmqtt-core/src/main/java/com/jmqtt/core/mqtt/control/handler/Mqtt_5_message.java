@@ -62,22 +62,6 @@ public class Mqtt_5_message extends Mqtt_3_4_message {
     }
 
     @Override
-    public MessageHandler checkMessage(ClientSession clientSession, MqttFixedHeader fixedHeader, Message message) {
-        super.checkMessage(clientSession, fixedHeader, message);
-        String clientId = clientSession.getClientId();
-        if (!brokerConfig.getRetainAvailable() && fixedHeader.isRetain()) {
-            // broker没有开启保留消息功能，禁止发布保留消息
-            log.warn("retain not available, clientId: {}", clientId);
-            throw BrokerException.of(Reason.RETAIN_NOT_SUPPORTED);
-        } else if (MessageUtil.getTotalPacketSize(fixedHeader.remainingLength()) > brokerConfig.getMaximumPacketSize()) {
-            log.warn("exceeding packet size, clientId: {}, packetSize: {}, maxSize: {}", clientId,
-                    MessageUtil.getTotalPacketSize(fixedHeader.remainingLength()), brokerConfig.getMaximumPacketSize());
-            throw BrokerException.of(Reason.PACKET_TOO_LARGE);
-        }
-        return this;
-    }
-
-    @Override
     protected void handleQos1(ClientSession clientSession, Message message) {
         if (ReceiveMaximumManager.acquireInbound(clientSession.getClientId())) {
             super.handleQos1(clientSession, message);

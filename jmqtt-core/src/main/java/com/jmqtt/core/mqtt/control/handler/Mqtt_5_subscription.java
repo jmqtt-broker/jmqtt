@@ -49,17 +49,6 @@ public class Mqtt_5_subscription extends Mqtt_3_4_subscription {
                 subTopics.forEach(t -> t.getOption().setSubscriptionIdentifier(subscriptionIdentifier.value()));
             }
         }
-        for (SubTopic t : subTopics) {
-            if (!brokerConfig.getSharedSubscriptionAvailable() && t.getTopicName().startsWith(JmqttConst.SHARE_IDENTIFIERS)) {
-                log.warn("shared subscriptions not supported, clientId: {}", clientId);
-                throw BrokerException.of(Reason.SHARED_SUBSCRIPTIONS_NOT_SUPPORTED);
-            }
-            if (!brokerConfig.getWildcardSubscriptionAvailable() && (t.getTopicName().contains(JmqttConst.WILDCARD_SINGLE) ||
-                    t.getTopicName().contains(JmqttConst.WILDCARD_MULTY))) {
-                log.warn("wildcard subscriptions not supported, clientId: {}", clientId);
-                throw BrokerException.of(Reason.WILDCARD_SUBSCRIPTIONS_NOT_SUPPORTED);
-            }
-        }
         super.handleSubscription(clientSession, subTopics, variableHeader);
     }
 

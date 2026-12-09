@@ -2,11 +2,14 @@ package com.jmqtt.core.mqtt.control.handler;
 
 import com.jmqtt.core.cluster.ClusterConfig;
 import com.jmqtt.core.cluster.JmqttCluster;
+import com.jmqtt.core.common.JmqttConst;
+import com.jmqtt.core.exception.BrokerException;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
 import com.jmqtt.core.mqtt.control.dispatcher.RetainDispatcher;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
+import com.jmqtt.core.mqtt.helper.Reason;
 import com.jmqtt.core.mqtt.model.SubTopic;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
@@ -52,6 +55,18 @@ public class Mqtt_3_4_subscription implements SubscriptionHandler {
 
     @Override
     public void handleSubscription(ClientSession clientSession, List<SubTopic> subTopics, MqttMessageIdAndPropertiesVariableHeader variableHeader) {
+        String clientId = clientSession.getClientId();
+        for (SubTopic t : subTopics) {
+            if (!brokerConfig.getSharedSubscriptionAvailable() && t.getTopicName().startsWith(JmqttConst.SHARE_IDENTIFIERS)) {
+                log.warn("shared subscriptions not supported, clientId: {}", clientId);
+                throw BrokerException.of(Reason.SHARED_SUBSCRIPTIONS_NOT_SUPPORTED);
+            }
+            if (!brokerConfig.getWildcardSubscriptionAvailable() && (t.getTopicName().contains(JmqttConst.WILDCARD_SINGLE) ||
+                    t.getTopicName().contains(JmqttConst.WILDCARD_MULTY))) {
+                log.warn("wildcard subscriptions not supported, clientId: {}", clientId);
+                throw BrokerException.of(Reason.WILDCARD_SUBSCRIPTIONS_NOT_SUPPORTED);
+            }
+        }
         List<Integer> qosList = getTopicQos(subTopics);
         MqttMessage subAckMessage = MessageUtil.getSubAckMessage(variableHeader.messageId(), qosList);
         clientSession.getCtx().writeAndFlush(subAckMessage).addListener(future -> {
