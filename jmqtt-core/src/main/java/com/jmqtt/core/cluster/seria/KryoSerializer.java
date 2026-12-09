@@ -13,8 +13,11 @@ import com.jmqtt.core.cluster.record.ClusterMessageRecord;
 import com.jmqtt.core.cluster.record.RetainMessageRecord;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.util.Set;
 
 @Slf4j
@@ -54,7 +57,7 @@ public class KryoSerializer implements StreamSerializer<Object> {
             writeWithKryo(out, obj);
         } else {
             out.writeByte(JAVA_ROUTE);
-            out.writeObject(obj);
+            writeWithJava(out, obj);
         }
     }
 
@@ -64,7 +67,7 @@ public class KryoSerializer implements StreamSerializer<Object> {
         if (route == KRYO_ROUTE) {
             return readWithKryo(in);
         }
-        return in.readObject();
+        return readWithJava(in);
     }
 
     private boolean shouldUseKryo(Object obj) {
@@ -103,6 +106,24 @@ public class KryoSerializer implements StreamSerializer<Object> {
             throw new RuntimeException("Kryo deserialization failed", e);
         } finally {
             kryoPool.free(kryoInstance);
+        }
+    }
+
+    private void writeWithJava(ObjectDataOutput out, Object obj) throws IOException {
+        try (ByteArrayOutputStream baos = new ByteArrayOutputStream();
+             ObjectOutputStream oos = new ObjectOutputStream(baos)) {
+            oos.writeObject(obj);
+            out.writeByteArray(baos.toByteArray());
+        }
+    }
+
+    private Object readWithJava(ObjectDataInput in) throws IOException {
+        byte[] bytes = in.readByteArray();
+        if (bytes == null) return null;
+        try (ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(bytes))) {
+            return ois.readObject();
+        } catch (ClassNotFoundException e) {
+            throw new IOException(e);
         }
     }
 

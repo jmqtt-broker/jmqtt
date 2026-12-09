@@ -111,9 +111,8 @@ public class JmqttCluster {
             hazelcastConfig.getMemberAttributeConfig().setAttribute(INSTANCE_NAME, config.getCurrentNodeName());
             hazelcastConfig.getMemberAttributeConfig().setAttribute(INSTANCE_ROLE, config.getRole().name());
 
-            // 使用Kryo序列化器（仅用于JMQTT业务对象，不覆盖Hazelcast内部序列化）
             hazelcastConfig.getSerializationConfig().setGlobalSerializerConfig(
-                    new GlobalSerializerConfig().setImplementation(new KryoSerializer())
+                    new GlobalSerializerConfig().setImplementation(new KryoSerializer()).setOverrideJavaSerialization(true)
             );
 
             NetworkConfig network = hazelcastConfig.getNetworkConfig();
