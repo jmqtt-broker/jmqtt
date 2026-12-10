@@ -53,6 +53,7 @@
         <snakeyaml.version>2.7</snakeyaml.version>
         <h2.version>2.5.252</h2.version>
         <mybatis-plus.version>3.5.17</mybatis-plus.version>
+        <ssl.version>2.0.65.Final</ssl.version>
     </properties>
 
     <dependencyManagement>
@@ -61,6 +62,11 @@
                 <groupId>io.netty</groupId>
                 <artifactId>netty-all</artifactId>
                 <version>${netty.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-tcnative-boringssl-static</artifactId>
+                <version>${ssl.version}</version>
             </dependency>
             <dependency>
                 <groupId>cn.hutool</groupId>

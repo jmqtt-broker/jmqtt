@@ -87,7 +87,7 @@ public class TLS {
                 tmf.init(ks);
                 contextBuilder.trustManager(tmf);
             }
-            return contextBuilder.sslProvider(SslProvider.valueOf("JDK")).build();
+            return contextBuilder.sslProvider(SslProvider.OPENSSL).protocols("TLSv1.2", "TLSv1.3").build();
         } catch (Exception ex) {
             log.error("Create ssl context failure.", ex);
         }
