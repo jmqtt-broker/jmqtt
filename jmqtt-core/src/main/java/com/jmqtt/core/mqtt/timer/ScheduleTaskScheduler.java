@@ -162,7 +162,7 @@ public class ScheduleTaskScheduler implements Control {
         if (timeout != null) {
             timeout.cancel();
             storage.remove(timerId);
-            log.info("Schedule task canceled: timerId={}", timerId);
+            log.debug("Schedule task canceled: timerId={}", timerId);
         }
     }
 
@@ -205,7 +205,7 @@ public class ScheduleTaskScheduler implements Control {
         Timeout timeout = wheelTimer.newTimeout(timerTask,
                 Math.max(delayMs, 100L), TimeUnit.MILLISECONDS);
         timeouts.put(task.getTimerId(), timeout);
-        log.info("Schedule task added: timerId={}, type={}, delayMs={}, cycle={}",
+        log.debug("Schedule task added: timerId={}, type={}, delayMs={}, cycle={}",
                 task.getTimerId(), task.getType(), delayMs, task.getCycle());
     }
 

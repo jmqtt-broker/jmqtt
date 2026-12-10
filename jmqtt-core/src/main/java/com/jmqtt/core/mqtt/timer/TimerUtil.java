@@ -25,12 +25,12 @@ public class TimerUtil {
         scheduler.start();
         scheduler.registerHandler(TimerType.SESSION, task -> {
             String clientId = task.getData();
-            log.info("session timeout, clientId: {}", clientId);
+            log.debug("session timeout, clientId: {}", clientId);
             JmqttContext.getSessionStore().clearSession(clientId, true);
         });
         scheduler.registerHandler(TimerType.WILL, task -> {
             try {
-                log.info("will publish, clientId: {}", task.getTimerId());
+                log.debug("will publish, clientId: {}", task.getTimerId());
                 Message willMessage = JSONUtil.toBean(task.getData(), Message.class);
                 JmqttContext.getMessageDispatcher().accept(willMessage);
                 MessageStore messageStore = JmqttContext.getMessageStore();

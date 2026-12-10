@@ -120,7 +120,7 @@ public class Mqtt_3_4_connect implements ConnectHandler {
         sessionStore.storeSession(ss);
         connectAck(ctx, sessionPresent, null).addListener(future -> {
             if (future.isSuccess()) {
-                log.info("[CONNECT success: {}] -> {} connect to this mqtt server", remoteAddress, clientId);
+                log.debug("[CONNECT success: {}] -> {} connect to this mqtt server", remoteAddress, clientId);
             }
         });
     }
@@ -172,7 +172,7 @@ public class Mqtt_3_4_connect implements ConnectHandler {
         message.setStoreTime(System.currentTimeMillis());
         message.setClientId(clientId);
         messageStore.storeWillMessageLocalOnlyAsync(message);
-        log.info("[WillMessageStore] : {} store will message:{}", clientId, message);
+        log.debug("[WillMessageStore] : {} store will message:{}", clientId, message);
     }
 
     protected ChannelFuture connectAck(ChannelHandlerContext ctx, boolean sessionPresent, MqttProperties responseProperties) {

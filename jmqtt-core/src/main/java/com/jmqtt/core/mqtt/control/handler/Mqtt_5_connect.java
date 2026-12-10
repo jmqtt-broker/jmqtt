@@ -75,7 +75,7 @@ public class Mqtt_5_connect extends Mqtt_3_4_connect {
                 .build();
         sessionStore.storeSession(ss);
         connectAck(ctx, sessionPresent, responseProperties);
-        log.info("[CONNECT success: {}] -> {} connect to this mqtt server", remoteAddress, clientId);
+        log.debug("[CONNECT success: {}] -> {} connect to this mqtt server", remoteAddress, clientId);
     }
 
     private void serverOptional(MqttProperties properties) {

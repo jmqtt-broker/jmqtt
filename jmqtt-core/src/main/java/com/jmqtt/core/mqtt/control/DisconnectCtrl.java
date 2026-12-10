@@ -43,7 +43,7 @@ public class DisconnectCtrl extends BaseCtrl {
             }
             ctx.close().addListener(future -> {
                 if (future.isDone()) {
-                    log.info("[DISCONNECT] -> {} disconnect mqtt server", clientId);
+                    log.debug("[DISCONNECT] -> {} disconnect mqtt server", clientId);
                 }
             });
         } else {

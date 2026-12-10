@@ -38,12 +38,12 @@ public class DefaultChannelEventListener implements ChannelEventListener {
 
     @Override
     public void onChannelConnect(String remoteAddr, Channel channel) {
-        log.info("onChannelConnect, remoteAddr:[{}],Channel:{{}}", remoteAddr, channel.toString());
+        log.debug("onChannelConnect, remoteAddr:[{}],Channel:{{}}", remoteAddr, channel.toString());
     }
 
     @Override
     public void onChannelClose(String remoteAddr, Channel channel) {
-        log.info("onChannelClose, remoteAddr:[{}],Channel:{{}}", remoteAddr, channel.toString());
+        log.debug("onChannelClose, remoteAddr:[{}],Channel:{{}}", remoteAddr, channel.toString());
         String clientId = ChannelUtil.getClientId(channel);
         if (StrUtil.isNotEmpty(clientId)) {
             ClientSession session = ClientManager.getClient(clientId);

@@ -138,7 +138,7 @@ public class AuthCtrl extends BaseCtrl {
                     MqttProperties.MqttPropertyType.AUTHENTICATION_DATA.value(), responseData));
             ctx.channel().attr(ChannelUtil.CONNACK_AUTH_PROPS_KEY).set(connackAuthProps);
 
-            log.info("SCRAM auth success, clientId={}, mechanism={}, user={}", clientId, mechanism.getName(), state.getUsername());
+            log.debug("SCRAM auth success, clientId={}, mechanism={}, user={}", clientId, mechanism.getName(), state.getUsername());
 
             MqttConnectVariableHeader variableHeader = connectMessage.variableHeader();
             boolean cleanStart = variableHeader.isCleanSession();

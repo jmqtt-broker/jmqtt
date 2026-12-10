@@ -205,7 +205,7 @@ public class ConnectCtrl extends BaseCtrl {
 
             byte[] responseData = serverFirstMessage.getBytes(StandardCharsets.UTF_8);
             ctx.writeAndFlush(MessageUtil.getAuthMessage(AuthCode.CONTINUE.getReasonCode(), mechanism.getName(), responseData));
-            log.info("Enhanced SCRAM auth started for clientId={}, mechanism={}, user={}",
+            log.debug("Enhanced SCRAM auth started for clientId={}, mechanism={}, user={}",
                     clientId, mechanism.getName(), state.getUsername());
         } catch (Exception e) {
             log.warn("Failed to start enhanced auth, clientId={}, error={}", clientId, e.getMessage());

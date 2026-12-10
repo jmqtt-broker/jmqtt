@@ -153,17 +153,17 @@ public class JmqttBroker {
     }
 
     public void shutdown() {
+        ConfigSync.saveSnapshot();
         this.nettyServer.stop();
+        TimerUtil.stop();
         this.messageDispatcher.stop();
         RetainDispatcher.getInstance().stop();
-        TimerUtil.stop();
         if (this.sessionStore instanceof LocalSessionStore) {
             ((LocalSessionStore) this.sessionStore).drainAndFlushAll();
         }
         if (this.messageStore instanceof LocalMessageStore) {
             ((LocalMessageStore) this.messageStore).drainAndFlushAll();
         }
-        ConfigSync.saveSnapshot();
         JmqttCluster.shutdown();
         log.info("Jmqtt broker shutdown!");
     }
