@@ -116,7 +116,6 @@ public class JmqttCluster {
     }
 
     private static void replaySubscriptions() {
-        String localBrokerId = JmqttContext.currentNodeName();
         SubscriptionMatcher matcher = JmqttContext.getSubscriptionMatcher();
         if (subscriptionMap == null || matcher == null) {
             return;
@@ -131,8 +130,10 @@ public class JmqttCluster {
                 subCount++;
             }
         }
-        long elapsed = (System.nanoTime() - start) / 1_000_000;
-        log.info("[Replay] Subscriptions replayed: {} remote, {}ms", subCount, elapsed);
+        if (subCount > 0) {
+            long elapsed = (System.nanoTime() - start) / 1_000_000;
+            log.info("[Replay] Subscriptions replayed: {} remote, {}ms", subCount, elapsed);
+        }
     }
 
     private static void replaySessions() {
@@ -151,8 +152,10 @@ public class JmqttCluster {
                 sessionCount++;
             }
         }
-        long elapsed = (System.nanoTime() - start) / 1_000_000;
-        log.info("[Replay] Sessions queued to DB: {} remote, {}ms", sessionCount, elapsed);
+        if (sessionCount > 0) {
+            long elapsed = (System.nanoTime() - start) / 1_000_000;
+            log.info("[Replay] Sessions queued to DB: {} remote, {}ms", sessionCount, elapsed);
+        }
     }
 
     private static void createCluster(ClusterConfig config) throws Exception {
