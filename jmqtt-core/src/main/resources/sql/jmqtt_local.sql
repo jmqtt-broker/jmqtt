@@ -99,14 +99,6 @@ CREATE TABLE IF NOT EXISTS `jmqtt_broker`
     PRIMARY KEY (`broker_id`)
 );
 
--- DROP TABLE `broker_config`;
-CREATE TABLE IF NOT EXISTS `broker_config`
-(
-    `broker_id` varchar(100) NOT NULL COMMENT 'broker唯一标识',
-    `config`    json         NOT NULL COMMENT '配置详情',
-    PRIMARY KEY (`broker_id`)
-);
-
 -- DROP TABLE `schedule_task`;
 CREATE TABLE IF NOT EXISTS `schedule_task`
 (

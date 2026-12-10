@@ -24,6 +24,7 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -99,37 +100,59 @@ public class JmqttCluster {
                 cleanupSubscriptionsOfNode(removedNodeName);
             }
         });
-        replayToLocal();
+        asyncReplayToLocal();
         log.info("jmqtt cluster started, currentNodeName = {}, members = {}", config.getCurrentNodeName(), CLUSTER.getCluster().getMembers());
     }
 
-    private static void replayToLocal() {
+    private static void asyncReplayToLocal() {
+        Thread.startVirtualThread(() -> {
+            try {
+                replaySubscriptions();
+                replaySessions();
+            } catch (Throwable t) {
+                log.error("asyncReplayToLocal failed", t);
+            }
+        });
+    }
+
+    private static void replaySubscriptions() {
         String localBrokerId = JmqttContext.currentNodeName();
         SubscriptionMatcher matcher = JmqttContext.getSubscriptionMatcher();
-
+        if (subscriptionMap == null || matcher == null) {
+            return;
+        }
+        long start = System.nanoTime();
         int subCount = 0;
-        if (subscriptionMap != null && matcher != null) {
-            for (Subscription sub : subscriptionMap.values()) {
-                if (sub != null && !localBrokerId.equals(sub.getBrokerId())) {
-                    matcher.subscribe(sub);
-                    subCount++;
-                }
+        Iterator<Map.Entry<String, Subscription>> it = subscriptionMap.iterator(1000);
+        while (it.hasNext()) {
+            Subscription sub = it.next().getValue();
+            if (sub != null) {
+                matcher.subscribe(sub);
+                subCount++;
             }
         }
+        long elapsed = (System.nanoTime() - start) / 1_000_000;
+        log.info("[Replay] Subscriptions replayed: {} remote, {}ms", subCount, elapsed);
+    }
 
+    private static void replaySessions() {
+        String localBrokerId = JmqttContext.currentNodeName();
+        if (sessionMap == null) {
+            return;
+        }
+        long start = System.nanoTime();
         int sessionCount = 0;
-        if (sessionMap != null) {
-            for (SessionState state : sessionMap.values()) {
-                if (state != null && !localBrokerId.equals(state.getBrokerId())) {
-                    JmqttContext.getSessionStore().storeSessionLocalOnly(state);
-                    sessionCount++;
-                }
+        var sessionStore = JmqttContext.getSessionStore();
+        var it = sessionMap.iterator(1000);
+        while (it.hasNext()) {
+            SessionState state = it.next().getValue();
+            if (state != null && !localBrokerId.equals(state.getBrokerId())) {
+                sessionStore.storeSessionLocalOnlyAsync(state);
+                sessionCount++;
             }
         }
-
-        if (subCount > 0 || sessionCount > 0) {
-            log.info("Replayed cluster state: {} remote subscriptions, {} remote sessions loaded to local.", subCount, sessionCount);
-        }
+        long elapsed = (System.nanoTime() - start) / 1_000_000;
+        log.info("[Replay] Sessions queued to DB: {} remote, {}ms", sessionCount, elapsed);
     }
 
     private static void createCluster(ClusterConfig config) throws Exception {

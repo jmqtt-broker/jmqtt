@@ -51,6 +51,7 @@ public class ConfigSync {
 
         if (!configMap.isEmpty()) {
             applyMapToConfig(configMap, localConfig);
+            saveSnapshot();
         } else {
             try {
                 configMap.lock(CONFIG_INIT_LOCK, LOCK_LEASE_SECONDS, TimeUnit.SECONDS);
@@ -71,6 +72,7 @@ public class ConfigSync {
                         configMap.put(e.getKey(), e.getValue());
                     }
                     applyMapToConfig(configMap, localConfig);
+                    saveSnapshot();
                 }
             } catch (Exception e) {
                 log.warn("Failed to initialize global config via distributed lock.", e);

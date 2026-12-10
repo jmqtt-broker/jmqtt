@@ -140,21 +140,6 @@ COMMENT ON COLUMN jmqtt_broker.status IS '是否在线';
 COMMENT ON COLUMN jmqtt_broker.online_at IS '上线时间';
 COMMENT ON COLUMN jmqtt_broker.offline_at IS '离线时间';
 
-
--- ----------------------------
--- Table structure for broker_config
--- ----------------------------
-CREATE TABLE IF NOT EXISTS broker_config
-(
-    broker_id VARCHAR(100) NOT NULL,
-    config    JSONB        NOT NULL,
-    PRIMARY KEY (broker_id)
-);
-
-COMMENT ON COLUMN broker_config.broker_id IS 'broker唯一标识';
-COMMENT ON COLUMN broker_config.config IS '配置详情';
-
-
 -- ----------------------------
 -- Table structure for schedule_task
 -- ----------------------------
