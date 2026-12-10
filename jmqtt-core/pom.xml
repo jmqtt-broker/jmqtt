@@ -25,8 +25,8 @@
         </dependency>
         <!-- mqtt over quic. -->
         <dependency>
-            <groupId>io.netty.incubator</groupId>
-            <artifactId>netty-incubator-codec-native-quic</artifactId>
+            <groupId>io.netty</groupId>
+            <artifactId>netty-codec-native-quic</artifactId>
         </dependency>
         <dependency>
             <groupId>io.netty</groupId>

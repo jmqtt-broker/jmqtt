@@ -4,6 +4,8 @@ import com.jmqtt.core.exception.ConfigException;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.handler.ssl.*;
+import io.netty.handler.codec.quic.QuicSslContext;
+import io.netty.handler.codec.quic.QuicSslContextBuilder;
 import lombok.*;
 import lombok.extern.slf4j.Slf4j;
 
@@ -90,6 +92,34 @@ public class TLS {
             return contextBuilder.sslProvider(SslProvider.OPENSSL).protocols("TLSv1.2", "TLSv1.3").build();
         } catch (Exception ex) {
             log.error("Create ssl context failure.", ex);
+        }
+        return null;
+    }
+
+    public QuicSslContext createQuicSslContext() {
+        try {
+            InputStream ksInputStream;
+            if (sslKeyFilePath.startsWith("classpath:")) {
+                ksInputStream = TLS.class.getClassLoader().getResourceAsStream(sslKeyFilePath.replace("classpath:", "").trim());
+            } else {
+                ksInputStream = new FileInputStream(sslKeyFilePath);
+            }
+            KeyStore ks = KeyStore.getInstance(sslKeyStoreType);
+            ks.load(ksInputStream, sslStorePwd.toCharArray());
+            KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+            kmf.init(ks, sslManagerPwd.toCharArray());
+
+            QuicSslContextBuilder builder = QuicSslContextBuilder.forServer(kmf, null);
+            if (useClientCa) {
+                builder.clientAuth(ClientAuth.REQUIRE);
+                TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+                tmf.init(ks);
+                builder.trustManager(tmf);
+            }
+            builder.applicationProtocols("mqtt");
+            return builder.build();
+        } catch (Exception ex) {
+            log.error("Create QUIC ssl context failure.", ex);
         }
         return null;
     }

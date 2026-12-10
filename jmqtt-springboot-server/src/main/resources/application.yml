@@ -53,8 +53,9 @@ jmqtt:
   netty:
     tcp-port: 1885
     websocket-port: 1886
-    sslTcpPort: 8885
-    sslWebsocketPort: 8886
+    ssl-tcp-port: 8885
+    ssl-websocket-port: 8886
+    quic-port: 14568
   cluster:
     cluster-name: "JMQTT-CLUSTER"
     port: 5702

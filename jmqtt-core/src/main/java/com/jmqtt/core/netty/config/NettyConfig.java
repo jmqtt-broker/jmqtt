@@ -30,6 +30,9 @@ public class NettyConfig {
     private Boolean enableSslWebsocket = true;
     private int sslWebsocketPort = 8884;
 
+    private Boolean enableQuic = true;
+    private int quicPort = 14567;
+
     private TLS tls;
 
 }
