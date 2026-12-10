@@ -7,7 +7,7 @@
 **JMQTT** 是一个去中心化分布式 MQTT Broker，采用 Java 21 + Netty + Hazelcast 构建。
 
 - **协议支持**：MQTT 3.1、MQTT 3.1.1、MQTT 5.0 三版本统一接入，按协议等级分流处理
-- **传输层**：TCP / WebSocket / SSL-TCP / SSL-WebSocket，四端口独立监听
+- **传输层**：TCP / WebSocket / SSL-TCP / SSL-WebSocket / **QUIC**（RFC 9220，基于 Netty quiche，强制 TLS 1.3），五端口独立监听
 - **集群模式**：基于 Hazelcast，支持多节点消息转发、会话同步（Session 通过 IMap EntryListener 自动跨节点传播，无需手动 broadcast）
 - **持久化**：内置 H2 文件数据库（MyBatis-Plus），会话/消息/订阅可持久化；每个节点独立 H2，集群 EntryListener 保证各节点 session 数据一致性
 
@@ -20,18 +20,20 @@
 │                         客户端层                                │
 │      MQTTX / mosquitto_pub / 自定义 MQTT 客户端                  │
 └──────────────────────────┬──────────────────────────────────────┘
-                           │ TCP / WebSocket / SSL
+                           │ TCP / WebSocket / SSL / QUIC(UDP)
                            ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │                      Netty 网络层                                │
-│  ┌─────────┐  ┌─────────┐  ┌──────────┐  ┌──────────┐          │
-│  │ TCP:1883│  │ WS :1884│  │SSL-TCP   │  │SSL-WS    │          │
-│  └────┬────┘  └────┬────┘  └─────┬────┘  └─────┬────┘          │
-│       └────────────┴─────────────┴─────────────┘               │
-│                              │                                  │
-│                    NettyMqttHandler                              │
-│                   (协议解码 → VirtualThread)                      │
-│                              │                                  │
+│  ┌─────────┐  ┌─────────┐  ┌──────────┐  ┌──────────┐ ┌──────┐ │
+│  │ TCP:1883│  │ WS :1884│  │SSL-TCP   │  │SSL-WS    │ │ QUIC │ │
+│  └────┬────┘  └────┬────┘  └─────┬────┘  └─────┬────┘ └──┬───┘ │
+│       └────────────┴─────────────┴─────────────┘         │      │
+│                              │                           │      │
+│                    NettyMqttHandler                      │      │
+│                   (协议解码 → VirtualThread)               │      │
+│                              │                           │      │
+│       ┌──────────────────────┴───────────────────────────┘      │
+│       │  QUIC 使用相同 Pipeline（QuicStreamChannel 是 Netty Channel）│
 └──────────────────────────────┼──────────────────────────────────┘
                                │
                                ▼
@@ -125,7 +127,8 @@ jmqtt-core (唯一子模块)
 |----|------|----------|
 | `JmqttBroker` | 总启动器，持有所有组件引用 | 单例（main 启动，shutdown 关闭） |
 | `JmqttContext` | 静态上下文门面，持有 broker/config/store/dispatcher 等全局引用 | 单例（与 Broker 同生命周期） |
-| `NettyServer` | 四端口 Netty 服务启动 | 单例 |
+| `NettyServer` | 五端口 Netty 服务启动（TCP/WS/SSL-TCP/SSL-WS/QUIC） | 单例 |
+| `QuicServer` | QUIC 传输层独立服务器（UDP DatagramChannel + quiche） | 单例（NettyServer 内部持有） |
 | `BaseCtrl` | MQTT 报文处理基类，按版本分发 handler | 10 个实例（每种报文类型一个） |
 | `MessageDispatcher` | 异步批量消息分发器 | 单例 |
 | `RetainDispatcher` | 保留消息异步处理器（双队列：存储/广播 + 查询下发，各自独立线程） | 单例（静态） |
@@ -175,7 +178,7 @@ JmqttBroker.start()
   │      └── 10 个 BaseCtrl 子类 → JmqttContext.registerCtrl(MqttMessageType, ctrl)
   │
   └── 9. 启动 Netty 服务
-         └── NettyServer.start() → TCP(1883) / WS(1884) / SSL(8883) / SSL-WS(8884)
+         └── NettyServer.start() → TCP(1883) / WS(1884) / SSL(8883) / SSL-WS(8884) / QUIC(14567, 可选)
 ```
 
 ---
@@ -1472,6 +1475,7 @@ if (shouldPush) {
 | 11 | ~~定时任务异步批量 flush~~ | timer | ✅ 已实现（ScheduleTaskScheduler.flushQueue） |
 | 12 | ~~离线消息异步批量 flush + maxOfflineMsgNum 自动 trim~~ | store | ✅ 已实现 |
 | 13 | ~~共享订阅失效 Bug 修复~~ | subscribe | ✅ 已实现（matchShareGroup 独立方法） |
+| 14 | ~~QUIC 传输支持（RFC 9220）~~ | netty | ✅ 已实现（QuicServer + Netty quiche + 零业务改动复用） |
 
 ---
 
@@ -1617,3 +1621,162 @@ SCRAM 认证是**跨报文有状态**的，通过 Netty Channel Attribute 在各
 | ScramServer.parseKv() 用 HashMap 解析 key=value 对 | 避免手工 split 出错 |
 | 默认内存存储（DefaultScramPasswordVerifier） | 可替换为数据库实现，支持多节点共享 |
 | SCRAM 算法日志默认 debug 级别 | 生产环境不打印敏感算法中间态，排查时可临时开启 |
+
+---
+
+## 18. QUIC 传输支持（RFC 9220 MQTT over QUIC）
+
+### 18.1 设计概述
+
+JMQTT 支持 **MQTT over QUIC（RFC 9220）**，基于 Netty 4.2.16 内置的 `netty-codec-native-quic`（Cloudflare quiche 实现）。QUIC 强制 TLS 1.3，基于 UDP，在移动 IoT、弱网、跨境等场景下相比 TCP 有显著优势。
+
+**核心设计决策：零业务改动复用。** `QuicStreamChannel extends DuplexChannel extends Channel`，QUIC Stream 在 Netty 中就是一个标准的 `Channel`，因此所有现有的 MQTT Pipeline（Decoder → Handler → Ctrl）完全不需要任何修改。
+
+### 18.2 架构
+
+```
+Client (MQTT over QUIC)                        Broker (JMQTT)
+  │                                               │
+  │──── UDP Datagram (QUIC Connection) ───────────►│
+  │                                               │
+  │  ├── QuicConnection (客户端 IP + Connection ID) │
+  │  │                                            │
+  │  │  ├── Stream-0 (双向, 一个 MQTT 会话)       │
+  │  │  │   │                                     │
+  │  │  │   │  QuicStreamChannel extends Channel  │
+  │  │  │   │   ┌─────────────────────────────┐  │
+  │  │  │   │   │ Netty Pipeline (与 TCP 相同) │  │
+  │  │  │   │   │  MqttDecoder                 │  │
+  │  │  │   │   │  MqttEncoder                 │  │
+  │  │  │   │   │  NettyConnectHandler          │  │
+  │  │  │   │   │  MqttHandler (VirtualThread)   │  │
+  │  │  │   │   └─────────────────────────────┘  │
+  │  │  │   │                                     │
+  │  │  │   └── CONNECT → CONNACK → PUBLISH → ... │
+  │  │  │                                         │
+  │  │  ├── Stream-1 (另一个 MQTT 会话)            │
+  │  │  │   └── ...                               │
+  │  │  │                                         │
+  │  │  └── Stream-N ...                          │
+  │                                               │
+  │  └── QuicConnection (另一个客户端)              │
+  │      └── Stream-0 ...                         │
+```
+
+### 18.3 与 TCP 的对比
+
+| 维度 | TCP / SSL-TCP | QUIC |
+|------|---------------|------|
+| **底层协议** | TCP（内核实现） | UDP（用户态 quiche） |
+| **握手 RTT** | 2-3 RTT（TCP 握手 + TLS） | 0-RTT（会话复用）或 1-RTT |
+| **队头阻塞** | 有（单字节序） | 无（多 Stream 独立） |
+| **连接迁移** | 不支持（IP 变了断连） | ✅ Connection ID 标识，IP 变化无缝续接 |
+| **TLS 版本** | TLS 1.2 / 1.3 可选 | **强制 TLS 1.3** |
+| **加密** | 可选（明文 TCP） | **强制加密** |
+| **拥塞控制** | 内核固定（CUBIC/BBR） | 可运行时切换 |
+| **传输开销** | 较低（内核高效实现） | 略高（用户态实现） |
+
+### 18.4 核心类结构
+
+```
+netty/
+├── NettyServer.java        ← 主启动器，持有 QuicServer 实例
+└── QuicServer.java         ← QUIC 独立服务器
+
+QuicServer 关键成员:
+├── quicGroup: EventLoopGroup             ← UDP DatagramChannel 专属事件循环组
+├── serverChannel: Channel                ← UDP ServerChannel
+├── nettyEventExecutor: ChannelEventExecutor  ← 与 NettyServer 共享（同实例）
+├── executorService: ExecutorService      ← 与 NettyServer 共享（同实例）
+├── buildQuicSslContext()                 ← QUIC 专用 SSL 上下文（TLS 1.3, ALPN=mqtt）
+└── buildQuicChannelInitializer()         ← Pipeline 初始化（与 TCP 相同的 Handler）
+```
+
+### 18.5 QUIC 配置
+
+```yaml
+netty:
+  enableQuic: false        # QUIC 总开关（默认关闭）
+  quicPort: 14567          # QUIC UDP 端口
+
+# TLS 配置复用 Netty SSL TCP 的证书（netty.sslTcpPort 相关配置）
+# QUIC 强制 TLS 1.3，使用 boringssl 实现
+```
+
+### 18.6 共享资源设计
+
+QuicServer 与 NettyServer **共享两个关键资源**，避免重复创建：
+
+| 资源 | 共享方式 | 原因 |
+|------|----------|------|
+| ChannelEventExecutor | NettyServer 创建后直接传给 QuicServer | 所有传输层的 channelActive/Inactive 事件都往同一个队列 putEvent()，一个线程统一分发 |
+| ExecutorService | NettyServer 创建后直接传给 QuicServer | Ctrl 处理都是 executorService.submit(() -> ctrl.processCtrl(...))，无独立必要 |
+
+**无法共享的资源**：QUIC 需要独立的 EventLoopGroup，因为底层用 DatagramChannel（UDP），与 TCP 的 NioServerSocketChannel 是不同类型。
+
+### 18.7 TLS 配置
+
+QUIC 强制 TLS 1.3，JMQTT 使用 `netty-tcnative-boringssl-static`：
+
+```java
+QuicSslContextBuilder.forServer(privateKey, certChain)
+    .applicationProtocols("mqtt")     // ALPN 宣告 MQTT 协议
+    .sessionTimeout(24h)             // 会话票据超时（支持 0-RTT）
+    .build();
+```
+
+SSL 证书与 SSL-TCP 端口复用同一套配置（NettyConfig 中 sslCertPath / sslPrivateKeyPath）。
+
+### 18.8 连接模型：1 QUIC Connection = N 个 MQTT 会话
+
+```
+一个 UDP DatagramSocket 上承载多个 QUIC Connection（不同客户端）：
+  ├── Client A → QuicConnection(ID=aaa)
+  │     ├── Stream-0 → MQTT Session (clientId=dev-001)
+  │     └── Stream-1 → MQTT Session (clientId=dev-002)
+  ├── Client B → QuicConnection(ID=bbb)
+  │     └── Stream-0 → MQTT Session (clientId=car-003)
+  └── ...
+
+每个 QuicStreamChannel 触发独立的 channelActive/Inactive 事件
+→ NettyConnectHandler 正常建立/断开 ClientSession
+→ 业务代码完全不感知传输层差异
+```
+
+### 18.9 Native 库加载
+
+QUIC 依赖 Cloudflare quiche 的 native 库，打包在 `netty-codec-native-quic` 中：
+
+```
+io.netty:netty-codec-native-quic:4.2.16.Final (pom, runtime scope)
+├── netty-codec-classes-quic      ← Java 类
+├── netty-codec-native-quic:windows-x86_64  ← Windows DLL
+├── netty-codec-native-quic:linux-x86_64    ← Linux .so
+└── netty-codec-native-quic:osx-x86_64      ← macOS .dylib
+```
+
+运行时自动根据 OS + Arch 加载正确的 native 库，`Quic.ensureAvailability()` 会验证加载成功。
+
+### 18.10 使用场景推荐
+
+| 场景 | QUIC | TCP | 原因 |
+|------|------|-----|------|
+| 移动 IoT（WiFi↔4G↔5G 切换） | ✅ | ❌ | 连接迁移，会话不中断 |
+| 弱网 / 跨境 / 高 RTT | ✅ | ⚠️ | 0-RTT 重连，无队头阻塞 |
+| 多 Topic 并行推送 | ✅ | ❌ | 多 Stream 独立，告警不被遥测阻塞 |
+| 运营商 UDP 穿透 | ✅ | ⚠️ | UDP 443 穿透率更高 |
+| 局域网有线 | 一般 | ✅ | TCP 更成熟，QUIC 开销略大 |
+| 资源受限嵌入式 | ❌ | ✅ | QUIC 额外用户态开销 |
+
+### 18.11 与现有业务代码的零侵入
+
+QUIC 支持的核心设计优势是**业务代码完全不需要修改**：
+
+| 代码位置 | 原来怎么用 | QUIC 下怎么用 | 是否改 |
+|----------|-----------|--------------|--------|
+| ChannelHelper.getRemoteAddr(Channel) | TCP SocketChannel | QuicStreamChannel ✅ | ❌ |
+| ChannelUtil.getClientId(Channel) | TCP Channel | QuicStreamChannel ✅ | ❌ |
+| NettyConnectHandler channelActive/Inactive | TCP 事件 | QuicStreamChannel 事件 ✅ | ❌ |
+| MessageDispatcher write() | session.getCtx().writeAndFlush() | QuicStreamChannel Pipeline 直接写 ✅ | ❌ |
+| 所有 Ctrl 类 processCtrl() | ChannelHandlerContext | QuicStreamChannel 的 Context ✅ | ❌ |
+| 集群消息转发 | Hazelcast Queue | 完全独立于传输层 ✅ | ❌ |

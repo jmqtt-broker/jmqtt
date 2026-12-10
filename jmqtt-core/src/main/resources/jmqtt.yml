@@ -8,6 +8,10 @@ netty:
   websocketPort: 1884
   sslTcpPort: 8883
   sslWebsocketPort: 8884
+  # QUIC 传输支持（RFC 9220 MQTT over QUIC）
+  # 默认开启，启动前请确保 TLS 证书已配置
+  enableQuic: true
+  quicPort: 14567
 
 cluster:
   # 集群名称，所有节点必须相同，非必填，默认值为JMQTT-CLUSTER

@@ -11,7 +11,7 @@
 ## 功能特性
 
 - ✅ MQTT 3.1 / 3.1.1 / 5.0 协议完整支持
-- ✅ TCP、WebSocket、SSL/TCP、SSL/WebSocket 四种传输
+- ✅ TCP、WebSocket、SSL/TCP、SSL/WebSocket、QUIC 五种传输
 - ✅ 基于 Hazelcast 的分布式集群（种子节点自动发现）
 - ✅ 内置 H2 文件数据库持久化（无需外部 DB）
 - ✅ QoS 0 / 1 / 2 完整消息流程（含幂等处理）
@@ -97,6 +97,8 @@ netty:
   websocketPort: 1884       # WebSocket 端口
   sslTcpPort: 8883          # SSL/TCP 端口
   sslWebsocketPort: 8884    # SSL/WebSocket 端口
+  enableQuic: false         # QUIC 开关（默认关闭）
+  quicPort: 14567           # QUIC 端口（UDP）
 
 cluster:
   enable: true              # 是否启用集群
@@ -218,7 +220,9 @@ jmqtt/
 | 组件 | 依赖 | 版本 |
 |------|------|------|
 | 语言 | OpenJDK | 21 |
-| 网络框架 | Netty | 4.1.54.Final |
+| 网络框架 | Netty | 4.2.16.Final |
+| QUIC | netty-codec-native-quic | 4.2.16.Final |
+| TLS | netty-tcnative-boringssl-static | 2.0.65.Final |
 | 集群 | Hazelcast | 5.7.0 |
 | 持久化 | MyBatis-Plus + H2 | 3.5.17 / 2.5.252 |
 | 工具库 | Hutool | 5.8.46 |
