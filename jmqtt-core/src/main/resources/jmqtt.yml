@@ -9,8 +9,8 @@ netty:
   sslTcpPort: 8883
   sslWebsocketPort: 8884
   # QUIC 传输支持（RFC 9220 MQTT over QUIC）
-  # 默认开启，启动前请确保 TLS 证书已配置
-  enableQuic: true
+  # 默认关闭，启动前请确保 TLS 证书已配置
+  enableQuic: false
   quicPort: 14567
 
 cluster:
