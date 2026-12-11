@@ -38,7 +38,7 @@ public class TopicAliasManager {
         if (StringUtils.isBlank(topic)) {
             Map<Integer, Object> properties = message.getProperties();
             if (properties != null && !properties.isEmpty()) {
-                Integer topicAlias = (Integer) properties.get(MqttProperties.MqttPropertyType.TOPIC_ALIAS.value());
+                Integer topicAlias = (Integer) properties.get(MqttProperties.TOPIC_ALIAS);
                 topic = get(message.getClientId(), topicAlias);
             }
         }

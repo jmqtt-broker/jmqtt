@@ -80,7 +80,7 @@ public class Mqtt_3_4_subscription implements SubscriptionHandler {
     public List<SubTopic> getTopics(List<MqttTopicSubscription> subscriptions, MqttMessageIdAndPropertiesVariableHeader variableHeader) {
         List<SubTopic> topicList = new ArrayList<>(subscriptions.size());
         for (MqttTopicSubscription subscription : subscriptions) {
-            SubTopic topic = new SubTopic(subscription.topicName(), subscription.qualityOfService().value());
+            SubTopic topic = new SubTopic(subscription.topicFilter(), subscription.qualityOfService().value());
             topicList.add(topic);
         }
         return topicList;

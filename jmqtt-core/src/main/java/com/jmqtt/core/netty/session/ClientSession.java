@@ -63,7 +63,7 @@ public class ClientSession {
     public int timeoutSecond() {
         if (isMqtt5()) {
             Integer expire = (Integer) JmqttContext.getSessionStore()
-                    .getClientProperty(clientId, MqttProperties.MqttPropertyType.SESSION_EXPIRY_INTERVAL.value());
+                    .getClientProperty(clientId, MqttProperties.SESSION_EXPIRY_INTERVAL);
             return expire != null ? expire : JmqttContext.getJmqttConfig().getBroker().getDefaultSessionTimeout();
         } else {
             // cleanStart=false时：

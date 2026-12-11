@@ -73,9 +73,9 @@ public class AuthCtrl extends BaseCtrl {
         String authMethod = null;
         byte[] authData = null;
         for (MqttProperties.MqttProperty<?> prop : properties.listAll()) {
-            if (prop.propertyId() == MqttProperties.MqttPropertyType.AUTHENTICATION_METHOD.value()) {
+            if (prop.propertyId() == MqttProperties.AUTHENTICATION_METHOD) {
                 authMethod = (String) prop.value();
-            } else if (prop.propertyId() == MqttProperties.MqttPropertyType.AUTHENTICATION_DATA.value()) {
+            } else if (prop.propertyId() == MqttProperties.AUTHENTICATION_DATA) {
                 authData = (byte[]) prop.value();
             }
         }
@@ -133,9 +133,9 @@ public class AuthCtrl extends BaseCtrl {
 
             MqttProperties connackAuthProps = new MqttProperties();
             connackAuthProps.add(new MqttProperties.StringProperty(
-                    MqttProperties.MqttPropertyType.AUTHENTICATION_METHOD.value(), mechanism.getName()));
+                    MqttProperties.AUTHENTICATION_METHOD, mechanism.getName()));
             connackAuthProps.add(new MqttProperties.BinaryProperty(
-                    MqttProperties.MqttPropertyType.AUTHENTICATION_DATA.value(), responseData));
+                    MqttProperties.AUTHENTICATION_DATA, responseData));
             ctx.channel().attr(ChannelUtil.CONNACK_AUTH_PROPS_KEY).set(connackAuthProps);
 
             log.debug("SCRAM auth success, clientId={}, mechanism={}, user={}", clientId, mechanism.getName(), state.getUsername());

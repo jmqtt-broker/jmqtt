@@ -228,7 +228,7 @@ public class MessageDispatcher implements Control {
 
     private boolean checkPackageSize(ClientSession clientSession, int remainingLength) {
         String clientId = clientSession.getClientId();
-        Integer maxPackageSize = (Integer) sessionStore.getClientProperty(clientId, MqttProperties.MqttPropertyType.MAXIMUM_PACKET_SIZE.value());
+        Integer maxPackageSize = (Integer) sessionStore.getClientProperty(clientId, MqttProperties.MAXIMUM_PACKET_SIZE);
         return maxPackageSize != null && MessageUtil.getTotalPacketSize(remainingLength) > maxPackageSize;
     }
 

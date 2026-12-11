@@ -38,7 +38,7 @@ public class Mqtt_5_message extends Mqtt_3_4_message {
         MqttProperties properties = variableHeader.properties();
         if (properties != null && !properties.isEmpty()) {
             MqttProperties.IntegerProperty topicAlias = (MqttProperties.IntegerProperty)
-                    properties.getProperty(MqttProperties.MqttPropertyType.TOPIC_ALIAS.value());
+                    properties.getProperty(MqttProperties.TOPIC_ALIAS);
             if (topicAlias != null) {
                 if (topicAlias.value() > brokerConfig.getTopicAliasMaximum()) {
                     throw BrokerException.of(Reason.TOPIC_ALIAS_INVALID);

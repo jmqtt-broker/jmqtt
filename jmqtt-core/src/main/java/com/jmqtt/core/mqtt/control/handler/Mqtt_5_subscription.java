@@ -40,7 +40,7 @@ public class Mqtt_5_subscription extends Mqtt_3_4_subscription {
         String clientId = clientSession.getClientId();
         MqttProperties properties = variableHeader.properties();
         if (properties != null) {
-            MqttProperties.IntegerProperty subscriptionIdentifier = (MqttProperties.IntegerProperty) properties.getProperty(MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value());
+            MqttProperties.IntegerProperty subscriptionIdentifier = (MqttProperties.IntegerProperty) properties.getProperty(MqttProperties.SUBSCRIPTION_IDENTIFIER);
             if (subscriptionIdentifier != null) {
                 if (!brokerConfig.getSubscriptionIdentifierAvailable()) {
                     log.warn("subscription Identifiers not supported,clientId:{}", clientId);
@@ -56,14 +56,14 @@ public class Mqtt_5_subscription extends Mqtt_3_4_subscription {
     public List<SubTopic> getTopics(List<MqttTopicSubscription> subscriptions, MqttMessageIdAndPropertiesVariableHeader variableHeader) {
         List<SubTopic> topicList = new ArrayList<>(subscriptions.size());
         for (MqttTopicSubscription subscription : subscriptions) {
-            SubTopic topic = new SubTopic(subscription.topicName(), subscription.qualityOfService().value());
+            SubTopic topic = new SubTopic(subscription.topicFilter(), subscription.qualityOfService().value());
             MqttSubscriptionOption option = subscription.option();
             if (option != null) {
                 topic.setOption(new SubscriptionOption(option));
             }
             MqttProperties properties = variableHeader.properties();
             if (properties != null) {
-                MqttProperties.UserProperties userProperty = (MqttProperties.UserProperties) properties.getProperty(MqttProperties.MqttPropertyType.USER_PROPERTY.value());
+                MqttProperties.UserProperties userProperty = (MqttProperties.UserProperties) properties.getProperty(MqttProperties.USER_PROPERTY);
                 if (userProperty != null) {
                     List<MqttProperties.StringPair> value = userProperty.value();
                     if (value != null && !value.isEmpty()) {

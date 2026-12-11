@@ -217,14 +217,14 @@ public class ConnectCtrl extends BaseCtrl {
     private String getAuthMethod(MqttProperties properties) {
         if (properties == null) return null;
         MqttProperties.StringProperty prop = (MqttProperties.StringProperty) properties.getProperty(
-                MqttProperties.MqttPropertyType.AUTHENTICATION_METHOD.value());
+                MqttProperties.AUTHENTICATION_METHOD);
         return prop != null ? prop.value() : null;
     }
 
     private byte[] getAuthData(MqttProperties properties) {
         if (properties == null) return null;
         MqttProperties.BinaryProperty prop = (MqttProperties.BinaryProperty) properties.getProperty(
-                MqttProperties.MqttPropertyType.AUTHENTICATION_DATA.value());
+                MqttProperties.AUTHENTICATION_DATA);
         return prop != null ? prop.value() : null;
     }
 

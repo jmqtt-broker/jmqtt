@@ -18,8 +18,6 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.mqtt.*;
 import lombok.extern.slf4j.Slf4j;
 
-import static io.netty.handler.codec.mqtt.MqttProperties.MqttPropertyType.*;
-
 @Slf4j
 public class Mqtt_5_connect extends Mqtt_3_4_connect {
 
@@ -50,12 +48,12 @@ public class Mqtt_5_connect extends Mqtt_3_4_connect {
         }
         if (clientId.isEmpty()) {
             clientId = brokerConfig.getClientIdPrefix() + IdUtil.getSnowflakeNextIdStr();
-            responseProperties.add(new MqttProperties.StringProperty(MqttProperties.MqttPropertyType.ASSIGNED_CLIENT_IDENTIFIER.value(), clientId));
+            responseProperties.add(new MqttProperties.StringProperty(MqttProperties.ASSIGNED_CLIENT_IDENTIFIER, clientId));
         }
         int heartbeatSec = variableHeader.keepAliveTimeSeconds();
         if (brokerConfig.isUseServerKeepalive() || (heartbeatSec <= 0 || heartbeatSec > 600)) {
             heartbeatSec = brokerConfig.getDefaultKeepalive();
-            responseProperties.add(new MqttProperties.IntegerProperty(MqttProperties.MqttPropertyType.SERVER_KEEP_ALIVE.value(), heartbeatSec));
+            responseProperties.add(new MqttProperties.IntegerProperty(MqttProperties.SERVER_KEEP_ALIVE, heartbeatSec));
         }
         serverOptional(responseProperties);
         receiveMaximumOptional(clientId, variableHeader.properties());
@@ -80,23 +78,23 @@ public class Mqtt_5_connect extends Mqtt_3_4_connect {
 
     private void serverOptional(MqttProperties properties) {
         properties.add(new MqttProperties.IntegerProperty(
-                MqttProperties.MqttPropertyType.RECEIVE_MAXIMUM.value(),
+                MqttProperties.RECEIVE_MAXIMUM,
                 brokerConfig.getReceiveMaximum()));
         properties.add(new MqttProperties.IntegerProperty(
-                MqttProperties.MqttPropertyType.MAXIMUM_PACKET_SIZE.value(),
+                MqttProperties.MAXIMUM_PACKET_SIZE,
                 brokerConfig.getMaximumPacketSize()));
         properties.add(new MqttProperties.IntegerProperty(
-                MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM.value(),
+                MqttProperties.TOPIC_ALIAS_MAXIMUM,
                 brokerConfig.getTopicAliasMaximum()));
-        properties.add(new MqttProperties.IntegerProperty(WILDCARD_SUBSCRIPTION_AVAILABLE.value(), brokerConfig.getWildcardSubscriptionAvailable() ? 1 : 0));
-        properties.add(new MqttProperties.IntegerProperty(SUBSCRIPTION_IDENTIFIER_AVAILABLE.value(), brokerConfig.getSubscriptionIdentifierAvailable() ? 1 : 0));
-        properties.add(new MqttProperties.IntegerProperty(SHARED_SUBSCRIPTION_AVAILABLE.value(), brokerConfig.getSharedSubscriptionAvailable() ? 1 : 0));
-        properties.add(new MqttProperties.IntegerProperty(RETAIN_AVAILABLE.value(), brokerConfig.getRetainAvailable() ? 1 : 0));
-        properties.add(new MqttProperties.IntegerProperty(MAXIMUM_QOS.value(), brokerConfig.getMaximumQos()));
+        properties.add(new MqttProperties.IntegerProperty(MqttProperties.WILDCARD_SUBSCRIPTION_AVAILABLE, brokerConfig.getWildcardSubscriptionAvailable() ? 1 : 0));
+        properties.add(new MqttProperties.IntegerProperty(MqttProperties.SUBSCRIPTION_IDENTIFIER_AVAILABLE, brokerConfig.getSubscriptionIdentifierAvailable() ? 1 : 0));
+        properties.add(new MqttProperties.IntegerProperty(MqttProperties.SHARED_SUBSCRIPTION_AVAILABLE, brokerConfig.getSharedSubscriptionAvailable() ? 1 : 0));
+        properties.add(new MqttProperties.IntegerProperty(MqttProperties.RETAIN_AVAILABLE, brokerConfig.getRetainAvailable() ? 1 : 0));
+        properties.add(new MqttProperties.IntegerProperty(MqttProperties.MAXIMUM_QOS, brokerConfig.getMaximumQos()));
     }
 
     private void receiveMaximumOptional(String clientId, MqttProperties properties) {
-        MqttProperties.IntegerProperty receiveMaximum = (MqttProperties.IntegerProperty) properties.getProperty(RECEIVE_MAXIMUM.value());
+        MqttProperties.IntegerProperty receiveMaximum = (MqttProperties.IntegerProperty) properties.getProperty(MqttProperties.RECEIVE_MAXIMUM);
         if (receiveMaximum != null && receiveMaximum.value() > 0) {
             ReceiveMaximumManager.createOutbound(clientId, receiveMaximum.value());
         }
@@ -142,7 +140,7 @@ public class Mqtt_5_connect extends Mqtt_3_4_connect {
     private boolean checkPackageSize(String clientId, int remainingLength) {
         boolean res = false;
         int packetSize = MessageUtil.getTotalPacketSize(remainingLength);
-        Integer maxSize = (Integer) sessionStore.getClientProperty(clientId, MqttProperties.MqttPropertyType.MAXIMUM_PACKET_SIZE.value());
+        Integer maxSize = (Integer) sessionStore.getClientProperty(clientId, MqttProperties.MAXIMUM_PACKET_SIZE);
         if (maxSize != null) {
             if (packetSize > maxSize) {
                 log.warn("client max packet size error,clientId {}", clientId);

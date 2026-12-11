@@ -66,7 +66,7 @@ public class MessageUtil {
             Integer subscriptId = option.getSubscriptionIdentifier();
             if (subscriptId != null) {
                 properties.add(new MqttProperties.IntegerProperty(
-                        MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value(),
+                        MqttProperties.SUBSCRIPTION_IDENTIFIER,
                         subscriptId));
                 propsRawLen += 1 + calcVarintLen(subscriptId);
             }
@@ -76,7 +76,7 @@ public class MessageUtil {
             int[] downAliasResult = null;
             if (StrUtil.isNotBlank(subClientId) && StrUtil.isNotBlank(topic)) {
                 Integer aliasMax = (Integer) JmqttContext.getSessionStore().getClientProperty(
-                        subClientId, MqttProperties.MqttPropertyType.TOPIC_ALIAS_MAXIMUM.value());
+                        subClientId, MqttProperties.TOPIC_ALIAS_MAXIMUM);
                 if (aliasMax != null && aliasMax > 0) {
                     downAliasResult = TopicAliasManager.getOrAssignDownAlias(subClientId, topic, aliasMax);
                 }
@@ -86,7 +86,7 @@ public class MessageUtil {
                     properties = new MqttProperties();
                 }
                 properties.add(new MqttProperties.IntegerProperty(
-                        MqttProperties.MqttPropertyType.TOPIC_ALIAS.value(), downAliasResult[0]));
+                        MqttProperties.TOPIC_ALIAS, downAliasResult[0]));
                 propsRawLen += 5;
                 if (downAliasResult[1] == 1) {
                     topic = "";
@@ -135,7 +135,7 @@ public class MessageUtil {
             boolean filterResponseInfo = false;
             if (StrUtil.isNotBlank(subClientId)) {
                 Integer reqRespInfo = (Integer) JmqttContext.getSessionStore().getClientProperty(
-                        subClientId, MqttProperties.MqttPropertyType.REQUEST_RESPONSE_INFORMATION.value());
+                        subClientId, MqttProperties.REQUEST_RESPONSE_INFORMATION);
                 filterResponseInfo = (reqRespInfo != null && reqRespInfo == 0);
             }
             MqttProperties properties = new MqttProperties();
@@ -143,14 +143,14 @@ public class MessageUtil {
             for (Map.Entry<Integer, Object> entry : propertyMap.entrySet()) {
                 int k = entry.getKey();
                 Object v = entry.getValue();
-                if (k == MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value()) {
+                if (k == MqttProperties.SUBSCRIPTION_IDENTIFIER) {
                     continue;
                 }
-                if (filterResponseInfo && (k == MqttProperties.MqttPropertyType.RESPONSE_TOPIC.value()
-                        || k == MqttProperties.MqttPropertyType.CORRELATION_DATA.value())) {
+                if (filterResponseInfo && (k == MqttProperties.RESPONSE_TOPIC
+                        || k == MqttProperties.CORRELATION_DATA)) {
                     continue;
                 }
-                if (k == MqttProperties.MqttPropertyType.USER_PROPERTY.value()) {
+                if (k == MqttProperties.USER_PROPERTY) {
                     if (v instanceof Map<?, ?> userPropMap) {
                         for (Map.Entry<?, ?> e : userPropMap.entrySet()) {
                             String uk = (String) e.getKey();
@@ -170,7 +170,7 @@ public class MessageUtil {
                     properties.add(new MqttProperties.StringProperty(k, (String) v));
                     rawLen += 1 + 2 + data.length;
                 } else if (v instanceof Integer) {
-                    if (k != MqttProperties.MqttPropertyType.TOPIC_ALIAS.value()) {
+                    if (k != MqttProperties.TOPIC_ALIAS) {
                         properties.add(new MqttProperties.IntegerProperty(k, (int) v));
                         rawLen += 1 + 4;
                     }
@@ -221,11 +221,11 @@ public class MessageUtil {
         MqttProperties properties = new MqttProperties();
         if (StrUtil.isNotBlank(authMethod)) {
             properties.add(new MqttProperties.StringProperty(
-                    MqttProperties.MqttPropertyType.AUTHENTICATION_METHOD.value(), authMethod));
+                    MqttProperties.AUTHENTICATION_METHOD, authMethod));
         }
         if (authData != null && authData.length > 0) {
             properties.add(new MqttProperties.BinaryProperty(
-                    MqttProperties.MqttPropertyType.AUTHENTICATION_DATA.value(), authData));
+                    MqttProperties.AUTHENTICATION_DATA, authData));
         }
         MqttReasonCodeAndPropertiesVariableHeader variableHeader =
                 new MqttReasonCodeAndPropertiesVariableHeader(reasonCode, properties);
@@ -243,7 +243,7 @@ public class MessageUtil {
         MqttProperties properties = null;
         if (includeReasonString) {
             properties = new MqttProperties();
-            properties.add(new MqttProperties.StringProperty(MqttProperties.MqttPropertyType.REASON_STRING.value(), reason.getReasonString()));
+            properties.add(new MqttProperties.StringProperty(MqttProperties.REASON_STRING, reason.getReasonString()));
         }
         MqttReasonCodeAndPropertiesVariableHeader variableHeader = new MqttReasonCodeAndPropertiesVariableHeader(reason.getReasonCode(), properties);
         return new MqttMessage(fixedHeader, variableHeader);
@@ -258,7 +258,7 @@ public class MessageUtil {
         if (session.isMqtt5()) {
             String clientId = session.getClientId();
             Integer reqProbInfo = (Integer) JmqttContext.getSessionStore().getClientProperty(
-                    clientId, MqttProperties.MqttPropertyType.REQUEST_PROBLEM_INFORMATION.value());
+                    clientId, MqttProperties.REQUEST_PROBLEM_INFORMATION);
             boolean includeReasonString = (reqProbInfo == null || reqProbInfo != 0);
             ctx.writeAndFlush(getDisconnectMessage(reason, includeReasonString)).addListener(future -> {
                 if (future.isDone() && ctx.channel().isActive()) {
@@ -275,7 +275,7 @@ public class MessageUtil {
         if (session.isMqtt5()) {
             String clientId = session.getClientId();
             Integer reqProbInfo = (Integer) JmqttContext.getSessionStore().getClientProperty(
-                    clientId, MqttProperties.MqttPropertyType.REQUEST_PROBLEM_INFORMATION.value());
+                    clientId, MqttProperties.REQUEST_PROBLEM_INFORMATION);
             boolean includeReasonString = (reqProbInfo == null || reqProbInfo != 0);
             try {
                 ChannelFuture future = ctx.writeAndFlush(getDisconnectMessage(reason, includeReasonString)).sync();

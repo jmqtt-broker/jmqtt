@@ -51,7 +51,7 @@ public class Message {
      */
     public boolean validity() {
         if (properties != null && !properties.isEmpty()) {
-            Integer expire = (Integer) properties.get(MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value());
+            Integer expire = (Integer) properties.get(MqttProperties.PUBLICATION_EXPIRY_INTERVAL);
             return expire != null && expire > 0;
         }
         return false;
@@ -64,11 +64,11 @@ public class Message {
      */
     public int alive() {
         if (properties != null && !properties.isEmpty()) {
-            Integer exipre = (Integer) properties.get(MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value());
+            Integer exipre = (Integer) properties.get(MqttProperties.PUBLICATION_EXPIRY_INTERVAL);
             if (exipre != null) {
                 int aliveSeconds = (int) ((storeTime / 1000 + exipre) - System.currentTimeMillis() / 1000);
                 if (aliveSeconds > 0) {
-                    properties.put(MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(), aliveSeconds);
+                    properties.put(MqttProperties.PUBLICATION_EXPIRY_INTERVAL, aliveSeconds);
                     return aliveSeconds;
                 }
             }

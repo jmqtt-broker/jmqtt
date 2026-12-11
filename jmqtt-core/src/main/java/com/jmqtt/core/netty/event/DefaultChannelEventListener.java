@@ -78,7 +78,7 @@ public class DefaultChannelEventListener implements ChannelEventListener {
             Map<Integer, Object> properties = willMessage.getProperties();
             int willDelay = 0;
             if (properties != null && !properties.isEmpty()) {
-                Integer delay = (Integer) properties.get(MqttProperties.MqttPropertyType.WILL_DELAY_INTERVAL.value());
+                Integer delay = (Integer) properties.get(MqttProperties.WILL_DELAY_INTERVAL);
                 willDelay = delay != null ? delay : 0;
             }
             if (session.isMqtt5() && willDelay > 0) {
