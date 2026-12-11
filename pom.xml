@@ -12,6 +12,7 @@
         <module>jmqtt-core</module>
         <module>jmqtt-springboot-starter</module>
         <module>jmqtt-springboot-server</module>
+        <module>jmqtt-test</module>
     </modules>
 
     <version>1.0.0</version>

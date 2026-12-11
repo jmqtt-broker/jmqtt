@@ -49,7 +49,7 @@
         <appender-ref ref="FILE"/>
     </root>
 
-    <logger name="com.github.jmqtt" level="INFO" additivity="false">
+    <logger name="com.jmqtt" level="INFO" additivity="false">
         <appender-ref ref="STDOUT"/>
         <appender-ref ref="FILE"/>
         <appender-ref ref="ERROR"/>

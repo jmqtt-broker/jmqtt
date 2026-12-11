@@ -54,7 +54,7 @@ public class JmqttBroker {
 
     public JmqttBroker(JmqttConfig config, DataSource dataSource) throws Exception {
         this(config);
-        if (!config.getDataSource().getUseLocal() && dataSource != null) {
+        if (!this.jmqttConfig.getDataSource().getUseLocal() && dataSource != null) {
             this.dataSource = dataSource;
         }
     }
