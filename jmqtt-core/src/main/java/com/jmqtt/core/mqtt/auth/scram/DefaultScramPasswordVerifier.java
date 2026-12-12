@@ -1,11 +1,13 @@
 package com.jmqtt.core.mqtt.auth.scram;
 
 import com.jmqtt.core.cluster.ClusterUserStore;
+import lombok.extern.slf4j.Slf4j;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+@Slf4j
 public class DefaultScramPasswordVerifier implements ScramPasswordVerifier {
 
     private final Map<String, ScramCredentials> credentialsCache = new ConcurrentHashMap<>();
@@ -59,10 +61,12 @@ public class DefaultScramPasswordVerifier implements ScramPasswordVerifier {
         if (cached != null) return cached;
 
         ClusterUserStore.UserCredentials cred = ClusterUserStore.get(username);
-        if (cred != null && cred.isEnabled()) {
-            byte[] saltedPassword = cred.getPasswordHash();
-            cacheCredentials(username, mechanism, cred.getSalt(), cred.getIterations(), saltedPassword);
-            return credentialsCache.get(key(username, mechanism));
+        if (cred != null) {
+            byte[] saltedPassword = cred.getSaltedPasswordFor(mechanism);
+            if (cred.isEnabled() && saltedPassword != null) {
+                cacheCredentials(username, mechanism, cred.getSalt(), cred.getIterations(), saltedPassword);
+                return credentialsCache.get(key(username, mechanism));
+            }
         }
 
         return null;

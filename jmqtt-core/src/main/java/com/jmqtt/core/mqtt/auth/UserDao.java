@@ -2,13 +2,14 @@ package com.jmqtt.core.mqtt.auth;
 
 import cn.hutool.core.util.IdUtil;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.jmqtt.core.mqtt.auth.scram.ScramMechanism;
+import com.jmqtt.core.mqtt.auth.scram.ScramServer;
 import com.jmqtt.core.mqtt.store.persist.DB;
 import com.jmqtt.core.mqtt.store.persist.mapper.UserMapper;
 import com.jmqtt.core.mqtt.store.persist.po.UserDO;
 import lombok.extern.slf4j.Slf4j;
 
-import javax.crypto.SecretKeyFactory;
-import javax.crypto.spec.PBEKeySpec;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.List;
 
@@ -17,20 +18,8 @@ public class UserDao {
 
     public static final int DEFAULT_SALT_LEN = 16;
     public static final int DEFAULT_ITERATIONS = 4096;
-    public static final int DEFAULT_KEY_LEN = 256;
-    public static final String PBKDF2_ALGO = "PBKDF2WithHmacSHA256";
 
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
-
-    public static byte[] hashPassword(String password, byte[] salt, int iterations) {
-        try {
-            PBEKeySpec spec = new PBEKeySpec(password.toCharArray(), salt, iterations, DEFAULT_KEY_LEN);
-            SecretKeyFactory factory = SecretKeyFactory.getInstance(PBKDF2_ALGO);
-            return factory.generateSecret(spec).getEncoded();
-        } catch (Exception e) {
-            throw new RuntimeException("PBKDF2 password hash failed", e);
-        }
-    }
 
     public static byte[] newSalt() {
         byte[] salt = new byte[DEFAULT_SALT_LEN];
@@ -38,12 +27,16 @@ public class UserDao {
         return salt;
     }
 
-    public static boolean verifyPassword(String rawPassword, byte[] passwordHash, byte[] salt, int iterations) {
-        if (rawPassword == null || passwordHash == null || salt == null) {
+    public static byte[] computeSaltedPassword(ScramMechanism mechanism, String password, byte[] salt, int iterations) {
+        return ScramServer.computeSaltedPassword(mechanism, password.getBytes(StandardCharsets.UTF_8), salt, iterations);
+    }
+
+    public static boolean verifyPasswordRaw(String rawPassword, byte[] salt, int iterations, byte[] expectedSha256) {
+        if (rawPassword == null || salt == null || expectedSha256 == null) {
             return false;
         }
-        byte[] computed = hashPassword(rawPassword, salt, iterations);
-        return constantTimeEquals(passwordHash, computed);
+        byte[] computed = computeSaltedPassword(ScramMechanism.SCRAM_SHA_256, rawPassword, salt, iterations);
+        return constantTimeEquals(expectedSha256, computed);
     }
 
     private static boolean constantTimeEquals(byte[] a, byte[] b) {
@@ -71,12 +64,17 @@ public class UserDao {
 
     public static UserDO createUser(String username, String password, String remark) {
         byte[] salt = newSalt();
-        byte[] hash = hashPassword(password, salt, DEFAULT_ITERATIONS);
+        byte[] pwBytes = password.getBytes(StandardCharsets.UTF_8);
+        byte[] sha1 = ScramServer.computeSaltedPassword(ScramMechanism.SCRAM_SHA_1, pwBytes, salt, DEFAULT_ITERATIONS);
+        byte[] sha256 = ScramServer.computeSaltedPassword(ScramMechanism.SCRAM_SHA_256, pwBytes, salt, DEFAULT_ITERATIONS);
+        byte[] sha512 = ScramServer.computeSaltedPassword(ScramMechanism.SCRAM_SHA_512, pwBytes, salt, DEFAULT_ITERATIONS);
         long now = System.currentTimeMillis();
         UserDO user = UserDO.builder()
                 .id(IdUtil.getSnowflakeNextId())
                 .username(username)
-                .passwordHash(hash)
+                .passwordHashSha1(sha1)
+                .passwordHashSha256(sha256)
+                .passwordHashSha512(sha512)
                 .salt(salt)
                 .iterations(DEFAULT_ITERATIONS)
                 .enabled(true)
@@ -95,9 +93,11 @@ public class UserDao {
         UserDO existing = findByUsername(username);
         if (existing == null) return false;
         byte[] salt = newSalt();
-        byte[] hash = hashPassword(newPassword, salt, DEFAULT_ITERATIONS);
+        byte[] pwBytes = newPassword.getBytes(StandardCharsets.UTF_8);
         existing.setSalt(salt);
-        existing.setPasswordHash(hash);
+        existing.setPasswordHashSha1(ScramServer.computeSaltedPassword(ScramMechanism.SCRAM_SHA_1, pwBytes, salt, DEFAULT_ITERATIONS));
+        existing.setPasswordHashSha256(ScramServer.computeSaltedPassword(ScramMechanism.SCRAM_SHA_256, pwBytes, salt, DEFAULT_ITERATIONS));
+        existing.setPasswordHashSha512(ScramServer.computeSaltedPassword(ScramMechanism.SCRAM_SHA_512, pwBytes, salt, DEFAULT_ITERATIONS));
         existing.setIterations(DEFAULT_ITERATIONS);
         existing.setUpdateTime(System.currentTimeMillis());
         DB.getInstance().execute(UserMapper.class, m -> m.updateById(existing));

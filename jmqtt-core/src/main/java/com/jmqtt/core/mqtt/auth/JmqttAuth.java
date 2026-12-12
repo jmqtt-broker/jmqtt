@@ -59,7 +59,7 @@ public interface JmqttAuth {
         ClusterUserStore.UserCredentials cred = ClusterUserStore.get(userName);
         if (cred != null) {
             if (!cred.isEnabled()) return false;
-            return UserDao.verifyPassword(new String(password), cred.getPasswordHash(), cred.getSalt(), cred.getIterations());
+            return UserDao.verifyPasswordRaw(new String(password), cred.getSalt(), cred.getIterations(), cred.getPasswordHashSha256());
         }
         return defaultUser.equals(userName) && defaultPwd.equals(new String(password));
     }

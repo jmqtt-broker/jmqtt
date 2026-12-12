@@ -169,22 +169,26 @@ COMMENT ON COLUMN schedule_task.exec IS 'reload后，如果过期了，是否需
 -- ----------------------------
 CREATE TABLE IF NOT EXISTS jmqtt_user
 (
-    id             BIGSERIAL    NOT NULL,
-    username       VARCHAR(128) NOT NULL,
-    password_hash  BYTEA        NOT NULL,
-    salt           BYTEA        NOT NULL,
-    iterations     INTEGER      NOT NULL DEFAULT 4096,
-    enabled        BOOLEAN      NOT NULL DEFAULT TRUE,
-    remark         VARCHAR(256)          DEFAULT NULL,
-    create_time    BIGINT       NOT NULL,
-    update_time    BIGINT       NOT NULL,
+    id                   BIGSERIAL    NOT NULL,
+    username             VARCHAR(128) NOT NULL,
+    password_hash_sha1   BYTEA        NOT NULL,
+    password_hash_sha256 BYTEA        NOT NULL,
+    password_hash_sha512 BYTEA        NOT NULL,
+    salt                 BYTEA        NOT NULL,
+    iterations           INTEGER      NOT NULL DEFAULT 4096,
+    enabled              BOOLEAN      NOT NULL DEFAULT TRUE,
+    remark               VARCHAR(256)          DEFAULT NULL,
+    create_time          BIGINT       NOT NULL,
+    update_time          BIGINT       NOT NULL,
     PRIMARY KEY (id),
     CONSTRAINT uk_user_username UNIQUE (username)
 );
 
 COMMENT ON TABLE jmqtt_user IS 'MQTT用户表';
 COMMENT ON COLUMN jmqtt_user.username IS '用户名，唯一';
-COMMENT ON COLUMN jmqtt_user.password_hash IS 'PBKDF2 密码哈希';
+COMMENT ON COLUMN jmqtt_user.password_hash_sha1 IS 'SCRAM-SHA-1 saltedPassword (PBKDF2WithHmacSHA1)';
+COMMENT ON COLUMN jmqtt_user.password_hash_sha256 IS 'SCRAM-SHA-256 saltedPassword (PBKDF2WithHmacSHA256)';
+COMMENT ON COLUMN jmqtt_user.password_hash_sha512 IS 'SCRAM-SHA-512 saltedPassword (PBKDF2WithHmacSHA512)';
 COMMENT ON COLUMN jmqtt_user.salt IS 'PBKDF2 salt';
 COMMENT ON COLUMN jmqtt_user.iterations IS 'PBKDF2 迭代次数';
 COMMENT ON COLUMN jmqtt_user.enabled IS '是否启用';

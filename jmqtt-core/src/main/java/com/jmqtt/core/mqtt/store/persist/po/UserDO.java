@@ -1,6 +1,5 @@
 package com.jmqtt.core.mqtt.store.persist.po;
 
-import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.*;
@@ -18,7 +17,11 @@ public class UserDO {
 
     private String username;
 
-    private byte[] passwordHash;
+    private byte[] passwordHashSha1;
+
+    private byte[] passwordHashSha256;
+
+    private byte[] passwordHashSha512;
 
     private byte[] salt;
 

@@ -118,15 +118,17 @@ CREATE TABLE IF NOT EXISTS `schedule_task`
 -- DROP TABLE `jmqtt_user`;
 CREATE TABLE IF NOT EXISTS `jmqtt_user`
 (
-    `id`             bigint(20)   NOT NULL,
-    `username`       varchar(128) NOT NULL COMMENT '用户名，唯一',
-    `password_hash`  blob         NOT NULL COMMENT 'PBKDF2 密码哈希',
-    `salt`           blob         NOT NULL COMMENT 'PBKDF2 salt',
-    `iterations`     int          NOT NULL DEFAULT 4096 COMMENT 'PBKDF2 迭代次数',
-    `enabled`        tinyint(1)   NOT NULL DEFAULT 1 COMMENT '是否启用',
-    `remark`         varchar(256)          DEFAULT NULL COMMENT '备注',
-    `create_time`    bigint(20)   NOT NULL COMMENT '创建时间',
-    `update_time`    bigint(20)   NOT NULL COMMENT '更新时间',
+    `id`                   bigint(20)   NOT NULL,
+    `username`             varchar(128) NOT NULL COMMENT '用户名，唯一',
+    `password_hash_sha1`   blob         NOT NULL COMMENT 'SCRAM-SHA-1 saltedPassword (PBKDF2WithHmacSHA1)',
+    `password_hash_sha256` blob         NOT NULL COMMENT 'SCRAM-SHA-256 saltedPassword (PBKDF2WithHmacSHA256)',
+    `password_hash_sha512` blob         NOT NULL COMMENT 'SCRAM-SHA-512 saltedPassword (PBKDF2WithHmacSHA512)',
+    `salt`                 blob         NOT NULL COMMENT 'PBKDF2 salt',
+    `iterations`           int          NOT NULL DEFAULT 4096 COMMENT 'PBKDF2 迭代次数',
+    `enabled`              tinyint(1)   NOT NULL DEFAULT 1 COMMENT '是否启用',
+    `remark`               varchar(256)          DEFAULT NULL COMMENT '备注',
+    `create_time`          bigint(20)   NOT NULL COMMENT '创建时间',
+    `update_time`          bigint(20)   NOT NULL COMMENT '更新时间',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_user_username` (`username`)
 ) ENGINE = InnoDB

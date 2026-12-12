@@ -6,6 +6,7 @@ import com.hazelcast.core.EntryEvent;
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.map.IMap;
 import com.jmqtt.core.mqtt.auth.UserDao;
+import com.jmqtt.core.mqtt.auth.scram.ScramMechanism;
 import com.jmqtt.core.mqtt.store.persist.DB;
 import com.jmqtt.core.mqtt.store.persist.mapper.UserMapper;
 import com.jmqtt.core.mqtt.store.persist.po.UserDO;
@@ -30,18 +31,34 @@ public class ClusterUserStore {
     public static class UserCredentials {
         private String username;
         private boolean enabled;
-        private byte[] passwordHash;
+        private byte[] passwordHashSha1;
+        private byte[] passwordHashSha256;
+        private byte[] passwordHashSha512;
         private byte[] salt;
         private int iterations;
         private long updateTime;
 
-        public UserCredentials(String username, boolean enabled, byte[] passwordHash, byte[] salt, int iterations, long updateTime) {
+        public UserCredentials(String username, boolean enabled,
+                               byte[] passwordHashSha1, byte[] passwordHashSha256, byte[] passwordHashSha512,
+                               byte[] salt, int iterations, long updateTime) {
             this.username = username;
             this.enabled = enabled;
-            this.passwordHash = passwordHash;
+            this.passwordHashSha1 = passwordHashSha1;
+            this.passwordHashSha256 = passwordHashSha256;
+            this.passwordHashSha512 = passwordHashSha512;
             this.salt = salt;
             this.iterations = iterations;
             this.updateTime = updateTime;
+        }
+
+        public byte[] getSaltedPasswordFor(ScramMechanism mechanism) {
+            if (mechanism == null) return null;
+            switch (mechanism) {
+                case SCRAM_SHA_1:   return passwordHashSha1;
+                case SCRAM_SHA_256: return passwordHashSha256;
+                case SCRAM_SHA_512: return passwordHashSha512;
+                default: return null;
+            }
         }
     }
 
@@ -184,7 +201,9 @@ public class ClusterUserStore {
         return new UserCredentials(
                 u.getUsername(),
                 Boolean.TRUE.equals(u.getEnabled()),
-                u.getPasswordHash(),
+                u.getPasswordHashSha1(),
+                u.getPasswordHashSha256(),
+                u.getPasswordHashSha512(),
                 u.getSalt(),
                 u.getIterations() != null ? u.getIterations() : UserDao.DEFAULT_ITERATIONS,
                 u.getUpdateTime() != null ? u.getUpdateTime() : 0L
@@ -202,7 +221,9 @@ public class ClusterUserStore {
             }
             UserDO userDO = UserDO.builder()
                     .username(cred.getUsername())
-                    .passwordHash(cred.getPasswordHash())
+                    .passwordHashSha1(cred.getPasswordHashSha1())
+                    .passwordHashSha256(cred.getPasswordHashSha256())
+                    .passwordHashSha512(cred.getPasswordHashSha512())
                     .salt(cred.getSalt())
                     .iterations(cred.getIterations())
                     .enabled(cred.isEnabled())
