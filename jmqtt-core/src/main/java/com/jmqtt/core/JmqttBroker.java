@@ -136,10 +136,11 @@ public class JmqttBroker {
         long start = System.currentTimeMillis();
         // 启动存储
         DB.startDB(dataSource, this.jmqttConfig.getDataSource().getDataPath());
-        // 启动集群
-        JmqttCluster.start(this.jmqttConfig.getCluster());
         // 认证器完成 DB + 集群 相关初始化
         this.jmqttAuth.onClusterReady();
+        // 启动集群
+        JmqttCluster.start(this.jmqttConfig.getCluster());
+        // 集群统一配置
         ConfigSync.syncGlobalConfig(this.jmqttConfig);
         // 启动消息分发器
         this.messageDispatcher.start();

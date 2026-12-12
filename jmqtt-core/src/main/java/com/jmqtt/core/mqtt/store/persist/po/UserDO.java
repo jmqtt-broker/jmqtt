@@ -13,7 +13,7 @@ import lombok.*;
 @Builder
 public class UserDO {
 
-    @TableId(type = IdType.AUTO)
+    @TableId
     private Long id;
 
     private String username;

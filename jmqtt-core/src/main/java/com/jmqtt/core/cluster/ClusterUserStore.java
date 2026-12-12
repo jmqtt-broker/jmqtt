@@ -1,6 +1,6 @@
 package com.jmqtt.core.cluster;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import cn.hutool.core.util.IdUtil;
 import com.hazelcast.core.EntryAdapter;
 import com.hazelcast.core.EntryEvent;
 import com.hazelcast.core.HazelcastInstance;
@@ -12,10 +12,7 @@ import com.jmqtt.core.mqtt.store.persist.po.UserDO;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -28,12 +25,18 @@ public class ClusterUserStore {
     private static final long USER_SEED_LOCK_LEASE_SECONDS = 60;
 
     public static class UserCredentials {
-        @Getter private final String username;
-        @Getter private final boolean enabled;
-        @Getter private final byte[] passwordHash;
-        @Getter private final byte[] salt;
-        @Getter private final int iterations;
-        @Getter private final long updateTime;
+        @Getter
+        private final String username;
+        @Getter
+        private final boolean enabled;
+        @Getter
+        private final byte[] passwordHash;
+        @Getter
+        private final byte[] salt;
+        @Getter
+        private final int iterations;
+        @Getter
+        private final long updateTime;
 
         public UserCredentials(String username, boolean enabled, byte[] passwordHash, byte[] salt, int iterations, long updateTime) {
             this.username = username;
@@ -59,8 +62,9 @@ public class ClusterUserStore {
 
         Thread.startVirtualThread(() -> {
             seedFromDbIfEmpty(hz);
-            userMap.addEntryListener(new UserEntryListener(), true);
-            log.debug("[ClusterUserStore] EntryListener registered, users in IMap: {}", userMap.size());
+            pullFromImapToLocalDb();
+            userMap.addEntryListener(new UserEntryListener(), false);
+            log.info("[ClusterUserStore] EntryListener registered, users in IMap: {}", userMap.size());
         });
     }
 
@@ -97,7 +101,7 @@ public class ClusterUserStore {
             log.info("[ClusterUserStore] No users in local DB, skip seed.");
             return;
         }
-        final int batchSize = 500;
+        final int batchSize = 100;
         long lastId = 0L;
         int totalSeeded = 0;
         int batchCount = 0;
@@ -123,8 +127,29 @@ public class ClusterUserStore {
             if (batch.size() < batchSize) break;
         }
         long elapsed = (System.nanoTime() - start) / 1_000_000;
-        log.debug("[ClusterUserStore] Seeded {} users ({} batches) from local DB to IMap in {}ms",
+        log.info("[ClusterUserStore] Seeded {} users ({} batches) from local DB to IMap in {}ms",
                 totalSeeded, batchCount, elapsed);
+    }
+
+    private static void pullFromImapToLocalDb() {
+        if (userMap == null) return;
+        long start = System.nanoTime();
+        int totalSynced = 0;
+        int totalSkipped = 0;
+        int total = 0;
+        Iterator<Map.Entry<String, UserCredentials>> it = userMap.iterator(100);
+        while (it.hasNext()) {
+            total++;
+            Map.Entry<String, UserCredentials> entry = it.next();
+            if (syncCredentialToDb(entry.getKey(), entry.getValue())) {
+                totalSynced++;
+            } else {
+                totalSkipped++;
+            }
+        }
+        long elapsed = (System.nanoTime() - start) / 1_000_000;
+        log.info("[ClusterUserStore] Pulled {} users from IMap to local DB: {} synced, {} skipped in {}ms",
+                total, totalSynced, totalSkipped, elapsed);
     }
 
     public static void onUserChanged(String username) {
@@ -169,6 +194,39 @@ public class ClusterUserStore {
         );
     }
 
+    private static boolean syncCredentialToDb(String username, UserCredentials cred) {
+        if (username == null || cred == null) return false;
+        try {
+            UserDO existing = UserDao.findByUsername(username);
+            if (existing != null
+                    && existing.getUpdateTime() != null
+                    && existing.getUpdateTime() >= cred.getUpdateTime()) {
+                return false;
+            }
+            UserDO userDO = UserDO.builder()
+                    .username(cred.getUsername())
+                    .passwordHash(cred.getPasswordHash())
+                    .salt(cred.getSalt())
+                    .iterations(cred.getIterations())
+                    .enabled(cred.isEnabled())
+                    .updateTime(cred.getUpdateTime())
+                    .createTime(existing != null ? existing.getCreateTime() : cred.getUpdateTime())
+                    .remark(existing != null ? existing.getRemark() : null)
+                    .build();
+            if (existing == null) {
+                userDO.setId(IdUtil.getSnowflakeNextId());
+                DB.getInstance().execute(UserMapper.class, m -> m.insert(userDO));
+            } else {
+                userDO.setId(existing.getId());
+                DB.getInstance().execute(UserMapper.class, m -> m.updateById(userDO));
+            }
+            return true;
+        } catch (Exception e) {
+            log.warn("[ClusterUserStore] Failed to sync user to local DB: {}", username, e);
+            return false;
+        }
+    }
+
     static class UserEntryListener extends EntryAdapter<String, UserCredentials> {
 
         @Override
@@ -197,34 +255,9 @@ public class ClusterUserStore {
         private void handleEvent(EntryEvent<String, UserCredentials> event) {
             String username = event.getKey();
             UserCredentials cred = event.getValue();
-            if (username == null || cred == null) return;
-            try {
-                UserDO existing = UserDao.findByUsername(username);
-                if (existing != null
-                        && existing.getUpdateTime() != null
-                        && existing.getUpdateTime() >= cred.getUpdateTime()) {
-                    return;
-                }
-                UserDO userDO = UserDO.builder()
-                        .username(cred.getUsername())
-                        .passwordHash(cred.getPasswordHash())
-                        .salt(cred.getSalt())
-                        .iterations(cred.getIterations())
-                        .enabled(cred.isEnabled())
-                        .updateTime(cred.getUpdateTime())
-                        .createTime(existing != null ? existing.getCreateTime() : cred.getUpdateTime())
-                        .remark(existing != null ? existing.getRemark() : null)
-                        .build();
-                if (existing == null) {
-                    DB.getInstance().execute(UserMapper.class, m -> m.insert(userDO));
-                } else {
-                    userDO.setId(existing.getId());
-                    DB.getInstance().execute(UserMapper.class, m -> m.updateById(userDO));
-                }
+            if (syncCredentialToDb(username, cred)) {
                 log.info("[ClusterUserStore] Synced user from IMap to local DB: {}", username);
                 notifyListeners();
-            } catch (Exception e) {
-                log.warn("[ClusterUserStore] Failed to sync user from IMap to local DB: {}", username, e);
             }
         }
 

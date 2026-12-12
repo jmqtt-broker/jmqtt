@@ -1,5 +1,6 @@
 package com.jmqtt.core.mqtt.auth;
 
+import cn.hutool.core.util.IdUtil;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.jmqtt.core.mqtt.store.persist.DB;
 import com.jmqtt.core.mqtt.store.persist.mapper.UserMapper;
@@ -73,6 +74,7 @@ public class UserDao {
         byte[] hash = hashPassword(password, salt, DEFAULT_ITERATIONS);
         long now = System.currentTimeMillis();
         UserDO user = UserDO.builder()
+                .id(IdUtil.getSnowflakeNextId())
                 .username(username)
                 .passwordHash(hash)
                 .salt(salt)
