@@ -1,5 +1,7 @@
 package com.jmqtt.core.mqtt.auth.scram;
 
+import com.jmqtt.core.cluster.ClusterUserStore;
+
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -19,11 +21,7 @@ public class DefaultScramPasswordVerifier implements ScramPasswordVerifier {
                              byte[] salt, int iterations) {
         byte[] pwBytes = password.getBytes(StandardCharsets.UTF_8);
         byte[] saltedPassword = ScramServer.computeSaltedPassword(mechanism, pwBytes, salt, iterations);
-        byte[] clientKey = ScramServer.computeClientKey(mechanism, saltedPassword);
-        byte[] storedKey = ScramServer.computeStoredKey(mechanism, clientKey);
-        byte[] serverKey = ScramServer.computeServerKey(mechanism, saltedPassword);
-        credentialsCache.put(key(username, mechanism),
-                new ScramCredentials(salt, iterations, saltedPassword, serverKey, storedKey));
+        cacheCredentials(username, mechanism, salt, iterations, saltedPassword);
     }
 
     public void registerUser(String username, ScramMechanism mechanism, byte[] salt, int iterations,
@@ -32,16 +30,47 @@ public class DefaultScramPasswordVerifier implements ScramPasswordVerifier {
                 new ScramCredentials(salt, iterations, saltedPassword, serverKey, storedKey));
     }
 
+    private void cacheCredentials(String username, ScramMechanism mechanism,
+                                   byte[] salt, int iterations, byte[] saltedPassword) {
+        byte[] clientKey = ScramServer.computeClientKey(mechanism, saltedPassword);
+        byte[] storedKey = ScramServer.computeStoredKey(mechanism, clientKey);
+        byte[] serverKey = ScramServer.computeServerKey(mechanism, saltedPassword);
+        credentialsCache.put(key(username, mechanism),
+                new ScramCredentials(salt, iterations, saltedPassword, serverKey, storedKey));
+    }
+
     public void removeUser(String username, ScramMechanism mechanism) {
         credentialsCache.remove(key(username, mechanism));
     }
 
+    public void evictUser(String username) {
+        if (username == null) {
+            credentialsCache.clear();
+            return;
+        }
+        for (ScramMechanism m : ScramMechanism.values()) {
+            credentialsCache.remove(key(username, m));
+        }
+    }
+
     @Override
     public ScramCredentials getCredentials(String username, ScramMechanism mechanism) {
-        return credentialsCache.get(key(username, mechanism));
+        ScramCredentials cached = credentialsCache.get(key(username, mechanism));
+        if (cached != null) return cached;
+
+        ClusterUserStore.UserCredentials cred = ClusterUserStore.get(username);
+        if (cred != null && cred.isEnabled()) {
+            byte[] saltedPassword = cred.getPasswordHash();
+            cacheCredentials(username, mechanism, cred.getSalt(), cred.getIterations(), saltedPassword);
+            return credentialsCache.get(key(username, mechanism));
+        }
+
+        return null;
     }
 
     public boolean hasUser(String username, ScramMechanism mechanism) {
-        return credentialsCache.containsKey(key(username, mechanism));
+        if (credentialsCache.containsKey(key(username, mechanism))) return true;
+        ClusterUserStore.UserCredentials cred = ClusterUserStore.get(username);
+        return cred != null && cred.isEnabled();
     }
 }

@@ -45,7 +45,6 @@ public class NettyServer implements Control {
     private final Class<? extends ServerChannel> clazz;
     private final ChannelEventExecutor nettyEventExecutor;
     private final ExecutorService executorService = Executors.newVirtualThreadPerTaskExecutor();
-    private QuicServer quicServer;
 
     public NettyServer(NettyConfig nettyConfig, ChannelEventListener listener) {
         TLS tls = nettyConfig.getTls();
@@ -96,11 +95,6 @@ public class NettyServer implements Control {
 
         if (nettyConfig.getEnableSslWebsocket()) {
             startWebsocketServer(true, nettyConfig.getSslWebsocketPort());
-        }
-
-        if (Boolean.TRUE.equals(nettyConfig.getEnableQuic())) {
-            quicServer = new QuicServer(nettyConfig, nettyEventExecutor, executorService);
-            quicServer.start();
         }
     }
 
@@ -184,9 +178,6 @@ public class NettyServer implements Control {
 
     @Override
     public void stop() {
-        if (quicServer != null) {
-            quicServer.stop();
-        }
         if (selectorGroup != null) {
             selectorGroup.shutdownGracefully();
         }

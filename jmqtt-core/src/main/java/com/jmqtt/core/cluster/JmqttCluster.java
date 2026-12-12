@@ -70,6 +70,7 @@ public class JmqttCluster {
         }
         String localBrokerId = config.getCurrentNodeName();
         createCluster(config);
+        ClusterUserStore.init(CLUSTER);
         sessionMap = CLUSTER.getMap(SESSION_IMAP_NAME);
         sessionMap.addEntryListener(new SessionEntryListener(), true);
         subscriptionMap = CLUSTER.getMap(SUBSCRIPTION_IMAP_NAME);
@@ -210,6 +211,12 @@ public class JmqttCluster {
             MapConfig subscriptionBrokerIndexMapConfig = new MapConfig(SUBSCRIPTION_BROKER_INDEX_IMAP_NAME);
             subscriptionBrokerIndexMapConfig.setAsyncBackupCount(1);
             hazelcastConfig.addMapConfig(subscriptionBrokerIndexMapConfig);
+
+            MapConfig userMapConfig = new MapConfig(ClusterUserStore.USER_IMAP_NAME);
+            userMapConfig.setAsyncBackupCount(0);
+            userMapConfig.setBackupCount(0);
+            userMapConfig.setTimeToLiveSeconds(0);
+            hazelcastConfig.addMapConfig(userMapConfig);
 
             CLUSTER = Hazelcast.newHazelcastInstance(hazelcastConfig);
 

@@ -82,6 +82,26 @@ CREATE TABLE IF NOT EXISTS `jmqtt_will_message`
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='遗嘱消息表';
 
+-- ----------------------------
+-- Table structure for jmqtt_user
+-- ----------------------------
+-- DROP TABLE `jmqtt_user`;
+CREATE TABLE IF NOT EXISTS `jmqtt_user`
+(
+    `id`             bigint(20)   NOT NULL AUTO_INCREMENT,
+    `username`       varchar(128) NOT NULL COMMENT '用户名，唯一',
+    `password_hash`  blob         NOT NULL COMMENT 'PBKDF2 密码哈希',
+    `salt`           blob         NOT NULL COMMENT 'PBKDF2 salt',
+    `iterations`     int          NOT NULL DEFAULT 4096 COMMENT 'PBKDF2 迭代次数',
+    `enabled`        tinyint(1)   NOT NULL DEFAULT 1 COMMENT '是否启用',
+    `remark`         varchar(256)          DEFAULT NULL COMMENT '备注',
+    `create_time`    bigint(20)   NOT NULL COMMENT '创建时间',
+    `update_time`    bigint(20)   NOT NULL COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_user_username` (`username`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='MQTT用户表';
+
 SET FOREIGN_KEY_CHECKS = 1;
 
 -- DROP TABLE `jmqtt_broker`;

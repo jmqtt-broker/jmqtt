@@ -1,5 +1,6 @@
 package com.jmqtt.core.mqtt.auth;
 
+import com.jmqtt.core.cluster.ClusterUserStore;
 import com.jmqtt.core.mqtt.auth.scram.ScramPasswordVerifier;
 
 import java.util.List;
@@ -49,7 +50,18 @@ public interface JmqttAuth {
      */
     default boolean authentication(String clientId,String userName,byte[] password,
                            String defaultUser, String defaultPwd, boolean anonymousEnable) {
-        return anonymousEnable || defaultUser.equals(userName) && defaultPwd.equals(new String(password));
+        if (anonymousEnable && (userName == null || userName.isEmpty())) {
+            return true;
+        }
+        if (userName == null || password == null) {
+            return false;
+        }
+        ClusterUserStore.UserCredentials cred = ClusterUserStore.get(userName);
+        if (cred != null) {
+            if (!cred.isEnabled()) return false;
+            return UserDao.verifyPassword(new String(password), cred.getPasswordHash(), cred.getSalt(), cred.getIterations());
+        }
+        return defaultUser.equals(userName) && defaultPwd.equals(new String(password));
     }
 
     /**
@@ -88,5 +100,8 @@ public interface JmqttAuth {
 
     default ScramPasswordVerifier getScramVerifier() {
         return null;
+    }
+
+    default void onClusterReady() {
     }
 }

@@ -162,3 +162,32 @@ COMMENT ON COLUMN schedule_task.expire IS '有效时间（秒）';
 COMMENT ON COLUMN schedule_task.data IS '关联数据';
 COMMENT ON COLUMN schedule_task.cycle IS '是否为周期任务，1循环任务，0一次性延时任务';
 COMMENT ON COLUMN schedule_task.exec IS 'reload后，如果过期了，是否需要执行';
+
+
+-- ----------------------------
+-- Table structure for jmqtt_user
+-- ----------------------------
+CREATE TABLE IF NOT EXISTS jmqtt_user
+(
+    id             BIGSERIAL    NOT NULL,
+    username       VARCHAR(128) NOT NULL,
+    password_hash  BYTEA        NOT NULL,
+    salt           BYTEA        NOT NULL,
+    iterations     INTEGER      NOT NULL DEFAULT 4096,
+    enabled        BOOLEAN      NOT NULL DEFAULT TRUE,
+    remark         VARCHAR(256)          DEFAULT NULL,
+    create_time    BIGINT       NOT NULL,
+    update_time    BIGINT       NOT NULL,
+    PRIMARY KEY (id),
+    CONSTRAINT uk_user_username UNIQUE (username)
+);
+
+COMMENT ON TABLE jmqtt_user IS 'MQTT用户表';
+COMMENT ON COLUMN jmqtt_user.username IS '用户名，唯一';
+COMMENT ON COLUMN jmqtt_user.password_hash IS 'PBKDF2 密码哈希';
+COMMENT ON COLUMN jmqtt_user.salt IS 'PBKDF2 salt';
+COMMENT ON COLUMN jmqtt_user.iterations IS 'PBKDF2 迭代次数';
+COMMENT ON COLUMN jmqtt_user.enabled IS '是否启用';
+COMMENT ON COLUMN jmqtt_user.remark IS '备注';
+COMMENT ON COLUMN jmqtt_user.create_time IS '创建时间';
+COMMENT ON COLUMN jmqtt_user.update_time IS '更新时间';

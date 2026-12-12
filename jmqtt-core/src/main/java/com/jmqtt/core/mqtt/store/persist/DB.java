@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
 import com.jmqtt.core.mqtt.store.persist.mapper.*;
+
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.ibatis.jdbc.ScriptRunner;
@@ -114,6 +115,7 @@ public class DB {
         configuration.addMapper(ScheduleTaskMapper.class);
         configuration.addMapper(SessionMapper.class);
         configuration.addMapper(SubscriptionMapper.class);
+        configuration.addMapper(UserMapper.class);
         configuration.addMapper(WillMessageMapper.class);
     }
 

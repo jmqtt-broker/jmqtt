@@ -1,15 +1,13 @@
 package com.jmqtt.core.mqtt.auth;
 
+import com.jmqtt.core.cluster.ClusterUserStore;
 import com.jmqtt.core.mqtt.auth.scram.DefaultScramPasswordVerifier;
-import com.jmqtt.core.mqtt.auth.scram.ScramMechanism;
 import com.jmqtt.core.mqtt.auth.scram.ScramPasswordVerifier;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.mqtt.config.ScramConfig;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
-import java.security.SecureRandom;
-import java.util.Base64;
 import java.util.List;
 
 @Slf4j
@@ -18,33 +16,37 @@ public class DefaultJmqttAuth implements JmqttAuth {
 
     private final DefaultScramPasswordVerifier scramVerifier;
     private final ScramConfig scramConfig;
+    private final BrokerConfig brokerConfig;
 
     public DefaultJmqttAuth(BrokerConfig brokerConfig) {
+        this.brokerConfig = brokerConfig;
         this.scramConfig = brokerConfig.getScram();
         this.scramVerifier = new DefaultScramPasswordVerifier();
-        if (brokerConfig.getUser() != null) {
-            try {
-                for (String mechName : this.scramConfig.getSupportedMechanisms()) {
-                    ScramMechanism mechanism = ScramMechanism.fromName(mechName);
-                    if (mechanism == null) continue;
-                    byte[] salt = new byte[this.scramConfig.getSaltLength()];
-                    new SecureRandom().nextBytes(salt);
-                    scramVerifier.registerUser(
-                            brokerConfig.getUser(),
-                            brokerConfig.getPassword(),
-                            mechanism,
-                            salt,
-                            this.scramConfig.getIterations()
-                    );
-                    ScramPasswordVerifier.ScramCredentials cred = scramVerifier.getCredentials(brokerConfig.getUser(), mechanism);
-                    log.debug("[SCRAM] registered user='{}' mechanism='{}' iterations={} salt={} storedKey={}",
-                            brokerConfig.getUser(), mechanism.getName(), this.scramConfig.getIterations(),
-                            Base64.getEncoder().encodeToString(salt),
-                            cred != null ? Base64.getEncoder().encodeToString(cred.storedKey()) : "null");
-                }
-            } catch (Exception e) {
-                log.error("Failed to initialize SCRAM verifier", e);
+    }
+
+    @Override
+    public void onClusterReady() {
+        seedDefaultUser();
+        ClusterUserStore.addCredentialChangeListener(() -> {
+            scramVerifier.evictUser(null);
+            log.debug("SCRAM cache evicted after user store change");
+        });
+    }
+
+    private void seedDefaultUser() {
+        if (brokerConfig.getUser() == null) return;
+        String username = brokerConfig.getUser();
+        String password = brokerConfig.getPassword();
+
+        try {
+            if (UserDao.findByUsername(username) == null) {
+                UserDao.createUser(username, password, "config-default");
+                log.debug("[UserStore] Seeded default user '{}' from BrokerConfig to local DB", username);
             }
+            ClusterUserStore.onUserChanged(username);
+            log.info("[UserStore] Synced default user '{}' to cluster userMap", username);
+        } catch (Exception e) {
+            log.warn("[UserStore] Failed to seed default user '{}': {}", username, e.getMessage());
         }
     }
 
