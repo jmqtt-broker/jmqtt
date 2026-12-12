@@ -10,6 +10,7 @@ import com.jmqtt.core.mqtt.store.persist.DB;
 import com.jmqtt.core.mqtt.store.persist.mapper.UserMapper;
 import com.jmqtt.core.mqtt.store.persist.po.UserDO;
 import lombok.Getter;
+import lombok.NoArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.*;
@@ -24,19 +25,15 @@ public class ClusterUserStore {
     private static final String USER_SEED_LOCK = "jmqtt-user-seed-lock";
     private static final long USER_SEED_LOCK_LEASE_SECONDS = 60;
 
+    @NoArgsConstructor
+    @Getter
     public static class UserCredentials {
-        @Getter
-        private final String username;
-        @Getter
-        private final boolean enabled;
-        @Getter
-        private final byte[] passwordHash;
-        @Getter
-        private final byte[] salt;
-        @Getter
-        private final int iterations;
-        @Getter
-        private final long updateTime;
+        private String username;
+        private boolean enabled;
+        private byte[] passwordHash;
+        private byte[] salt;
+        private int iterations;
+        private long updateTime;
 
         public UserCredentials(String username, boolean enabled, byte[] passwordHash, byte[] salt, int iterations, long updateTime) {
             this.username = username;
