@@ -4,9 +4,6 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
-/**
- * 客户端连接管理器
- */
 public class ClientManager {
 
     private final static Map<String, ClientSession> CLIENT_STORE = new ConcurrentHashMap<>();

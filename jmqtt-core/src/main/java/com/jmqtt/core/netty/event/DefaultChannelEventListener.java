@@ -37,8 +37,9 @@ public class DefaultChannelEventListener implements ChannelEventListener {
     }
 
     @Override
-    public void onChannelConnect(String remoteAddr, Channel channel) {
-        log.debug("onChannelConnect, remoteAddr:[{}],Channel:{{}}", remoteAddr, channel.toString());
+    public void onChannelException(String remoteAddr, Channel channel) {
+        String clientId = ChannelUtil.getClientId(channel);
+        log.warn("onChannelException, remoteAddr:[{}],ClientId:{{}}", remoteAddr, clientId);
     }
 
     @Override
@@ -105,20 +106,6 @@ public class DefaultChannelEventListener implements ChannelEventListener {
             session.setOfflineTime(System.currentTimeMillis());
             sessionStore.storeSession(session);
         }
-    }
-
-    @Override
-    public void onChannelIdle(String remoteAddr, Channel channel) {
-        String clientId = ChannelUtil.getClientId(channel);
-        log.debug("onChannelIdle, remoteAddr:[{}],ClientId:{{}}", remoteAddr, clientId);
-
-    }
-
-    @Override
-    public void onChannelException(String remoteAddr, Channel channel) {
-        String clientId = ChannelUtil.getClientId(channel);
-        log.warn("onChannelException, remoteAddr:[{}],ClientId:{{}}", remoteAddr, clientId);
-
     }
 
 }

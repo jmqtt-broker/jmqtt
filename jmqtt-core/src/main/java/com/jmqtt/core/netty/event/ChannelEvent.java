@@ -6,9 +6,9 @@ import lombok.Getter;
 @Getter
 public class ChannelEvent {
 
-    private String remoteAddr;
-    private NettyEventType eventType;
-    private Channel channel;
+    private final String remoteAddr;
+    private final NettyEventType eventType;
+    private final Channel channel;
 
     public ChannelEvent(String remoteAddr, NettyEventType eventType, Channel channel) {
         this.remoteAddr = remoteAddr;
