@@ -75,28 +75,32 @@ public class ClusterUserStore {
         userMap = hz.getMap(USER_IMAP_NAME);
 
         Thread.startVirtualThread(() -> {
-            seedFromDbIfEmpty(hz);
-            pullFromImapToLocalDb();
+            boolean seeded = seedFromDbIfEmpty(hz);
+            if (!seeded) {
+                pullFromImapToLocalDb();
+            }
             userMap.addEntryListener(new UserEntryListener(), false);
-            log.info("[ClusterUserStore] EntryListener registered, users in IMap: {}", userMap.size());
+            log.debug("[ClusterUserStore] EntryListener registered, users in IMap: {}", userMap.size());
         });
     }
 
-    private static void seedFromDbIfEmpty(HazelcastInstance hz) {
+    private static boolean seedFromDbIfEmpty(HazelcastInstance hz) {
         boolean locked = false;
         try {
             locked = userMap.tryLock(USER_SEED_LOCK, 5, TimeUnit.SECONDS, USER_SEED_LOCK_LEASE_SECONDS, TimeUnit.SECONDS);
             if (!locked) {
                 log.info("[ClusterUserStore] Another node holds seed lock, skip local seed. IMap size: {}", userMap.size());
-                return;
+                return false;
             }
             if (!userMap.isEmpty()) {
                 log.info("[ClusterUserStore] IMap already has {} entries, skip seed.", userMap.size());
-                return;
+                return false;
             }
             seedFromDb();
+            return true;
         } catch (Exception e) {
             log.warn("[ClusterUserStore] Failed to acquire seed lock or seed DB", e);
+            return false;
         } finally {
             if (locked) {
                 try {
@@ -141,7 +145,7 @@ public class ClusterUserStore {
             if (batch.size() < batchSize) break;
         }
         long elapsed = (System.nanoTime() - start) / 1_000_000;
-        log.info("[ClusterUserStore] Seeded {} users ({} batches) from local DB to IMap in {}ms",
+        log.debug("[ClusterUserStore] Seeded {} users ({} batches) from local DB to IMap in {}ms",
                 totalSeeded, batchCount, elapsed);
     }
 
