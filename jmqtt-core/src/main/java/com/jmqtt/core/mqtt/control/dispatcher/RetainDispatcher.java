@@ -132,7 +132,7 @@ public class RetainDispatcher implements Control {
     // ============ Retain Store Loop ============
 
     private void retainStoreLoop() {
-        log.info("RetainDispatcher store thread started.");
+        log.debug("RetainDispatcher store thread started.");
         try {
             while (retainRunning.get()) {
                 RetainTask first = retainQueue.take();
@@ -214,7 +214,7 @@ public class RetainDispatcher implements Control {
     // ============ Retain Query Loop ============
 
     private void retainQueryLoop() {
-        log.info("RetainDispatcher query thread started.");
+        log.debug("RetainDispatcher query thread started.");
         try {
             while (queryRunning.get()) {
                 RetainQueryTask first = queryQueue.take();
@@ -301,7 +301,6 @@ public class RetainDispatcher implements Control {
     public void start() {
         startStoreThread();
         startQueryThread();
-        log.info("RetainDispatcher started (store + query).");
     }
 
     @Override

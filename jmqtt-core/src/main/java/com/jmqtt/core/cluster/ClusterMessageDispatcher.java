@@ -144,7 +144,7 @@ public class ClusterMessageDispatcher implements Control {
             registerKeeperBroadcastListener();
         }
         registerUnicastListener();
-        log.info("cluster message dispatcher started.");
+        log.debug("cluster message dispatcher started.");
     }
 
     @Override

@@ -60,7 +60,7 @@ public class LocalMessageStore implements MessageStore {
     }
 
     private void retainFlushLoop() {
-        log.info("Retain message DB batch flush thread started.");
+        log.debug("Retain message DB batch flush thread started.");
         try {
             while (retainFlushRunning.get()) {
                 RetainFlushTask first = retainFlushQueue.take();
@@ -96,7 +96,7 @@ public class LocalMessageStore implements MessageStore {
     }
 
     private void willFlushLoop() {
-        log.info("Will message DB batch flush thread started.");
+        log.debug("Will message DB batch flush thread started.");
         try {
             while (willFlushRunning.get()) {
                 WillFlushTask first = willFlushQueue.take();

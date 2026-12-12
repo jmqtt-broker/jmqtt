@@ -60,7 +60,7 @@ public class ClusterUserStore {
         Thread.startVirtualThread(() -> {
             seedFromDbIfEmpty(hz);
             userMap.addEntryListener(new UserEntryListener(), true);
-            log.info("[ClusterUserStore] EntryListener registered, users in IMap: {}", userMap.size());
+            log.debug("[ClusterUserStore] EntryListener registered, users in IMap: {}", userMap.size());
         });
     }
 
@@ -123,7 +123,7 @@ public class ClusterUserStore {
             if (batch.size() < batchSize) break;
         }
         long elapsed = (System.nanoTime() - start) / 1_000_000;
-        log.info("[ClusterUserStore] Seeded {} users ({} batches) from local DB to IMap in {}ms",
+        log.debug("[ClusterUserStore] Seeded {} users ({} batches) from local DB to IMap in {}ms",
                 totalSeeded, batchCount, elapsed);
     }
 

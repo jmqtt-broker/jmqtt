@@ -88,7 +88,6 @@ public class MessageDispatcher implements Control {
     @Override
     public void start() {
         this.pollThread.start();
-        log.info("MessageDispatcher started.");
     }
 
     @Override

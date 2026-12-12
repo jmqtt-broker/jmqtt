@@ -44,7 +44,7 @@ public class DefaultJmqttAuth implements JmqttAuth {
                 log.debug("[UserStore] Seeded default user '{}' from BrokerConfig to local DB", username);
             }
             ClusterUserStore.onUserChanged(username);
-            log.info("[UserStore] Synced default user '{}' to cluster userMap", username);
+            log.debug("[UserStore] Synced default user '{}' to cluster userMap", username);
         } catch (Exception e) {
             log.warn("[UserStore] Failed to seed default user '{}': {}", username, e.getMessage());
         }

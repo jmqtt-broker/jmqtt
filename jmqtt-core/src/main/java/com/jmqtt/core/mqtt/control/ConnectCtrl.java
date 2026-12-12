@@ -60,7 +60,6 @@ public class ConnectCtrl extends BaseCtrl {
         this.reSendMessageService = new ReSendDispatcher(sessionStore, messageStore);
         int permits = brokerConfig.getConnectConcurrency() != null ? brokerConfig.getConnectConcurrency() : 2000;
         this.connectSemaphore = new Semaphore(permits);
-        log.info("ConnectCtrl initialized with max concurrent CONNECT = {}", permits);
     }
 
     @Override

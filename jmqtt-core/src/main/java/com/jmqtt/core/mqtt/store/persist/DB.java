@@ -79,7 +79,6 @@ public class DB {
                 String localStoreUsername = "root";
                 String localStorePassword = "123456";
                 this.dataSource = JdbcConnectionPool.create(localStoreUrl, localStoreUsername, localStorePassword);
-                log.info("local dataSource starting...");
                 dbType = DbType.H2;
             }
 

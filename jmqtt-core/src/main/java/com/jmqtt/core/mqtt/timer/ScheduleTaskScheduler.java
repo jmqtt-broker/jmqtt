@@ -61,11 +61,11 @@ public class ScheduleTaskScheduler implements Control {
         if (!started.compareAndSet(false, true)) {
             return;
         }
-        log.info("ScheduleTaskScheduler starting...");
+        log.debug("ScheduleTaskScheduler starting...");
         wheelTimer.start();
         startFlushThread();
         reload();
-        log.info("ScheduleTaskScheduler started.");
+        log.debug("ScheduleTaskScheduler started.");
     }
 
     private void startFlushThread() {
@@ -73,7 +73,7 @@ public class ScheduleTaskScheduler implements Control {
             return;
         }
         flushThread = Thread.startVirtualThread(this::flushLoop);
-        log.info("ScheduleTask DB flush thread started, batchSize={}, queueCapacity={}",
+        log.debug("ScheduleTask DB flush thread started, batchSize={}, queueCapacity={}",
                 FLUSH_BATCH_SIZE, FLUSH_QUEUE_CAPACITY);
     }
 
@@ -104,9 +104,9 @@ public class ScheduleTaskScheduler implements Control {
     }
 
     public void reload() {
-        log.info("ScheduleTaskScheduler reloading tasks from storage...");
+        log.debug("ScheduleTaskScheduler reloading tasks from storage...");
         storage.loadAll().forEach(this::scheduleFromStorage);
-        log.info("ScheduleTaskScheduler reloaded, active tasks: {}", timeouts.size());
+        log.debug("ScheduleTaskScheduler reloaded, active tasks: {}", timeouts.size());
     }
 
     private void scheduleFromStorage(ScheduleTask task) {
@@ -229,7 +229,7 @@ public class ScheduleTaskScheduler implements Control {
     }
 
     private void flushLoop() {
-        log.info("ScheduleTask DB batch flush thread started.");
+        log.debug("ScheduleTask DB batch flush thread started.");
         try {
             while (flushRunning.get()) {
                 ScheduleTask first = flushQueue.take();

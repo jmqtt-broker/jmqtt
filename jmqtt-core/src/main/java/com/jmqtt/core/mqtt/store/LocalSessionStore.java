@@ -48,7 +48,7 @@ public class LocalSessionStore implements SessionStore {
             return;
         }
         flushThread = Thread.startVirtualThread(this::flushLoop);
-        log.info("Session DB batch flush thread started, batchSize={}, queueCapacity={}",
+        log.debug("Session DB batch flush thread started, batchSize={}, queueCapacity={}",
                 DB_FLUSH_BATCH_SIZE, DB_FLUSH_QUEUE_CAPACITY);
         startSubFlushThread();
     }
@@ -58,7 +58,7 @@ public class LocalSessionStore implements SessionStore {
             return;
         }
         subFlushThread = Thread.startVirtualThread(this::subFlushLoop);
-        log.info("Subscription DB batch flush thread started, batchSize={}, queueCapacity={}",
+        log.debug("Subscription DB batch flush thread started, batchSize={}, queueCapacity={}",
                 SUB_FLUSH_BATCH_SIZE, SUB_FLUSH_QUEUE_CAPACITY);
     }
 
@@ -67,7 +67,7 @@ public class LocalSessionStore implements SessionStore {
             return;
         }
         offlineFlushThread = Thread.startVirtualThread(this::offlineFlushLoop);
-        log.info("Offline DB batch flush thread started, batchSize={}, queueCapacity={}",
+        log.debug("Offline DB batch flush thread started, batchSize={}, queueCapacity={}",
                 OFFLINE_FLUSH_BATCH_SIZE, OFFLINE_FLUSH_QUEUE_CAPACITY);
     }
 
@@ -213,7 +213,7 @@ public class LocalSessionStore implements SessionStore {
     }
 
     private void flushLoop() {
-        log.info("DB batch flush thread started.");
+        log.debug("DB batch flush thread started.");
         try {
             while (flushRunning.get()) {
                 SessionState first = dbFlushQueue.take();
@@ -663,7 +663,7 @@ public class LocalSessionStore implements SessionStore {
     }
 
     private void subFlushLoop() {
-        log.info("Subscription DB batch flush thread started.");
+        log.debug("Subscription DB batch flush thread started.");
         try {
             while (subFlushRunning.get()) {
                 SubFlushTask first = subFlushQueue.take();
@@ -748,7 +748,7 @@ public class LocalSessionStore implements SessionStore {
     }
 
     private void offlineFlushLoop() {
-        log.info("Offline DB batch flush thread started.");
+        log.debug("Offline DB batch flush thread started.");
         try {
             while (offlineFlushRunning.get()) {
                 OfflineFlushTask first = offlineFlushQueue.take();
