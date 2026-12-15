@@ -26,12 +26,10 @@ public class KryoSerializer implements StreamSerializer<Object> {
     private static final byte KRYO_ROUTE = 1;
     private static final byte JAVA_ROUTE = 0;
 
+    private static final String KRYO_PACKAGE = "com.jmqtt";
+
     private static final Set<String> KRYO_PACKAGES = Set.of(
-            "com.jmqtt.core.cluster",
-            "com.jmqtt.core.mqtt.store",
-            "com.jmqtt.core.mqtt.model",
-            "com.jmqtt.core.auth",
-            "com.jmqtt.core.config"
+            KRYO_PACKAGE
     );
 
     private final Pool<Kryo> kryoPool;
@@ -73,6 +71,9 @@ public class KryoSerializer implements StreamSerializer<Object> {
     private boolean shouldUseKryo(Object obj) {
         if (obj == null) return false;
         String pkg = obj.getClass().getPackageName();
+        if (pkg.startsWith(KRYO_PACKAGE)) {
+            return true;
+        }
         return KRYO_PACKAGES.stream().anyMatch(pkg::startsWith);
     }
 
