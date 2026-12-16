@@ -55,4 +55,47 @@ public class BrokerConfig {
     // SCRAM 增强认证配置
     private ScramConfig scram = new ScramConfig();
 
+    // Ignite DataRegion 内存与持久化配置
+    private IgniteRegionConfig ignite = new IgniteRegionConfig();
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    public static class IgniteRegionConfig {
+        /** 热数据区：在线 session、topicRoute（默认 2GB，驱逐: LRU，不持久化） */
+        private RegionDef hot = RegionDef.of("jmqtt-hot", 2L * 1024 * 1024 * 1024L, "LRU", false, "LOG_ONLY");
+        /** 温数据区：retainMessage、willMessage（默认 1GB，驱逐: LRU，持久化: 开启） */
+        private RegionDef warm = RegionDef.of("jmqtt-warm", 1L * 1024 * 1024 * 1024L, "LRU", true, "FSYNC");
+        /** 冷数据区：userStore、configSync、webSession、offlineMsg、scheduleTask（默认 2GB，驱逐: LRU，持久化: 开启） */
+        private RegionDef cold = RegionDef.of("jmqtt-cold", 2L * 1024 * 1024 * 1024L, "LRU", true, "FSYNC");
+        /** 易失区：clusterMsg 点对点临时消息（默认 512MB，驱逐: LRU，不持久化） */
+        private RegionDef volatile_ = RegionDef.of("jmqtt-volatile", 512L * 1024 * 1024L, "LRU", false, "LOG_ONLY");
+
+        @Getter
+        @Setter
+        @NoArgsConstructor
+        public static class RegionDef {
+            /** DataRegion 名称 */
+            private String name;
+            /** 最大内存（字节） */
+            private long maxSize;
+            /** 驱逐策略：LRU / LFU */
+            private String evictionMode;
+            /** 是否开启 Ignite 原生持久化 */
+            private boolean persistenceEnabled;
+            /** WAL 模式：FSYNC / LOG_ONLY / BACKGROUND */
+            private String walMode;
+
+            public static RegionDef of(String name, long maxSize, String evictionMode, boolean persistenceEnabled, String walMode) {
+                RegionDef def = new RegionDef();
+                def.setName(name);
+                def.setMaxSize(maxSize);
+                def.setEvictionMode(evictionMode);
+                def.setPersistenceEnabled(persistenceEnabled);
+                def.setWalMode(walMode);
+                return def;
+            }
+        }
+    }
+
 }

@@ -22,10 +22,6 @@ public class ClusterMessage<T> implements Serializable {
 
         MESSAGE_DISPATCH,
 
-        RETAIN,
-
-        RETAIN_BATCH,
-
     }
 
     public static <T> ClusterMessage<T> of(EventType type, String brokerId, T payload) {

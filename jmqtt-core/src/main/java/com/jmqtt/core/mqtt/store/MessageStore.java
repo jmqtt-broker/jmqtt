@@ -1,39 +1,17 @@
-
 package com.jmqtt.core.mqtt.store;
 
-import com.jmqtt.core.cluster.ClusterMessage;
-import com.jmqtt.core.cluster.JmqttCluster;
-import com.jmqtt.core.cluster.record.RetainMessageRecord;
-import com.jmqtt.core.mqtt.control.dispatcher.RetainDispatcher;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.MessageHeader;
 
 import java.util.ArrayList;
 import java.util.Collection;
 
-/**
- * 设备消息处理：
- * will消息（遗嘱消息）
- * retain消息（保留消息）
- */
 public interface MessageStore {
 
-    /**
-     * 存储clientId的遗嘱消息
-     *
-     * @param message  message
-     * @return return
-     */
     default boolean storeWillMessage(Message message) {
         return false;
     }
 
-    /**
-     * 清理该clientId的遗嘱消息
-     *
-     * @param clientId clientId
-     * @return return
-     */
     default boolean clearWillMessage(String clientId) {
         return false;
     }
@@ -52,38 +30,22 @@ public interface MessageStore {
             clearWillMessageLocalOnlyAsync(clientId);
             Boolean retain = (Boolean) willMessage.getHeader(MessageHeader.RETAIN);
             if (retain != null && retain) {
-                RetainDispatcher.acceptClearRetain((String) willMessage.getHeader(MessageHeader.TOPIC));
+                String topic = (String) willMessage.getHeader(MessageHeader.TOPIC);
+                if (topic != null) {
+                    clearRetainMessage(topic);
+                }
             }
         }
     }
 
-    /**
-     * 获取will消息
-     *
-     * @param clientId clientId
-     * @return return
-     */
     default Message getWillMessage(String clientId) {
         return null;
     }
 
-    /**
-     * 存储retain消息
-     *
-     * @param topic   topic
-     * @param message message
-     * @return return
-     */
     default boolean storeRetainMessage(String topic, Message message) {
         return false;
     }
 
-    /**
-     * 清理该topic的 retain消息
-     *
-     * @param topic topic
-     * @return return
-     */
     default boolean clearRetainMessage(String topic) {
         return false;
     }
@@ -96,20 +58,10 @@ public interface MessageStore {
         clearRetainMessage(topic);
     }
 
-    /**
-     * 获取所有retain消息
-     *
-     * @return return
-     */
     default Collection<Message> getAllRetainMsg() {
         return new ArrayList<>();
     }
 
-    /**
-     * 根据订阅topic查询符合订阅的保留消息
-     *
-     * @return return
-     */
     default Collection<Message> getRetainMsg(String topic) {
         return new ArrayList<>();
     }
@@ -123,16 +75,9 @@ public interface MessageStore {
         byte[] payload = message.getPayload();
         String topic = (String) message.getHeader(MessageHeader.TOPIC);
         if (qos == 0 || payload == null || payload.length == 0) {
-            if (!RetainDispatcher.acceptClearRetain(topic)) {
-                clearRetainMessageLocalOnlyAsync(topic);
-                JmqttCluster.broadcast(ClusterMessage.of(ClusterMessage.EventType.RETAIN, RetainMessageRecord.of(topic, null)));
-            }
+            clearRetainMessage(topic);
         } else {
-            if (!RetainDispatcher.acceptStoreRetain(topic, message)) {
-                storeRetainMessageLocalOnlyAsync(topic, message);
-                JmqttCluster.broadcast(ClusterMessage.of(ClusterMessage.EventType.RETAIN, RetainMessageRecord.of(topic, message)));
-            }
+            storeRetainMessage(topic, message);
         }
     }
-
 }

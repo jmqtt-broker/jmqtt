@@ -11,7 +11,6 @@ import com.jmqtt.core.mqtt.auth.DefaultJmqttAuth;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.control.*;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
-import com.jmqtt.core.mqtt.control.dispatcher.RetainDispatcher;
 import com.jmqtt.core.mqtt.store.LocalMessageStore;
 import com.jmqtt.core.mqtt.store.LocalSessionStore;
 import com.jmqtt.core.mqtt.store.MessageStore;
@@ -73,8 +72,6 @@ public class JmqttBroker {
         this.jmqttAuth = new DefaultJmqttAuth(this.jmqttConfig.getBroker());
         // 初始化消息分发器
         this.messageDispatcher = new MessageDispatcher(this.sessionStore, this.messageStore, this.subscriptionMatcher);
-        RetainDispatcher.init(this.messageStore, this.messageDispatcher);
-        // 初始化netty服务
         this.channelEventListener = new DefaultChannelEventListener(this.sessionStore, this.messageStore, this.messageDispatcher);
         this.nettyServer = new NettyServer(jmqttConfig.getNetty(), this.channelEventListener);
         // 注册mqtt控制指令报文处理器
@@ -139,13 +136,11 @@ public class JmqttBroker {
         // 认证器完成 DB + 集群 相关初始化
         this.jmqttAuth.onClusterReady();
         // 启动集群
-        JmqttCluster.start(this.jmqttConfig.getCluster());
+        JmqttCluster.start(this.jmqttConfig.getCluster(), this.jmqttConfig.getBroker());
         // 集群统一配置
         ConfigSync.syncGlobalConfig(this.jmqttConfig);
         // 启动消息分发器
         this.messageDispatcher.start();
-        // 启动 retain 消息异步分发器
-        RetainDispatcher.getInstance().start();
         // 调度任务管理
         TimerUtil.start();
         // 启动网络通信
@@ -156,11 +151,9 @@ public class JmqttBroker {
     }
 
     public void shutdown() {
-        ConfigSync.saveSnapshot();
         this.nettyServer.stop();
         TimerUtil.stop();
         this.messageDispatcher.stop();
-        RetainDispatcher.getInstance().stop();
         if (this.sessionStore instanceof LocalSessionStore) {
             ((LocalSessionStore) this.sessionStore).drainAndFlushAll();
         }

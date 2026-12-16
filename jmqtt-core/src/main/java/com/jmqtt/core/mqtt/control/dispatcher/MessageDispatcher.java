@@ -4,7 +4,6 @@ import cn.hutool.json.JSONUtil;
 import com.jmqtt.core.cluster.ClusterMessage;
 import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.cluster.record.ClusterMessageRecord;
-import com.jmqtt.core.cluster.record.RetainMessageRecord;
 import com.jmqtt.core.common.Control;
 import com.jmqtt.core.mqtt.JmqttContext;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
@@ -24,13 +23,11 @@ import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.*;
 
-/**
- * 消息分发
- */
 @Slf4j
 public class MessageDispatcher implements Control {
 
@@ -133,7 +130,6 @@ public class MessageDispatcher implements Control {
                         send(subscription, message);
                     }
                 } else {
-                    // 订阅topic的client不在当前broker，需要把消息发送给目标所在的broker，由目标broker进行发送
                     JmqttCluster.unicast(targetBrokerId, ClusterMessage.of(ClusterMessage.EventType.MESSAGE_DISPATCH, ClusterMessageRecord.of(message, subscription, Boolean.FALSE)));
                 }
             }
@@ -167,30 +163,23 @@ public class MessageDispatcher implements Control {
             }
             if (mqtt5) {
                 if (message.validity()) {
-                    // 该消息具有时效性，需要判断是否过期
                     if (message.alive() > 0) {
                         write(clientSession, subscription, message, isRetain);
                     } else {
                         log.warn("message expired. {}", JSONUtil.toJsonStr(message));
                         if (qos > 0) {
-                            // 释放配额
                             ReceiveMaximumManager.releaseOutbound(subClientId);
                             sessionStore.releaseOutboundMsg(subClientId, message.getMsgId());
                         }
                         if ((boolean) message.getHeader(MessageHeader.RETAIN)) {
                             String topic = (String) message.getHeader(MessageHeader.TOPIC);
-                            if (!RetainDispatcher.acceptClearRetain(topic)) {
-                                messageStore.clearRetainMessage(topic);
-                                JmqttCluster.broadcast(ClusterMessage.of(ClusterMessage.EventType.RETAIN, RetainMessageRecord.of(topic, null)));
-                            }
+                            messageStore.clearRetainMessage(topic);
                         }
                     }
                 } else {
-                    // 消息未设置过期间隔，发送
                     write(clientSession, subscription, message, isRetain);
                 }
             } else {
-                // 不是mqtt5客户端，直接发送
                 write(clientSession, subscription, message, isRetain);
             }
         } else {
@@ -206,7 +195,6 @@ public class MessageDispatcher implements Control {
             MqttPublishMessage publishMessage = MessageUtil.getPubMessage(message, false, subscription.getOption(), subscription.getClientId(), isRetain);
             int remainingLength = publishMessage.fixedHeader().remainingLength();
             if (session.isMqtt5() && checkPackageSize(session, remainingLength)) {
-                // 消息大小超过client声明的最大包大小，不能发送，直接丢弃
                 log.warn("message size exceeds max package size. clientId: {}, remainingLength: {}", session.getClientId(), remainingLength);
                 return;
             }
@@ -235,4 +223,12 @@ public class MessageDispatcher implements Control {
         sessionStore.storeOfflineMsgLocalOnlyAsync(subscription.getClientId(), message, subscription.getOption());
     }
 
+    public void pushRetainMessages(Subscription subscription, String subTopic) {
+        Collection<Message> retains = messageStore.getRetainMsg(subTopic);
+        if (retains != null) {
+            for (Message retain : retains) {
+                send(subscription, retain, true);
+            }
+        }
+    }
 }

@@ -7,7 +7,6 @@ import com.jmqtt.core.exception.BrokerException;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
-import com.jmqtt.core.mqtt.control.dispatcher.RetainDispatcher;
 import com.jmqtt.core.mqtt.helper.Reason;
 import com.jmqtt.core.mqtt.model.SubTopic;
 import com.jmqtt.core.mqtt.model.Subscription;
@@ -91,7 +90,7 @@ public class Mqtt_5_subscription extends Mqtt_3_4_subscription {
             this.sessionStore.storeSubscriptionLocalOnlyAsync(subscription);
             JmqttCluster.putSubscription(clientId, subscription);
             if (shouldPushRetain(option, isNew)) {
-                RetainDispatcher.acceptRetainQuery(subscription, subTopic);
+                this.messageDispatcher.pushRetainMessages(subscription, subTopic);
             }
             log.debug("subscribe topic success, clientId: {}, topic: {}.", clientId, subTopic);
         }

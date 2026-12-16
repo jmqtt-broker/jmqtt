@@ -1,62 +1,39 @@
 package com.jmqtt.core.cluster;
 
-import com.hazelcast.collection.IQueue;
-import com.hazelcast.topic.ITopic;
-import com.hazelcast.topic.MessageListener;
 import com.jmqtt.core.cluster.handler.*;
 import com.jmqtt.core.common.Control;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.ignite.Ignite;
+import org.apache.ignite.cluster.ClusterGroup;
+import org.apache.ignite.cluster.ClusterNode;
 
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 
 @Slf4j
 public class ClusterMessageDispatcher implements Control {
 
+    private final Ignite ignite;
     private final String localBrokerId;
 
     @Getter
     private final boolean isKeeper;
 
-    /**
-     * 广播主题，接收集群广播消息
-     */
-    private final ITopic<ClusterMessage<?>> broadcastTopic;
-
-    /**
-     * keeper节点的广播主题，接收keeper节点的广播消息
-     */
-    private final ITopic<ClusterMessage<?>> keeperBroadcastTopic;
-
-    /**
-     * 本地节点的队列，接收其他节点发送给自身节点的消息
-     */
-    private final IQueue<ClusterMessage<?>> unicastQueue;
-
     private final ExecutorService clusterMessageExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
     private final Map<ClusterMessage.EventType, ClusterMessageHandler<?>> handlers = new HashMap<>();
 
-    private Thread pollThread;
-
-    public ClusterMessageDispatcher(String localBrokerId, boolean isKeeper, ITopic<ClusterMessage<?>> broadcastTopic, ITopic<ClusterMessage<?>> keeperBroadcastTopic, IQueue<ClusterMessage<?>> selfQueue) {
+    public ClusterMessageDispatcher(Ignite ignite, String localBrokerId, boolean isKeeper) {
+        this.ignite = ignite;
         this.localBrokerId = localBrokerId;
         this.isKeeper = isKeeper;
-        this.broadcastTopic = broadcastTopic;
-        this.keeperBroadcastTopic = keeperBroadcastTopic;
-        this.unicastQueue = selfQueue;
     }
 
     public void registerHandler() {
         registerHandler(PublishMessageHandler.of());
-        registerHandler(RetainMessageHandler.of());
-        registerHandler(RetainBatchMessageHandler.of());
     }
 
     private void registerHandler(ClusterMessageHandler<?> handler) {
@@ -64,76 +41,44 @@ public class ClusterMessageDispatcher implements Control {
     }
 
     private void registerBroadcastListener() {
-        broadcastTopic.addMessageListener(getListener());
-    }
-
-    private void registerKeeperBroadcastListener() {
-        keeperBroadcastTopic.addMessageListener(getListener());
-    }
-
-    public MessageListener<ClusterMessage<?>> getListener() {
-        return message -> {
-            ClusterMessage<?> msg = message.getMessageObject();
-            if (msg != null && !localBrokerId.equals(msg.getBrokerId())) {
-                ClusterMessageHandler<?> handler = handlers.get(msg.getEventType());
-                if (handler != null) {
-                    clusterMessageExecutor.submit(() -> handler.handle((ClusterMessage) msg));
-                }
-            }
-        };
-    }
-
-    private void registerUnicastListener() {
-        pollThread = Thread.startVirtualThread(() -> {
-            while (!Thread.currentThread().isInterrupted()) {
-                try {
-                    List<ClusterMessage<?>> firstBatch = new ArrayList<>(16);
-                    ClusterMessage<?> msg = unicastQueue.take();
-                    firstBatch.add(msg);
-                    unicastQueue.drainTo(firstBatch, 15);
-                    clusterMessageExecutor.submit(() -> {
-                        firstBatch.forEach(m -> {
-                            ClusterMessageHandler<?> handler = handlers.get(msg.getEventType());
-                            handler.handle((ClusterMessage) msg);
-                        });
-                    });
-                    ClusterMessage<?> next = unicastQueue.poll(1000, TimeUnit.MILLISECONDS);
-                    if (next != null) {
-                        List<ClusterMessage<?>> batch = new ArrayList<>(16);
-                        batch.add(next);
-                        for (int i = 0; i < 15; i++) {
-                            next = unicastQueue.poll();
-                            if (next != null) {
-                                batch.add(next);
-                            }
-                        }
-                        clusterMessageExecutor.submit(() -> {
-                            batch.forEach(m -> {
-                                ClusterMessageHandler<?> handler = handlers.get(msg.getEventType());
-                                handler.handle((ClusterMessage) msg);
-                            });
-                        });
-                    }
-                } catch (InterruptedException e) {
-                    log.debug("Unicast queue consumer exited.");
-                    break;
-                } catch (Exception e) {
-                    // log.error("Unicast queue consumer error: ", e);
-                }
-            }
+        ignite.message().localListen(JmqttCluster.BROADCAST_TOPIC, (node, msg) -> {
+            handleMessage(msg);
+            return true;
         });
     }
 
+    private void registerKeeperBroadcastListener() {
+        ignite.message().localListen(JmqttCluster.KEEPER_BROADCAST_TOPIC, (node, msg) -> {
+            handleMessage(msg);
+            return true;
+        });
+    }
+
+    private void handleMessage(Object raw) {
+        if (!(raw instanceof ClusterMessage<?> msg)) return;
+        if (localBrokerId.equals(msg.getBrokerId())) return;
+        ClusterMessageHandler<?> handler = handlers.get(msg.getEventType());
+        if (handler != null) {
+            clusterMessageExecutor.submit(() -> handler.handle((ClusterMessage) msg));
+        }
+    }
+
     public void broadcast(ClusterMessage<?> message) {
-        broadcastTopic.publish(message);
+        ClusterGroup group = ignite.cluster().forRemotes();
+        ignite.message(group).send(JmqttCluster.BROADCAST_TOPIC, message);
     }
 
     public void broadcastToKeeper(ClusterMessage<?> message) {
-        keeperBroadcastTopic.publish(message);
+        ClusterGroup group = ignite.cluster().forPredicate(n -> {
+            Object role = n.attribute("jmqtt.role");
+            return role != null && ClusterConfig.Role.keeper.name().equals(role);
+        });
+        ignite.message(group).send(JmqttCluster.KEEPER_BROADCAST_TOPIC, message);
     }
 
-    public void unicast(IQueue<ClusterMessage<?>> target, ClusterMessage<?> message) {
-        target.offer(message);
+    public void unicast(ClusterNode target, ClusterMessage<?> message) {
+        ClusterGroup group = ignite.cluster().forNodeId(target.id());
+        ignite.message(group).send(JmqttCluster.BROADCAST_TOPIC, message);
     }
 
     @Override
@@ -143,20 +88,12 @@ public class ClusterMessageDispatcher implements Control {
         if (isKeeper) {
             registerKeeperBroadcastListener();
         }
-        registerUnicastListener();
-        log.debug("cluster message dispatcher started.");
+        log.debug("cluster message dispatcher started (Ignite messaging).");
     }
 
     @Override
     public void stop() {
-        if (pollThread != null) {
-            pollThread.interrupt();
-        }
         handlers.clear();
-        try {
-            unicastQueue.destroy();
-        } catch (Exception ignored) {
-        }
         log.info("cluster message dispatcher stopped.");
     }
 }

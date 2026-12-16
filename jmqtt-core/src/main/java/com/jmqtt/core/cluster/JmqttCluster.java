@@ -1,32 +1,43 @@
 package com.jmqtt.core.cluster;
 
-import com.hazelcast.cluster.Member;
-import com.hazelcast.cluster.MembershipAdapter;
-import com.hazelcast.cluster.MembershipEvent;
-import com.hazelcast.collection.IQueue;
-import com.hazelcast.config.*;
-import com.hazelcast.core.EntryAdapter;
-import com.hazelcast.core.EntryEvent;
-import com.hazelcast.core.Hazelcast;
-import com.hazelcast.core.HazelcastInstance;
-import com.hazelcast.map.IMap;
-import com.hazelcast.query.Predicates;
-import com.jmqtt.core.cluster.seria.KryoSerializer;
 import com.jmqtt.core.mqtt.JmqttContext;
+import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.helper.Reason;
+import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.store.SessionState;
+import com.jmqtt.core.mqtt.store.persist.po.ScheduleTask;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
 import com.jmqtt.core.netty.session.ClientManager;
 import com.jmqtt.core.netty.session.ClientSession;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.ignite.Ignite;
+import org.apache.ignite.IgniteCache;
+import org.apache.ignite.Ignition;
+import org.apache.ignite.binary.BinaryObject;
+import org.apache.ignite.cache.CacheAtomicityMode;
+import org.apache.ignite.cache.CacheMode;
+import org.apache.ignite.cache.QueryEntity;
+import org.apache.ignite.cache.query.ContinuousQuery;
+import org.apache.ignite.cache.query.QueryCursor;
+import org.apache.ignite.cache.query.ScanQuery;
+import org.apache.ignite.cluster.ClusterGroup;
+import org.apache.ignite.cluster.ClusterNode;
+import org.apache.ignite.configuration.CacheConfiguration;
+import org.apache.ignite.configuration.DataRegionConfiguration;
+import org.apache.ignite.configuration.DataStorageConfiguration;
+import org.apache.ignite.configuration.IgniteConfiguration;
+import org.apache.ignite.events.DiscoveryEvent;
+import org.apache.ignite.events.EventType;
+import org.apache.ignite.spi.discovery.tcp.TcpDiscoverySpi;
+import org.apache.ignite.spi.discovery.tcp.ipfinder.vm.TcpDiscoveryVmIpFinder;
 
-import java.util.HashSet;
-import java.util.Iterator;
-import java.util.Map;
-import java.util.Set;
+import javax.cache.event.CacheEntryEvent;
+import javax.cache.event.CacheEntryUpdatedListener;
+
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -34,75 +45,95 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Getter
 public class JmqttCluster {
 
-    private static final String BROADCAST_TOPIC = "jmqtt-broadcast";
-    private static final String KEEPER_BROADCAST_TOPIC = "jmqtt-keeper-broadcast";
-    private static final String SESSION_IMAP_NAME = "jmqtt-session";
-    private static final String SUBSCRIPTION_IMAP_NAME = "jmqtt-subscription";
-    private static final String SUBSCRIPTION_INDEX_IMAP_NAME = "jmqtt-subscription-index";
-    private static final String SUBSCRIPTION_BROKER_INDEX_IMAP_NAME = "jmqtt-subscription-broker-index";
+    static final String BROADCAST_TOPIC = "jmqtt-broadcast";
+    static final String KEEPER_BROADCAST_TOPIC = "jmqtt-keeper-broadcast";
 
-    private static final String INSTANCE_NAME = "instanceName";
-    private static final String INSTANCE_ROLE = "instanceRole";
+    private static final String SESSION_CACHE = "jmqtt-session";
+    private static final String SUBSCRIPTION_CACHE = "jmqtt-subscription";
+    private static final String SUBSCRIPTION_INDEX_CACHE = "jmqtt-subscription-index";
+    private static final String SUBSCRIPTION_BROKER_INDEX_CACHE = "jmqtt-subscription-broker-index";
+    private static final String RETAIN_CACHE = "jmqtt-retain";
+    private static final String WILL_CACHE = "jmqtt-will";
+    private static final String OFFLINE_MSG_CACHE = "jmqtt-offline-msg";
+    private static final String SCHEDULE_TASK_CACHE = "jmqtt-schedule-task";
 
-    private static volatile HazelcastInstance CLUSTER;
+    private static volatile Ignite CLUSTER;
 
     private static final AtomicBoolean SHUTTING_DOWN = new AtomicBoolean(false);
 
-    private static final Map<String, Member> memberMap = new ConcurrentHashMap<>();
+    private static final Map<String, ClusterNode> memberMap = new ConcurrentHashMap<>();
 
-    private static IMap<String, SessionState> sessionMap;
+    private static IgniteCache<String, SessionState> sessionCache;
 
-    private static IMap<String, Subscription> subscriptionMap;
+    private static IgniteCache<String, Subscription> subscriptionCache;
 
-    private static IMap<String, Set<String>> subscriptionIndexMap;
+    private static IgniteCache<String, Set<String>> subscriptionIndexCache;
 
-    private static IMap<String, Set<String>> subscriptionBrokerIndexMap;
+    private static IgniteCache<String, Set<String>> subscriptionBrokerIndexCache;
+
+    private static IgniteCache<String, Message> retainCache;
+
+    private static IgniteCache<String, Message> willCache;
+
+    private static IgniteCache<String, List<Message>> offlineMsgCache;
+
+    private static IgniteCache<String, com.jmqtt.core.mqtt.store.persist.po.ScheduleTask> scheduleTaskCache;
 
     private static ClusterMessageDispatcher clusterMessageDispatcher;
 
     private JmqttCluster() {
-
     }
 
-    public static synchronized void start(ClusterConfig config) throws Exception {
+    public static synchronized void start(ClusterConfig config, BrokerConfig brokerConfig) throws Exception {
         if (CLUSTER != null) {
             return;
         }
         String localBrokerId = config.getCurrentNodeName();
-        createCluster(config);
-        ClusterUserStore.init(CLUSTER);
-        sessionMap = CLUSTER.getMap(SESSION_IMAP_NAME);
-        sessionMap.addEntryListener(new SessionEntryListener(), true);
-        subscriptionMap = CLUSTER.getMap(SUBSCRIPTION_IMAP_NAME);
-        subscriptionMap.addEntryListener(new SubscriptionEntryListener(), true);
-        subscriptionIndexMap = CLUSTER.getMap(SUBSCRIPTION_INDEX_IMAP_NAME);
-        subscriptionBrokerIndexMap = CLUSTER.getMap(SUBSCRIPTION_BROKER_INDEX_IMAP_NAME);
-        clusterMessageDispatcher = new ClusterMessageDispatcher(localBrokerId, ClusterConfig.Role.keeper.equals(config.getRole()),
-                CLUSTER.getTopic(JmqttCluster.BROADCAST_TOPIC), CLUSTER.getTopic(JmqttCluster.KEEPER_BROADCAST_TOPIC), CLUSTER.getQueue(localBrokerId));
-        clusterMessageDispatcher.start();
-        CLUSTER.getCluster().getMembers().forEach(m -> {
-            memberMap.put(m.getAttribute(INSTANCE_NAME), m);
-        });
-        CLUSTER.getCluster().addMembershipListener(new MembershipAdapter() {
-            @Override
-            public void memberAdded(MembershipEvent event) {
-                Member m = event.getMember();
-                log.info("member {} joined to cluster.", m);
-                memberMap.put(m.getAttribute(INSTANCE_NAME), m);
-            }
+        createIgnite(config, brokerConfig);
 
-            @Override
-            public void memberRemoved(MembershipEvent event) {
-                Member m = event.getMember();
-                String removedNodeName = m.getAttribute(INSTANCE_NAME);
-                log.warn("member {} left cluster, cleaning its sessions & subscriptions from IMap.", removedNodeName);
+        ClusterUserStore.init(CLUSTER);
+
+        sessionCache = CLUSTER.getOrCreateCache(sessionCacheConfig());
+
+        subscriptionCache = CLUSTER.getOrCreateCache(subscriptionCacheConfig());
+
+        subscriptionIndexCache = CLUSTER.getOrCreateCache(subscriptionIndexCacheConfig());
+        subscriptionBrokerIndexCache = CLUSTER.getOrCreateCache(subscriptionBrokerIndexCacheConfig());
+
+        retainCache = CLUSTER.getOrCreateCache(retainCacheConfig());
+        willCache = CLUSTER.getOrCreateCache(willCacheConfig());
+        offlineMsgCache = CLUSTER.getOrCreateCache(offlineMsgCacheConfig());
+        scheduleTaskCache = CLUSTER.getOrCreateCache(scheduleTaskCacheConfig());
+
+        clusterMessageDispatcher = new ClusterMessageDispatcher(CLUSTER, localBrokerId,
+                ClusterConfig.Role.keeper.equals(config.getRole()));
+        clusterMessageDispatcher.start();
+
+        CLUSTER.cluster().nodes().forEach(n -> memberMap.put(n.consistentId().toString(), n));
+
+        CLUSTER.events().localListen(event -> {
+            if (!(event instanceof DiscoveryEvent de)) {
+                return true;
+            }
+            ClusterNode n = de.eventNode();
+            if (n == null) return true;
+            int type = event.type();
+            if (type == EventType.EVT_NODE_JOINED) {
+                log.info("member {} joined to cluster.", n.consistentId());
+                memberMap.put(n.consistentId().toString(), n);
+            } else if (type == EventType.EVT_NODE_LEFT || type == EventType.EVT_NODE_FAILED) {
+                String removedNodeName = n.consistentId().toString();
+                log.warn("member {} left cluster, cleaning its sessions & subscriptions.", removedNodeName);
                 memberMap.remove(removedNodeName);
                 cleanupSessionsOfNode(removedNodeName);
                 cleanupSubscriptionsOfNode(removedNodeName);
             }
-        });
+            return true;
+        }, EventType.EVT_NODE_JOINED, EventType.EVT_NODE_LEFT, EventType.EVT_NODE_FAILED);
+
         asyncReplayToLocal();
-        log.info("jmqtt cluster started, currentNodeName = {}, members = {}", config.getCurrentNodeName(), CLUSTER.getCluster().getMembers());
+        log.info("jmqtt cluster started (Ignite), currentNodeName = {}, members = {}",
+                localBrokerId, CLUSTER.cluster().nodes());
     }
 
     private static void asyncReplayToLocal() {
@@ -118,17 +149,18 @@ public class JmqttCluster {
 
     private static void replaySubscriptions() {
         SubscriptionMatcher matcher = JmqttContext.getSubscriptionMatcher();
-        if (subscriptionMap == null || matcher == null) {
+        if (subscriptionCache == null || matcher == null) {
             return;
         }
         long start = System.nanoTime();
         int subCount = 0;
-        Iterator<Map.Entry<String, Subscription>> it = subscriptionMap.iterator(1000);
-        while (it.hasNext()) {
-            Subscription sub = it.next().getValue();
-            if (sub != null) {
-                matcher.subscribe(sub);
-                subCount++;
+        try (QueryCursor<javax.cache.Cache.Entry<String, Subscription>> cur = subscriptionCache.query(new ScanQuery<>())) {
+            for (javax.cache.Cache.Entry<String, Subscription> e : cur) {
+                Subscription sub = e.getValue();
+                if (sub != null) {
+                    matcher.subscribe(sub);
+                    subCount++;
+                }
             }
         }
         if (subCount > 0) {
@@ -139,18 +171,19 @@ public class JmqttCluster {
 
     private static void replaySessions() {
         String localBrokerId = JmqttContext.currentNodeName();
-        if (sessionMap == null) {
+        if (sessionCache == null) {
             return;
         }
         long start = System.nanoTime();
         int sessionCount = 0;
         var sessionStore = JmqttContext.getSessionStore();
-        var it = sessionMap.iterator(1000);
-        while (it.hasNext()) {
-            SessionState state = it.next().getValue();
-            if (state != null && !localBrokerId.equals(state.getBrokerId())) {
-                sessionStore.storeSessionLocalOnlyAsync(state);
-                sessionCount++;
+        try (QueryCursor<javax.cache.Cache.Entry<String, SessionState>> cur = sessionCache.query(new ScanQuery<>())) {
+            for (javax.cache.Cache.Entry<String, SessionState> e : cur) {
+                SessionState state = e.getValue();
+                if (state != null && !localBrokerId.equals(state.getBrokerId())) {
+                    sessionStore.storeSessionLocalOnlyAsync(state);
+                    sessionCount++;
+                }
             }
         }
         if (sessionCount > 0) {
@@ -159,68 +192,119 @@ public class JmqttCluster {
         }
     }
 
-    private static void createCluster(ClusterConfig config) throws Exception {
+    private static void createIgnite(ClusterConfig clusterCfg, BrokerConfig brokerConfig) throws Exception {
         if (CLUSTER == null) {
-            System.setProperty("hazelcast.logging.type", "slf4j");
-            Config hazelcastConfig = new Config();
-            hazelcastConfig.setClusterName(config.getClusterName());
-            hazelcastConfig.setInstanceName(config.getCurrentNodeName());
+            System.setProperty("IGNITE_QUIET", "false");
+            System.setProperty("org.apache.ignite.diagnostic", "true");
 
-            hazelcastConfig.getMemberAttributeConfig().setAttribute(INSTANCE_NAME, config.getCurrentNodeName());
-            hazelcastConfig.getMemberAttributeConfig().setAttribute(INSTANCE_ROLE, config.getRole().name());
+            IgniteConfiguration cfg = new IgniteConfiguration();            cfg.setIgniteInstanceName(clusterCfg.getCurrentNodeName());
+            cfg.setConsistentId(clusterCfg.getCurrentNodeName());
 
-            hazelcastConfig.getSerializationConfig().setGlobalSerializerConfig(
-                    new GlobalSerializerConfig().setImplementation(new KryoSerializer()).setOverrideJavaSerialization(true)
+            Map<String, Object> userAttrs = new HashMap<>();
+            userAttrs.put("jmqtt.role", clusterCfg.getRole().name());
+            userAttrs.put("jmqtt.brokerId", clusterCfg.getCurrentNodeName());
+            cfg.setUserAttributes(userAttrs);
+
+            TcpDiscoverySpi discovery = new TcpDiscoverySpi();
+            discovery.setLocalPort(clusterCfg.getPort());
+            TcpDiscoveryVmIpFinder ipFinder = new TcpDiscoveryVmIpFinder();
+            ipFinder.setAddresses(clusterCfg.getSeedNodes());
+            discovery.setIpFinder(ipFinder);
+            cfg.setDiscoverySpi(discovery);
+
+            DataStorageConfiguration dsCfg = new DataStorageConfiguration();
+            dsCfg.setDefaultDataRegionConfiguration(defaultDataRegion());
+            dsCfg.setDataRegionConfigurations(
+                    dataRegionCfg(brokerConfig.getIgnite().getHot()),
+                    dataRegionCfg(brokerConfig.getIgnite().getWarm()),
+                    dataRegionCfg(brokerConfig.getIgnite().getCold()),
+                    dataRegionCfg(brokerConfig.getIgnite().getVolatile_())
             );
+            dsCfg.setStoragePath(clusterCfg.getNodeDataPath() + "/ignite-db");
+            cfg.setDataStorageConfiguration(dsCfg);
 
-            NetworkConfig network = hazelcastConfig.getNetworkConfig();
-            network.setPort(config.getPort());
-
-            JoinConfig join = network.getJoin();
-            join.getAutoDetectionConfig().setEnabled(false);
-            join.getMulticastConfig().setEnabled(false);
-
-            TcpIpConfig tcpIpConfig = join.getTcpIpConfig().setEnabled(true);
-            config.getSeedNodes().forEach(tcpIpConfig::addMember);
-
-            // p2p消息
-            QueueConfig queueConfig = new QueueConfig(config.getCurrentNodeName());
-            queueConfig.setAsyncBackupCount(0);
-            hazelcastConfig.addQueueConfig(queueConfig);
-
-            // 广播消息
-            TopicConfig broadcastTopic = new TopicConfig(BROADCAST_TOPIC);
-            broadcastTopic.setMultiThreadingEnabled(true);
-            hazelcastConfig.addTopicConfig(broadcastTopic);
-
-            hazelcastConfig.setProperty("hazelcast.shutdownhook.enabled", "false");
-
-            MapConfig sessionMapConfig = new MapConfig(SESSION_IMAP_NAME);
-            sessionMapConfig.setTimeToLiveSeconds(86400);
-            sessionMapConfig.setAsyncBackupCount(1);
-            hazelcastConfig.addMapConfig(sessionMapConfig);
-
-            MapConfig subscriptionMapConfig = new MapConfig(SUBSCRIPTION_IMAP_NAME);
-            subscriptionMapConfig.setAsyncBackupCount(1);
-            hazelcastConfig.addMapConfig(subscriptionMapConfig);
-
-            MapConfig subscriptionIndexMapConfig = new MapConfig(SUBSCRIPTION_INDEX_IMAP_NAME);
-            subscriptionIndexMapConfig.setAsyncBackupCount(1);
-            hazelcastConfig.addMapConfig(subscriptionIndexMapConfig);
-
-            MapConfig subscriptionBrokerIndexMapConfig = new MapConfig(SUBSCRIPTION_BROKER_INDEX_IMAP_NAME);
-            subscriptionBrokerIndexMapConfig.setAsyncBackupCount(1);
-            hazelcastConfig.addMapConfig(subscriptionBrokerIndexMapConfig);
-
-            MapConfig userMapConfig = new MapConfig(ClusterUserStore.USER_IMAP_NAME);
-            userMapConfig.setAsyncBackupCount(0);
-            userMapConfig.setBackupCount(0);
-            userMapConfig.setTimeToLiveSeconds(0);
-            hazelcastConfig.addMapConfig(userMapConfig);
-
-            CLUSTER = Hazelcast.newHazelcastInstance(hazelcastConfig);
-
+            CLUSTER = Ignition.start(cfg);
         }
+    }
+
+    private static DataRegionConfiguration defaultDataRegion() {
+        DataRegionConfiguration def = new DataRegionConfiguration();
+        def.setName("default");
+        def.setMaxSize(1024L * 1024L * 256L);
+        def.setPersistenceEnabled(false);
+        return def;
+    }
+
+    private static DataRegionConfiguration dataRegionCfg(BrokerConfig.IgniteRegionConfig.RegionDef def) {
+        DataRegionConfiguration cfg = new DataRegionConfiguration();
+        cfg.setName(def.getName());
+        cfg.setMaxSize(def.getMaxSize());
+        cfg.setPersistenceEnabled(def.isPersistenceEnabled());
+        cfg.setEvictionThreshold(0.9);
+        return cfg;
+    }
+
+    private static CacheConfiguration<String, SessionState> sessionCacheConfig() {
+        CacheConfiguration<String, SessionState> c = new CacheConfiguration<>(SESSION_CACHE);
+        c.setCacheMode(CacheMode.REPLICATED);
+        c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
+        c.setDataRegionName("jmqtt-hot");        return c;
+    }
+
+    private static CacheConfiguration<String, Subscription> subscriptionCacheConfig() {
+        CacheConfiguration<String, Subscription> c = new CacheConfiguration<>(SUBSCRIPTION_CACHE);
+        c.setCacheMode(CacheMode.REPLICATED);
+        c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
+        c.setDataRegionName("jmqtt-hot");
+        return c;
+    }
+
+    private static CacheConfiguration<String, Set<String>> subscriptionIndexCacheConfig() {
+        CacheConfiguration<String, Set<String>> c = new CacheConfiguration<>(SUBSCRIPTION_INDEX_CACHE);
+        c.setCacheMode(CacheMode.REPLICATED);
+        c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
+        c.setDataRegionName("jmqtt-hot");
+        return c;
+    }
+
+    private static CacheConfiguration<String, Set<String>> subscriptionBrokerIndexCacheConfig() {
+        CacheConfiguration<String, Set<String>> c = new CacheConfiguration<>(SUBSCRIPTION_BROKER_INDEX_CACHE);
+        c.setCacheMode(CacheMode.REPLICATED);
+        c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
+        c.setDataRegionName("jmqtt-hot");
+        return c;
+    }
+
+    private static CacheConfiguration<String, Message> retainCacheConfig() {
+        CacheConfiguration<String, Message> c = new CacheConfiguration<>(RETAIN_CACHE);
+        c.setCacheMode(CacheMode.PARTITIONED);
+        c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
+        c.setDataRegionName("jmqtt-cold");
+        return c;
+    }
+
+    private static CacheConfiguration<String, Message> willCacheConfig() {
+        CacheConfiguration<String, Message> c = new CacheConfiguration<>(WILL_CACHE);
+        c.setCacheMode(CacheMode.PARTITIONED);
+        c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
+        c.setDataRegionName("jmqtt-cold");
+        return c;
+    }
+
+    private static CacheConfiguration<String, List<Message>> offlineMsgCacheConfig() {
+        CacheConfiguration<String, List<Message>> c = new CacheConfiguration<>(OFFLINE_MSG_CACHE);
+        c.setCacheMode(CacheMode.PARTITIONED);
+        c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
+        c.setDataRegionName("jmqtt-warm");
+        return c;
+    }
+
+    private static CacheConfiguration<String, ScheduleTask> scheduleTaskCacheConfig() {
+        CacheConfiguration<String, ScheduleTask> c = new CacheConfiguration<>(SCHEDULE_TASK_CACHE);
+        c.setCacheMode(CacheMode.REPLICATED);
+        c.setAtomicityMode(CacheAtomicityMode.TRANSACTIONAL);
+        c.setDataRegionName("jmqtt-cold");
+        return c;
     }
 
     public static void shutdown() {
@@ -228,12 +312,12 @@ public class JmqttCluster {
             return;
         }
         if (CLUSTER != null) {
-            log.info("Hazelcast cluster shutdown.");
+            log.info("Ignite cluster shutdown.");
             if (clusterMessageDispatcher != null) {
                 clusterMessageDispatcher.stop();
             }
             try {
-                CLUSTER.shutdown();
+                CLUSTER.close();
             } catch (Exception ignored) {
             }
             CLUSTER = null;
@@ -241,11 +325,6 @@ public class JmqttCluster {
         }
     }
 
-    /**
-     * 广播集群消息
-     *
-     * @param message 要广播的消息对象
-     */
     public static void broadcast(ClusterMessage<?> message) {
         if (CLUSTER != null) {
             clusterMessageDispatcher.broadcast(message);
@@ -254,36 +333,21 @@ public class JmqttCluster {
         }
     }
 
-    /**
-     * 单播集群消息
-     *
-     * @param brokerId 目标broker ID
-     * @param message  要单播的消息对象
-     */
     public static void unicast(String brokerId, ClusterMessage<?> message) {
         if (CLUSTER != null) {
-            if (!memberMap.containsKey(brokerId)) {
+            ClusterNode target = findNode(brokerId);
+            if (target == null) {
                 log.warn("unicast message to {} failed, broker not found.", brokerId);
                 return;
             }
-            IQueue<ClusterMessage<?>> target = CLUSTER.getQueue(brokerId);
             clusterMessageDispatcher.unicast(target, message);
         } else {
             log.warn("unicast message to {} failed, cluster not initialized.", brokerId);
         }
     }
 
-    /**
-     * 广播集群消息给keeper节点
-     *
-     * @param message 要广播的消息对象
-     */
     public static void broadcastToKeeper(ClusterMessage<?> message) {
         if (CLUSTER != null) {
-            if (memberMap.values().stream().noneMatch(m -> m.getAttribute(INSTANCE_ROLE).equals(ClusterConfig.Role.keeper.name()))) {
-                log.warn("broadcastToKeeper message failed, no keeper node found.");
-                return;
-            }
             clusterMessageDispatcher.broadcastToKeeper(message);
         } else {
             log.warn("broadcastToKeeper message failed, cluster not initialized.");
@@ -291,28 +355,64 @@ public class JmqttCluster {
     }
 
     public static boolean isKeeper() {
-        return clusterMessageDispatcher.isKeeper();
+        return clusterMessageDispatcher != null && clusterMessageDispatcher.isKeeper();
     }
 
-    public static HazelcastInstance getCluster() {
+    public static Ignite getCluster() {
         return CLUSTER;
     }
 
-    public static IMap<String, SessionState> getSessionMap() {
-        return sessionMap;
+    public static IgniteCache<String, SessionState> getSessionCache() {
+        return sessionCache;
+    }
+
+    public static IgniteCache<String, Message> getRetainCache() {
+        return retainCache;
+    }
+
+    public static IgniteCache<String, Message> getWillCache() {
+        return willCache;
+    }
+
+    public static IgniteCache<String, List<Message>> getOfflineMsgCache() {
+        return offlineMsgCache;
+    }
+
+    public static IgniteCache<String, ScheduleTask> getScheduleTaskCache() {
+        return scheduleTaskCache;
     }
 
     public static boolean isClusterEnabled() {
-        return CLUSTER != null && sessionMap != null;
+        return CLUSTER != null && sessionCache != null;
+    }
+
+    static ClusterNode findNode(String brokerId) {
+        ClusterNode n = memberMap.get(brokerId);
+        if (n != null) return n;
+        for (ClusterNode node : CLUSTER.cluster().nodes()) {
+            if (node.consistentId().toString().equals(brokerId)) {
+                memberMap.put(brokerId, node);
+                return node;
+            }
+        }
+        return null;
     }
 
     private static void cleanupSessionsOfNode(String brokerId) {
-        if (sessionMap == null || brokerId == null) {
+        if (sessionCache == null || brokerId == null) {
             return;
         }
-        try {
-            sessionMap.removeAll(Predicates.equal("brokerId", brokerId));
-            log.info("Cleaned up sessions for departed node: {}", brokerId);
+        try (QueryCursor<javax.cache.Cache.Entry<String, SessionState>> cur = sessionCache.query(new ScanQuery<>(
+                (key, value) -> brokerId.equals(value.getBrokerId())
+        ))) {
+            List<String> toRemove = new ArrayList<>();
+            for (javax.cache.Cache.Entry<String, SessionState> e : cur) {
+                toRemove.add(e.getKey());
+            }
+            for (String k : toRemove) {
+                sessionCache.remove(k);
+            }
+            log.info("Cleaned up {} sessions for departed node: {}", toRemove.size(), brokerId);
         } catch (Exception e) {
             log.warn("Failed to cleanup sessions for departed node: {}", brokerId, e);
         }
@@ -323,16 +423,16 @@ public class JmqttCluster {
             return;
         }
         try {
-            if (subscriptionBrokerIndexMap != null) {
-                Set<String> clientIds = subscriptionBrokerIndexMap.remove(brokerId);
+            if (subscriptionBrokerIndexCache != null) {
+                Set<String> clientIds = subscriptionBrokerIndexCache.getAndRemove(brokerId);
                 if (clientIds != null && !clientIds.isEmpty()) {
                     int count = 0;
                     for (String clientId : clientIds) {
-                        Set<String> topics = subscriptionIndexMap != null ? subscriptionIndexMap.remove(clientId) : null;
+                        Set<String> topics = subscriptionIndexCache != null ? subscriptionIndexCache.getAndRemove(clientId) : null;
                         if (topics != null) {
                             for (String topic : topics) {
-                                if (subscriptionMap != null) {
-                                    subscriptionMap.remove(subscriptionKey(clientId, topic));
+                                if (subscriptionCache != null) {
+                                    subscriptionCache.remove(subscriptionKey(clientId, topic));
                                 }
                                 count++;
                             }
@@ -340,8 +440,18 @@ public class JmqttCluster {
                     }
                     log.info("Cleaned up {} subscriptions for departed node: {}", count, brokerId);
                 }
-            } else if (subscriptionMap != null) {
-                subscriptionMap.removeAll(Predicates.equal("brokerId", brokerId));
+            } else if (subscriptionCache != null) {
+                try (QueryCursor<javax.cache.Cache.Entry<String, Subscription>> cur = subscriptionCache.query(new ScanQuery<>(
+                        (key, value) -> brokerId.equals(value.getBrokerId())
+                ))) {
+                    List<String> toRemove = new ArrayList<>();
+                    for (javax.cache.Cache.Entry<String, Subscription> e : cur) {
+                        toRemove.add(e.getKey());
+                    }
+                    for (String k : toRemove) {
+                        subscriptionCache.remove(k);
+                    }
+                }
                 log.info("Cleaned up subscriptions for departed node (brokerIndexMap disabled): {}", brokerId);
             }
         } catch (Exception e) {
@@ -350,33 +460,33 @@ public class JmqttCluster {
     }
 
     public static void putSession(String clientId, SessionState sessionState) {
-        if (sessionMap != null && clientId != null && sessionState != null) {
+        if (sessionCache != null && clientId != null && sessionState != null) {
             try {
-                sessionMap.put(clientId, sessionState);
+                sessionCache.put(clientId, sessionState);
             } catch (Exception e) {
-                log.debug("putSession to cluster IMap failed, clientId={}", clientId, e);
+                log.debug("putSession to cluster cache failed, clientId={}", clientId, e);
             }
         }
     }
 
     public static SessionState getSession(String clientId) {
-        if (sessionMap == null || clientId == null) {
+        if (sessionCache == null || clientId == null) {
             return null;
         }
         try {
-            return sessionMap.get(clientId);
+            return sessionCache.get(clientId);
         } catch (Exception e) {
-            log.debug("getSession from cluster IMap failed, clientId={}", clientId, e);
+            log.debug("getSession from cluster cache failed, clientId={}", clientId, e);
             return null;
         }
     }
 
     public static void removeSession(String clientId) {
-        if (sessionMap != null && clientId != null) {
+        if (sessionCache != null && clientId != null) {
             try {
-                sessionMap.remove(clientId);
+                sessionCache.remove(clientId);
             } catch (Exception e) {
-                log.debug("removeSession from cluster IMap failed, clientId={}", clientId, e);
+                log.debug("removeSession from cluster cache failed, clientId={}", clientId, e);
             }
         }
     }
@@ -386,52 +496,60 @@ public class JmqttCluster {
     }
 
     public static void putSubscription(String clientId, Subscription subscription) {
-        if (isClusterEnabled() && subscriptionMap != null && clientId != null && subscription != null) {
+        if (isClusterEnabled() && subscriptionCache != null && clientId != null && subscription != null) {
             try {
-                subscriptionMap.put(subscriptionKey(clientId, subscription.getTopic()), subscription);
-                if (subscriptionIndexMap != null) {
-                    subscriptionIndexMap.compute(clientId, (k, topics) -> {
-                        Set<String> set = topics != null ? topics : new HashSet<>();
-                        set.add(subscription.getTopic());
-                        return set;
-                    });
+                subscriptionCache.put(subscriptionKey(clientId, subscription.getTopic()), subscription);
+                if (subscriptionIndexCache != null) {
+                    Set<String> topics = subscriptionIndexCache.get(clientId);
+                    Set<String> newSet = topics != null ? new HashSet<>(topics) : new HashSet<>();
+                    newSet.add(subscription.getTopic());
+                    subscriptionIndexCache.put(clientId, newSet);
                 }
-                if (subscriptionBrokerIndexMap != null && subscription.getBrokerId() != null) {
-                    subscriptionBrokerIndexMap.compute(subscription.getBrokerId(), (k, ids) -> {
-                        Set<String> set = ids != null ? ids : new HashSet<>();
-                        set.add(clientId);
-                        return set;
-                    });
+                if (subscriptionBrokerIndexCache != null && subscription.getBrokerId() != null) {
+                    Set<String> ids = subscriptionBrokerIndexCache.get(subscription.getBrokerId());
+                    Set<String> newIds = ids != null ? new HashSet<>(ids) : new HashSet<>();
+                    newIds.add(clientId);
+                    subscriptionBrokerIndexCache.put(subscription.getBrokerId(), newIds);
                 }
             } catch (Exception e) {
-                log.debug("putSubscription to cluster IMap failed, clientId={}, topic={}", clientId, subscription.getTopic(), e);
+                log.debug("putSubscription to cluster cache failed, clientId={}, topic={}", clientId, subscription.getTopic(), e);
             }
         }
     }
 
     public static void removeSubscription(String clientId, String topic) {
-        if (subscriptionMap != null && clientId != null && topic != null) {
+        if (subscriptionCache != null && clientId != null && topic != null) {
             try {
                 String key = subscriptionKey(clientId, topic);
-                Subscription existing = subscriptionMap.get(key);
-                subscriptionMap.remove(key);
-                if (subscriptionIndexMap != null) {
-                    subscriptionIndexMap.computeIfPresent(clientId, (k, topics) -> {
+                Subscription existing = subscriptionCache.get(key);
+                subscriptionCache.remove(key);
+                if (subscriptionIndexCache != null) {
+                    Set<String> topics = subscriptionIndexCache.get(clientId);
+                    if (topics != null) {
                         topics.remove(topic);
-                        return topics.isEmpty() ? null : topics;
-                    });
+                        if (topics.isEmpty()) {
+                            subscriptionIndexCache.remove(clientId);
+                        } else {
+                            subscriptionIndexCache.put(clientId, topics);
+                        }
+                    }
                 }
-                if (existing != null && subscriptionBrokerIndexMap != null && existing.getBrokerId() != null) {
-                    Set<String> remaining = subscriptionIndexMap != null ? subscriptionIndexMap.get(clientId) : null;
+                if (existing != null && subscriptionBrokerIndexCache != null && existing.getBrokerId() != null) {
+                    Set<String> remaining = subscriptionIndexCache != null ? subscriptionIndexCache.get(clientId) : null;
                     if (remaining == null || remaining.isEmpty()) {
-                        subscriptionBrokerIndexMap.computeIfPresent(existing.getBrokerId(), (k, ids) -> {
+                        Set<String> ids = subscriptionBrokerIndexCache.get(existing.getBrokerId());
+                        if (ids != null) {
                             ids.remove(clientId);
-                            return ids.isEmpty() ? null : ids;
-                        });
+                            if (ids.isEmpty()) {
+                                subscriptionBrokerIndexCache.remove(existing.getBrokerId());
+                            } else {
+                                subscriptionBrokerIndexCache.put(existing.getBrokerId(), ids);
+                            }
+                        }
                     }
                 }
             } catch (Exception e) {
-                log.debug("removeSubscription from cluster IMap failed, clientId={}, topic={}", clientId, topic, e);
+                log.debug("removeSubscription from cluster cache failed, clientId={}, topic={}", clientId, topic, e);
             }
         }
     }
@@ -441,24 +559,46 @@ public class JmqttCluster {
             return;
         }
         try {
-            if (subscriptionIndexMap != null && subscriptionMap != null) {
-                Set<String> topics = subscriptionIndexMap.remove(clientId);
+            if (subscriptionIndexCache != null && subscriptionCache != null) {
+                Set<String> topics = subscriptionIndexCache.getAndRemove(clientId);
                 if (topics != null && !topics.isEmpty()) {
                     for (String topic : topics) {
-                        subscriptionMap.remove(subscriptionKey(clientId, topic));
+                        subscriptionCache.remove(subscriptionKey(clientId, topic));
                     }
                 }
-            } else if (subscriptionMap != null) {
-                subscriptionMap.entrySet().removeIf(e -> clientId.equals(e.getValue().getClientId()));
-            }
-            if (subscriptionBrokerIndexMap != null) {
-                for (Map.Entry<String, Set<String>> entry : subscriptionBrokerIndexMap.entrySet()) {
-                    entry.getValue().remove(clientId);
+            } else if (subscriptionCache != null) {
+                try (QueryCursor<javax.cache.Cache.Entry<String, Subscription>> cur = subscriptionCache.query(new ScanQuery<>(
+                        (key, value) -> clientId.equals(value.getClientId())
+                ))) {
+                    List<String> toRemove = new ArrayList<>();
+                    for (javax.cache.Cache.Entry<String, Subscription> e : cur) {
+                        toRemove.add(e.getKey());
+                    }
+                    for (String k : toRemove) {
+                        subscriptionCache.remove(k);
+                    }
                 }
-                subscriptionBrokerIndexMap.entrySet().removeIf(e -> e.getValue().isEmpty());
+            }
+            if (subscriptionBrokerIndexCache != null) {
+                try (QueryCursor<javax.cache.Cache.Entry<String, Set<String>>> cur =
+                             subscriptionBrokerIndexCache.query(new ScanQuery<>())) {
+                    List<String> emptyKeys = new ArrayList<>();
+                    for (javax.cache.Cache.Entry<String, Set<String>> entry : cur) {
+                        Set<String> ids = entry.getValue();
+                        ids.remove(clientId);
+                        if (ids.isEmpty()) {
+                            emptyKeys.add(entry.getKey());
+                        } else {
+                            subscriptionBrokerIndexCache.put(entry.getKey(), ids);
+                        }
+                    }
+                    for (String k : emptyKeys) {
+                        subscriptionBrokerIndexCache.remove(k);
+                    }
+                }
             }
         } catch (Exception e) {
-            log.debug("clearSubscriptionsOfClient from cluster IMap failed, clientId={}", clientId, e);
+            log.debug("clearSubscriptionsOfClient from cluster cache failed, clientId={}", clientId, e);
         }
     }
 
@@ -467,12 +607,12 @@ public class JmqttCluster {
             return null;
         }
         try {
-            if (subscriptionIndexMap != null) {
-                Set<String> topics = subscriptionIndexMap.get(clientId);
+            if (subscriptionIndexCache != null) {
+                Set<String> topics = subscriptionIndexCache.get(clientId);
                 if (topics != null && !topics.isEmpty()) {
                     Set<Subscription> result = new HashSet<>(topics.size());
                     for (String topic : topics) {
-                        Subscription sub = subscriptionMap != null ? subscriptionMap.get(subscriptionKey(clientId, topic)) : null;
+                        Subscription sub = subscriptionCache != null ? subscriptionCache.get(subscriptionKey(clientId, topic)) : null;
                         if (sub != null) {
                             result.add(sub);
                         }
@@ -481,146 +621,33 @@ public class JmqttCluster {
                 }
                 return new HashSet<>();
             }
-            if (subscriptionMap != null) {
+            if (subscriptionCache != null) {
                 Set<Subscription> result = new HashSet<>();
-                for (Subscription subscription : subscriptionMap.values()) {
-                    if (clientId.equals(subscription.getClientId())) {
-                        result.add(subscription);
+                try (QueryCursor<javax.cache.Cache.Entry<String, Subscription>> cur = subscriptionCache.query(new ScanQuery<>(
+                        (key, value) -> clientId.equals(value.getClientId())
+                ))) {
+                    for (javax.cache.Cache.Entry<String, Subscription> e : cur) {
+                        result.add(e.getValue());
                     }
                 }
                 return result;
             }
             return null;
         } catch (Exception e) {
-            log.debug("getSubscriptionsOfClient from cluster IMap failed, clientId={}", clientId, e);
+            log.debug("getSubscriptionsOfClient from cluster cache failed, clientId={}", clientId, e);
             return null;
         }
     }
 
     public static Subscription getOneSubscriptionOfClient(String clientId, String topic) {
-        if (subscriptionMap == null || clientId == null || topic == null) {
+        if (subscriptionCache == null || clientId == null || topic == null) {
             return null;
         }
         try {
-            return subscriptionMap.get(subscriptionKey(clientId, topic));
+            return subscriptionCache.get(subscriptionKey(clientId, topic));
         } catch (Exception e) {
-            log.debug("getOneSubscriptionOfClient from cluster IMap failed, clientId={}, topic={}", clientId, topic, e);
+            log.debug("getOneSubscriptionOfClient from cluster cache failed, clientId={}, topic={}", clientId, topic, e);
             return null;
-        }
-    }
-
-    static class SessionEntryListener extends EntryAdapter<String, SessionState> {
-
-        @Override
-        public void entryAdded(EntryEvent<String, SessionState> event) {
-            handleRemoteSession(event);
-        }
-
-        @Override
-        public void entryUpdated(EntryEvent<String, SessionState> event) {
-            handleRemoteSession(event);
-        }
-
-        @Override
-        public void entryRemoved(EntryEvent<String, SessionState> event) {
-            handleRemoteSessionRemoved(event);
-        }
-
-        private void handleRemoteSession(EntryEvent<String, SessionState> event) {
-            SessionState state = event.getValue();
-            if (state == null) {
-                return;
-            }
-            if (JmqttContext.currentNodeName().equals(state.getBrokerId())) {
-                return;
-            }
-            String clientId = event.getKey();
-            try {
-                if (SessionState.StateEnum.ONLINE.equals(state.getState())) {
-                    ClientSession local = ClientManager.getClient(clientId);
-                    if (local != null) {
-                        log.info("[Cluster] client {} connected to remote broker {}, kicking local connection.", clientId, state.getBrokerId());
-                        ClientManager.removeClient(clientId);
-                        MessageUtil.sendDisconnect(local, Reason.SESSION_TAKEN_OVER);
-                        JmqttContext.getSessionStore().clearSession(clientId, true);
-                    }
-                }
-                JmqttContext.getSessionStore().storeSessionLocalOnlyAsync(state);
-            } catch (Exception e) {
-                log.warn("EntryListener storeSessionLocalOnlyAsync failed, clientId={}", clientId, e);
-            }
-        }
-
-        private void handleRemoteSessionRemoved(EntryEvent<String, SessionState> event) {
-            SessionState state = event.getOldValue();
-            if (state == null) {
-                return;
-            }
-            if (JmqttContext.currentNodeName().equals(state.getBrokerId())) {
-                return;
-            }
-            String clientId = event.getKey();
-            try {
-                state.setOfflineTime(System.currentTimeMillis());
-                state.setState(SessionState.StateEnum.NEVER_CONNECTED);
-                JmqttContext.getSessionStore().storeSession(state);
-            } catch (Exception e) {
-                log.warn("EntryListener removeClient failed, clientId={}", clientId, e);
-            }
-        }
-    }
-
-    static class SubscriptionEntryListener extends EntryAdapter<String, Subscription> {
-
-        @Override
-        public void entryAdded(EntryEvent<String, Subscription> event) {
-            handleRemoteSubscriptionAddOrUpdate(event);
-        }
-
-        @Override
-        public void entryUpdated(EntryEvent<String, Subscription> event) {
-            handleRemoteSubscriptionAddOrUpdate(event);
-        }
-
-        @Override
-        public void entryRemoved(EntryEvent<String, Subscription> event) {
-            handleRemoteSubscriptionRemoved(event);
-        }
-
-        private void handleRemoteSubscriptionAddOrUpdate(EntryEvent<String, Subscription> event) {
-            Subscription subscription = event.getValue();
-            if (subscription == null) {
-                return;
-            }
-            if (JmqttContext.currentNodeName().equals(subscription.getBrokerId())) {
-                return;
-            }
-            String clientId = subscription.getClientId();
-            String topic = subscription.getTopic();
-            try {
-                JmqttContext.getSubscriptionMatcher().subscribe(subscription);
-                JmqttContext.getSessionStore().storeSubscriptionLocalOnlyAsync(subscription);
-            } catch (Exception e) {
-                log.warn("EntryListener subscription add/update failed, clientId={}, topic={}", clientId, topic, e);
-            }
-        }
-
-        private void handleRemoteSubscriptionRemoved(EntryEvent<String, Subscription> event) {
-            Subscription subscription = event.getOldValue();
-            if (subscription == null) {
-                return;
-            }
-            if (JmqttContext.currentNodeName().equals(subscription.getBrokerId())) {
-                return;
-            }
-            String clientId = subscription.getClientId();
-            String topic = subscription.getTopic();
-            try {
-                JmqttContext.getSubscriptionMatcher().unSubscribe(topic, clientId);
-                JmqttContext.getSessionStore().delSubscriptionLocalOnlyAsync(clientId, topic);
-            } catch (Exception e) {
-                log.warn("EntryListener subscription remove failed, clientId={}, topic={}", clientId, topic, e);
-            }
         }
     }
 

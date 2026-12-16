@@ -1,20 +1,25 @@
 package com.jmqtt.boot.starter.session.store;
 
-import com.hazelcast.map.IMap;
 import com.jmqtt.boot.starter.session.UserInfo;
 import com.jmqtt.core.cluster.JmqttCluster;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.ignite.IgniteCache;
+import org.apache.ignite.cache.CacheAtomicityMode;
+import org.apache.ignite.configuration.CacheConfiguration;
+import org.apache.ignite.cache.CacheMode;
 
 @Slf4j
 public class ClusterWebSessionCache implements WebSessionCache {
 
-    /**
-     * web登录会话缓存
-     */
-    private final IMap<String, UserInfo> CACHE;
+    private final IgniteCache<String, UserInfo> CACHE;
 
     public ClusterWebSessionCache() {
-        CACHE = JmqttCluster.getCluster().getMap("web-session-cache");
+        var ignite = JmqttCluster.getCluster();
+        CacheConfiguration<String, UserInfo> cfg = new CacheConfiguration<>("web-session-cache");
+        cfg.setCacheMode(CacheMode.REPLICATED);
+        cfg.setAtomicityMode(CacheAtomicityMode.ATOMIC);
+        cfg.setDataRegionName("jmqtt-cold");
+        CACHE = ignite.getOrCreateCache(cfg);
     }
 
     @Override

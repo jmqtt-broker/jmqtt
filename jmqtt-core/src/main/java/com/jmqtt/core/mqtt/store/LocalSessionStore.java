@@ -11,7 +11,6 @@ import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
 import com.jmqtt.core.mqtt.store.persist.DB;
-import com.jmqtt.core.mqtt.store.persist.mapper.OfflineMessageMapper;
 import com.jmqtt.core.mqtt.store.persist.mapper.SessionMapper;
 import com.jmqtt.core.mqtt.store.persist.mapper.SubscriptionMapper;
 import com.jmqtt.core.mqtt.store.persist.po.OfflineMessage;
@@ -20,6 +19,7 @@ import com.jmqtt.core.mqtt.store.persist.po.SubscriptionDO;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.ignite.IgniteCache;
 
 import java.util.*;
 import java.util.concurrent.BlockingQueue;
@@ -40,7 +40,7 @@ public class LocalSessionStore implements SessionStore {
         this.subscriptionMatcher = subscriptionMatcher;
         this.maxOfflineMsgNum = maxOfflineMsgNum;
         startFlushThread();
-        startOfflineFlushThread();
+        startSubFlushThread();
     }
 
     private void startFlushThread() {
@@ -50,7 +50,6 @@ public class LocalSessionStore implements SessionStore {
         flushThread = Thread.startVirtualThread(this::flushLoop);
         log.debug("Session DB batch flush thread started, batchSize={}, queueCapacity={}",
                 DB_FLUSH_BATCH_SIZE, DB_FLUSH_QUEUE_CAPACITY);
-        startSubFlushThread();
     }
 
     private void startSubFlushThread() {
@@ -62,23 +61,8 @@ public class LocalSessionStore implements SessionStore {
                 SUB_FLUSH_BATCH_SIZE, SUB_FLUSH_QUEUE_CAPACITY);
     }
 
-    private void startOfflineFlushThread() {
-        if (!offlineFlushRunning.compareAndSet(false, true)) {
-            return;
-        }
-        offlineFlushThread = Thread.startVirtualThread(this::offlineFlushLoop);
-        log.debug("Offline DB batch flush thread started, batchSize={}, queueCapacity={}",
-                OFFLINE_FLUSH_BATCH_SIZE, OFFLINE_FLUSH_QUEUE_CAPACITY);
-    }
-
-    /**
-     * session
-     */
     private final Map<String, SessionState> sessionCache = new ConcurrentHashMap<>(512);
 
-    /**
-     * Qos 1、2产生的过程消息
-     */
     private final Map<String, ConcurrentHashMap<Integer, Message>> inboundCache = new ConcurrentHashMap<>(128);
     private final Map<String, ConcurrentHashMap<Integer, Message>> outboundCache = new ConcurrentHashMap<>(128);
     private final Map<String, ConcurrentHashMap<Integer, Object>> outboundSecCache = new ConcurrentHashMap<>(128);
@@ -91,10 +75,6 @@ public class LocalSessionStore implements SessionStore {
     private static final int SUB_FLUSH_QUEUE_CAPACITY = 65536;
     private static final long SUB_BATCH_WINDOW_MS = 50;
 
-    private static final int OFFLINE_FLUSH_BATCH_SIZE = 100;
-    private static final int OFFLINE_FLUSH_QUEUE_CAPACITY = 65536;
-    private static final long OFFLINE_BATCH_WINDOW_MS = 50;
-
     private final BlockingQueue<SessionState> dbFlushQueue = new LinkedBlockingQueue<>(DB_FLUSH_QUEUE_CAPACITY);
     private final AtomicBoolean flushRunning = new AtomicBoolean(false);
     private Thread flushThread;
@@ -103,26 +83,9 @@ public class LocalSessionStore implements SessionStore {
     private final AtomicBoolean subFlushRunning = new AtomicBoolean(false);
     private Thread subFlushThread;
 
-    private final BlockingQueue<OfflineFlushTask> offlineFlushQueue = new LinkedBlockingQueue<>(OFFLINE_FLUSH_QUEUE_CAPACITY);
-    private final AtomicBoolean offlineFlushRunning = new AtomicBoolean(false);
-    private Thread offlineFlushThread;
-
     enum SubFlushTaskType {UPSERT, DELETE}
 
     record SubFlushTask(SubFlushTaskType type, Subscription subscription) {
-    }
-
-    enum OfflineFlushTaskType {UPSERT, CLEAR_CLIENT}
-
-    record OfflineFlushTask(OfflineFlushTaskType type, String clientId, String content, String subscriptionOption,
-                            Long gmtCreate) {
-        static OfflineFlushTask upsert(String clientId, String content, String subscriptionOption, Long gmtCreate) {
-            return new OfflineFlushTask(OfflineFlushTaskType.UPSERT, clientId, content, subscriptionOption, gmtCreate);
-        }
-
-        static OfflineFlushTask clear(String clientId) {
-            return new OfflineFlushTask(OfflineFlushTaskType.CLEAR_CLIENT, clientId, null, null, null);
-        }
     }
 
     @Override
@@ -151,7 +114,6 @@ public class LocalSessionStore implements SessionStore {
         }
         return s;
     }
-
 
     @Override
     public List<Session> getSessionList(Collection<String> clientIds) {
@@ -296,8 +258,7 @@ public class LocalSessionStore implements SessionStore {
             flushBatch(remaining);
         }
         drainSubscriptions();
-        drainOffline();
-        log.info("DB flush queues drained, shutdown complete.");
+        log.info("SessionStore flush queues drained, shutdown complete.");
     }
 
     private void drainSubscriptions() {
@@ -317,26 +278,6 @@ public class LocalSessionStore implements SessionStore {
         if (!remaining.isEmpty()) {
             log.info("Draining {} remaining subscription tasks to DB before shutdown.", remaining.size());
             subFlushBatch(remaining);
-        }
-    }
-
-    private void drainOffline() {
-        if (!offlineFlushRunning.compareAndSet(true, false)) {
-            return;
-        }
-        if (offlineFlushThread != null) {
-            offlineFlushThread.interrupt();
-        }
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException ignored) {
-            Thread.currentThread().interrupt();
-        }
-        List<OfflineFlushTask> remaining = new ArrayList<>();
-        offlineFlushQueue.drainTo(remaining);
-        if (!remaining.isEmpty()) {
-            log.info("Draining {} remaining offline tasks to DB before shutdown.", remaining.size());
-            offlineFlushBatch(remaining);
         }
     }
 
@@ -592,74 +533,96 @@ public class LocalSessionStore implements SessionStore {
         return CollUtil.newArrayList(v.keys());
     }
 
+    private static final String OFFLINE_OPT_KEY = "__sub_opt__";
+
     @Override
     public boolean storeOfflineMsg(String clientId, Message message, SubscriptionOption option) {
-        String optionJson = option != null ? JSONUtil.toJsonStr(option) : null;
-        return DB.getInstance().operate(sqlSession -> {
-            OfflineMessage offlineMessage = OfflineMessage.builder()
-                    .id(IdUtil.getSnowflakeNextId())
-                    .clientId(clientId)
-                    .content(JSONUtil.toJsonStr(message))
-                    .subscriptionOption(optionJson)
-                    .gmtCreate(message.getStoreTime())
-                    .build();
-            boolean inserted = sqlSession.getMapper(OfflineMessageMapper.class).insertOrUpdate(offlineMessage);
-            long count = sqlSession.getMapper(OfflineMessageMapper.class).selectCount(Wrappers.lambdaQuery(OfflineMessage.class).eq(OfflineMessage::getClientId, clientId));
-            if (count > maxOfflineMsgNum) {
-                long trimCount = count - maxOfflineMsgNum;
-                sqlSession.getMapper(OfflineMessageMapper.class).delete(Wrappers.lambdaUpdate(OfflineMessage.class).eq(OfflineMessage::getClientId, clientId).orderByAsc(OfflineMessage::getGmtCreate).last("limit " + trimCount));
+        IgniteCache<String, List<Message>> cache = JmqttCluster.getOfflineMsgCache();
+        if (cache == null) {
+            return false;
+        }
+        try {
+            Message msgCopy = message.copy();
+            if (option != null) {
+                msgCopy.putHeader(OFFLINE_OPT_KEY, option);
             }
-            return inserted;
-        });
+            List<Message> existing = cache.get(clientId);
+            List<Message> newList;
+            if (existing == null) {
+                newList = new ArrayList<>();
+            } else {
+                newList = new ArrayList<>(existing);
+            }
+            newList.add(msgCopy);
+            while (newList.size() > maxOfflineMsgNum) {
+                newList.remove(0);
+            }
+            cache.put(clientId, newList);
+            return true;
+        } catch (Exception e) {
+            log.warn("storeOfflineMsg failed, clientId={}", clientId, e);
+            return false;
+        }
     }
 
     @Override
     public boolean storeOfflineMsgLocalOnlyAsync(String clientId, Message message, SubscriptionOption option) {
-        String content = JSONUtil.toJsonStr(message);
-        String optionJson = option != null ? JSONUtil.toJsonStr(option) : null;
-        if (!offlineFlushRunning.get()) {
-            return storeOfflineMsg(clientId, message, option);
-        }
-        if (!offlineFlushQueue.offer(OfflineFlushTask.upsert(clientId, content, optionJson, message.getStoreTime()))) {
-            log.warn("Offline flush queue full ({}), fallback to sync storeOfflineMsg, clientId={}",
-                    OFFLINE_FLUSH_QUEUE_CAPACITY, clientId);
-            return storeOfflineMsg(clientId, message, option);
-        }
-        return true;
+        return storeOfflineMsg(clientId, message, option);
     }
 
     @Override
     public Collection<OfflineMessage> getOfflineBatch(String clientId, int offset, int limit) {
-        List<OfflineMessage> page = DB.getInstance().operate(sqlSession ->
-                sqlSession.getMapper(OfflineMessageMapper.class).selectList(Wrappers.lambdaQuery(OfflineMessage.class).eq(OfflineMessage::getClientId, clientId)
-                        .orderByAsc(OfflineMessage::getGmtCreate).last("limit " + limit + " offset " + offset))
-        );
-        if (page == null || page.isEmpty()) {
+        IgniteCache<String, List<Message>> cache = JmqttCluster.getOfflineMsgCache();
+        if (cache == null) {
             return Collections.emptyList();
         }
-        return page;
+        List<Message> all;
+        try {
+            all = cache.get(clientId);
+        } catch (Exception e) {
+            log.warn("getOfflineBatch failed, clientId={}", clientId, e);
+            return Collections.emptyList();
+        }
+        if (all == null || all.isEmpty() || offset >= all.size()) {
+            return Collections.emptyList();
+        }
+        int end = Math.min(offset + limit, all.size());
+        List<OfflineMessage> result = new ArrayList<>(end - offset);
+        for (int i = offset; i < end; i++) {
+            Message m = all.get(i);
+            Object opt = m.getHeader(OFFLINE_OPT_KEY);
+            String optJson = opt != null ? JSONUtil.toJsonStr(opt) : null;
+            Message msgClone = m.copy();
+            msgClone.removeHeader(OFFLINE_OPT_KEY);
+            result.add(OfflineMessage.builder()
+                    .id((long) i)
+                    .clientId(clientId)
+                    .content(JSONUtil.toJsonStr(msgClone))
+                    .subscriptionOption(optJson)
+                    .gmtCreate(msgClone.getStoreTime())
+                    .build());
+        }
+        return result;
     }
 
     @Override
     public boolean clearOfflineMsg(String clientId) {
-        return DB.getInstance().operate(sqlSession ->
-                sqlSession.getMapper(OfflineMessageMapper.class).delete(
-                        Wrappers.lambdaUpdate(OfflineMessage.class).eq(OfflineMessage::getClientId, clientId)
-                )
-        ) > 0;
+        IgniteCache<String, List<Message>> cache = JmqttCluster.getOfflineMsgCache();
+        if (cache == null) {
+            return false;
+        }
+        try {
+            cache.remove(clientId);
+            return true;
+        } catch (Exception e) {
+            log.warn("clearOfflineMsg failed, clientId={}", clientId, e);
+            return false;
+        }
     }
 
     @Override
     public boolean clearOfflineMsgLocalOnlyAsync(String clientId) {
-        if (!offlineFlushRunning.get()) {
-            return clearOfflineMsg(clientId);
-        }
-        if (!offlineFlushQueue.offer(OfflineFlushTask.clear(clientId))) {
-            log.warn("Offline flush queue full ({}), fallback to sync clearOfflineMsg, clientId={}",
-                    OFFLINE_FLUSH_QUEUE_CAPACITY, clientId);
-            return clearOfflineMsg(clientId);
-        }
-        return true;
+        return clearOfflineMsg(clientId);
     }
 
     private void subFlushLoop() {
@@ -742,108 +705,6 @@ public class LocalSessionStore implements SessionStore {
                 } catch (Throwable e) {
                     log.error("Single-item Subscription DB flush fallback failed, clientId={}, topic={}",
                             task.subscription().getClientId(), task.subscription().getTopic(), e);
-                }
-            }
-        }
-    }
-
-    private void offlineFlushLoop() {
-        log.debug("Offline DB batch flush thread started.");
-        try {
-            while (offlineFlushRunning.get()) {
-                OfflineFlushTask first = offlineFlushQueue.take();
-                List<OfflineFlushTask> batch = new ArrayList<>(OFFLINE_FLUSH_BATCH_SIZE);
-                batch.add(first);
-                offlineFlushQueue.drainTo(batch, OFFLINE_FLUSH_BATCH_SIZE - 1);
-                OfflineFlushTask next = offlineFlushQueue.poll(OFFLINE_BATCH_WINDOW_MS, TimeUnit.MILLISECONDS);
-                if (next != null) {
-                    batch.add(next);
-                    offlineFlushQueue.drainTo(batch, OFFLINE_FLUSH_BATCH_SIZE - batch.size());
-                }
-                offlineFlushBatch(batch);
-            }
-        } catch (InterruptedException e) {
-            if (offlineFlushRunning.get()) {
-                log.warn("Offline DB batch flush thread interrupted unexpectedly, restarting...");
-                startOfflineFlushThread();
-                return;
-            }
-            Thread.currentThread().interrupt();
-        } catch (Throwable t) {
-            log.error("Offline DB batch flush loop crashed, restarting...", t);
-            if (offlineFlushRunning.get()) {
-                startOfflineFlushThread();
-            }
-        }
-        List<OfflineFlushTask> remaining = new ArrayList<>();
-        offlineFlushQueue.drainTo(remaining);
-        if (!remaining.isEmpty()) {
-            log.info("Offline DB batch flush thread exited, draining remaining {} items...", remaining.size());
-            offlineFlushBatch(remaining);
-        }
-    }
-
-    private void offlineFlushBatch(List<OfflineFlushTask> batch) {
-        if (batch.isEmpty()) {
-            return;
-        }
-        long start = System.nanoTime();
-        try {
-            Set<String> upsertClientIds = new LinkedHashSet<>();
-            DB.getInstance().batchOperate(sqlSession -> {
-                OfflineMessageMapper mapper = sqlSession.getMapper(OfflineMessageMapper.class);
-                for (OfflineFlushTask task : batch) {
-                    switch (task.type()) {
-                        case UPSERT -> {
-                            mapper.insertOrUpdate(OfflineMessage.builder()
-                                    .id(IdUtil.getSnowflakeNextId())
-                                    .clientId(task.clientId())
-                                    .content(task.content())
-                                    .subscriptionOption(task.subscriptionOption())
-                                    .gmtCreate(task.gmtCreate())
-                                    .build());
-                            upsertClientIds.add(task.clientId());
-                        }
-                        case CLEAR_CLIENT -> mapper.delete(
-                                Wrappers.lambdaUpdate(OfflineMessage.class).eq(OfflineMessage::getClientId, task.clientId())
-                        );
-                    }
-                }
-                return null;
-            });
-            if (!upsertClientIds.isEmpty()) {
-                DB.getInstance().operate(sqlSession -> {
-                    OfflineMessageMapper mapper = sqlSession.getMapper(OfflineMessageMapper.class);
-                    for (String clientId : upsertClientIds) {
-                        long count = mapper.selectCount(Wrappers.lambdaQuery(OfflineMessage.class).eq(OfflineMessage::getClientId, clientId));
-                        if (count > maxOfflineMsgNum) {
-                            mapper.delete(Wrappers.lambdaUpdate(OfflineMessage.class)
-                                    .eq(OfflineMessage::getClientId, clientId).orderByAsc(OfflineMessage::getGmtCreate).last("limit " + (count - maxOfflineMsgNum)));
-                        }
-                    }
-                    return null;
-                });
-            }
-            long elapsed = (System.nanoTime() - start) / 1_000_000;
-            if (elapsed > 100) {
-                log.warn("Offline DB batch flush slow: {}ms for {} items", elapsed, batch.size());
-            }
-        } catch (Throwable t) {
-            log.error("Offline DB batch flush failed for {} items", batch.size(), t);
-            for (OfflineFlushTask task : batch) {
-                try {
-                    switch (task.type()) {
-                        case UPSERT -> {
-                            SubscriptionOption taskOpt = StrUtil.isNotBlank(task.subscriptionOption())
-                                    ? JSONUtil.toBean(task.subscriptionOption(), SubscriptionOption.class) : null;
-                            storeOfflineMsg(task.clientId(),
-                                    JSONUtil.toBean(task.content(), Message.class), taskOpt);
-                        }
-                        case CLEAR_CLIENT -> clearOfflineMsg(task.clientId());
-                    }
-                } catch (Throwable e) {
-                    log.error("Single-item Offline DB flush fallback failed, clientId={}, type={}",
-                            task.clientId(), task.type(), e);
                 }
             }
         }
