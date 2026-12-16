@@ -62,13 +62,13 @@ public class BrokerConfig {
     @Setter
     @NoArgsConstructor
     public static class IgniteRegionConfig {
-        /** 热数据区：在线 session、topicRoute（默认 2GB，驱逐: LRU，不持久化） */
-        private RegionDef hot = RegionDef.of("jmqtt-hot", 2L * 1024 * 1024 * 1024L, "LRU", false, "LOG_ONLY");
-        /** 温数据区：retainMessage、willMessage（默认 1GB，驱逐: LRU，持久化: 开启） */
-        private RegionDef warm = RegionDef.of("jmqtt-warm", 1L * 1024 * 1024 * 1024L, "LRU", true, "FSYNC");
-        /** 冷数据区：userStore、configSync、webSession、offlineMsg、scheduleTask（默认 2GB，驱逐: LRU，持久化: 开启） */
-        private RegionDef cold = RegionDef.of("jmqtt-cold", 2L * 1024 * 1024 * 1024L, "LRU", true, "FSYNC");
-        /** 易失区：clusterMsg 点对点临时消息（默认 512MB，驱逐: LRU，不持久化） */
+        /** 热数据区：在线 session、subscription（默认 4GB，不持久化，由 MaxDirectMemorySize 兜底上限） */
+        private RegionDef hot = RegionDef.of("jmqtt-hot", 4L * 1024 * 1024 * 1024L, "LRU", false, "LOG_ONLY");
+        /** 温数据区：userStore、configSync（默认 512MB，持久化） */
+        private RegionDef warm = RegionDef.of("jmqtt-warm", 512L * 1024 * 1024L, "LRU", true, "FSYNC");
+        /** 冷数据区：retain、will、offlineMsg、webSession、scheduleTask（默认 512MB，持久化） */
+        private RegionDef cold = RegionDef.of("jmqtt-cold", 512L * 1024 * 1024L, "LRU", true, "FSYNC");
+        /** 易失区：clusterMsg 点对点临时消息（默认 512MB，不持久化） */
         private RegionDef volatile_ = RegionDef.of("jmqtt-volatile", 512L * 1024 * 1024L, "LRU", false, "LOG_ONLY");
 
         @Getter

@@ -30,9 +30,11 @@ public class ClusterConfig {
 
     private List<String> seedNodes;
 
-    private String nodeDataPath = "/opt/node/data";
+    private String nodeDataPath;
 
     private Boolean igniteLogEnabled = false;
+
+    private Boolean cleanStorageOnStart = false;
 
     public String getLocalAddress() {
         if (StrUtil.isBlank(localAddress)) {
@@ -69,6 +71,14 @@ public class ClusterConfig {
             this.currentNodeName = "JMQTT-CLUSTER-NODE-" + getLocalAddress() + "_" + port;
         }
         return currentNodeName;
+    }
+
+    public String getNodeStoragePath() {
+        String base = nodeDataPath;
+        if (StrUtil.isBlank(base)) {
+            base = System.getProperty("user.dir") + "/data";
+        }
+        return base + "/" + getCurrentNodeName().replace(':', '_').replace('.', '_');
     }
 
     enum Role {

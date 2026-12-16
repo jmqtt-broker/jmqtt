@@ -90,7 +90,7 @@ public class ClusterUserStore {
         CacheConfiguration<String, UserCredentials> c = new CacheConfiguration<>(USER_CACHE_NAME);
         c.setCacheMode(CacheMode.REPLICATED);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
-        c.setDataRegionName("jmqtt-cold");
+        c.setDataRegionName("jmqtt-warm");
         return c;
     }
 

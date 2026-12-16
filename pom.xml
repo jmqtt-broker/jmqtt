@@ -56,11 +56,13 @@
         <mybatis-plus.version>3.5.17</mybatis-plus.version>
         <ssl.version>2.0.65.Final</ssl.version>
         <ignite.jvm.opts>
+            -XX:MaxDirectMemorySize=8g
             --add-opens=java.base/java.lang=ALL-UNNAMED
             --add-opens=java.base/java.lang.reflect=ALL-UNNAMED
             --add-opens=java.base/java.nio=ALL-UNNAMED
             --add-opens=java.base/java.io=ALL-UNNAMED
             --add-opens=java.base/java.util=ALL-UNNAMED
+            --add-opens=java.base/java.lang.invoke=ALL-UNNAMED
             --add-opens=java.base/jdk.internal.misc=ALL-UNNAMED
             --add-opens=java.base/jdk.internal.ref=ALL-UNNAMED
             --add-opens=java.base/sun.nio.ch=ALL-UNNAMED

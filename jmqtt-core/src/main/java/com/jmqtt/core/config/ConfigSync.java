@@ -51,7 +51,7 @@ public class ConfigSync {
         CacheConfiguration<String, Object> c = new CacheConfiguration<>(GLOBAL_CONFIG_CACHE);
         c.setCacheMode(CacheMode.REPLICATED);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
-        c.setDataRegionName("jmqtt-cold");
+        c.setDataRegionName("jmqtt-warm");
         return c;
     }
 

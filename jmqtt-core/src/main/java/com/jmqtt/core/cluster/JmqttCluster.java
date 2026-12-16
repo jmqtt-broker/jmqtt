@@ -5,8 +5,8 @@ import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.store.SessionState;
-import com.jmqtt.core.mqtt.timer.ScheduleTask;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
+import com.jmqtt.core.mqtt.timer.ScheduleTask;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.ignite.Ignite;
@@ -21,12 +21,16 @@ import org.apache.ignite.configuration.CacheConfiguration;
 import org.apache.ignite.configuration.DataRegionConfiguration;
 import org.apache.ignite.configuration.DataStorageConfiguration;
 import org.apache.ignite.configuration.IgniteConfiguration;
+import org.apache.ignite.events.CacheEvent;
 import org.apache.ignite.events.DiscoveryEvent;
 import org.apache.ignite.events.EventType;
+import org.apache.ignite.lang.IgnitePredicate;
 import org.apache.ignite.spi.communication.tcp.TcpCommunicationSpi;
 import org.apache.ignite.spi.discovery.tcp.TcpDiscoverySpi;
 import org.apache.ignite.spi.discovery.tcp.ipfinder.vm.TcpDiscoveryVmIpFinder;
 
+import java.io.IOException;
+import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -71,6 +75,21 @@ public class JmqttCluster {
 
     private static ClusterMessageDispatcher clusterMessageDispatcher;
 
+    private static void cleanDirIfExists(String dir) {
+        try {
+            Path p = Paths.get(dir);
+            if (Files.exists(p)) {
+                Files.walk(p)
+                        .sorted(Comparator.reverseOrder())
+                        .forEach(path -> {
+                            try { Files.deleteIfExists(path); } catch (IOException ignored) {}
+                        });
+            }
+        } catch (Exception e) {
+            log.warn("[JmqttCluster] Failed to clean dir: {}", dir, e);
+        }
+    }
+
     private JmqttCluster() {
     }
 
@@ -94,6 +113,9 @@ public class JmqttCluster {
         willCache = CLUSTER.getOrCreateCache(willCacheConfig());
         offlineMsgCache = CLUSTER.getOrCreateCache(offlineMsgCacheConfig());
         scheduleTaskCache = CLUSTER.getOrCreateCache(scheduleTaskCacheConfig());
+
+        syncSubscriptionTreeFromCache();
+        registerSubscriptionCacheListener();
 
         clusterMessageDispatcher = new ClusterMessageDispatcher(CLUSTER, localBrokerId,
                 ClusterConfig.Role.keeper.equals(config.getRole()));
@@ -121,41 +143,8 @@ public class JmqttCluster {
             return true;
         }, EventType.EVT_NODE_JOINED, EventType.EVT_NODE_LEFT, EventType.EVT_NODE_FAILED);
 
-        asyncReplayToLocal();
         log.info("jmqtt cluster started (Ignite), currentNodeName = {}, members = {}",
                 localBrokerId, CLUSTER.cluster().nodes());
-    }
-
-    private static void asyncReplayToLocal() {
-        Thread.startVirtualThread(() -> {
-            try {
-                replaySubscriptions();
-            } catch (Throwable t) {
-                log.error("asyncReplayToLocal failed", t);
-            }
-        });
-    }
-
-    private static void replaySubscriptions() {
-        SubscriptionMatcher matcher = JmqttContext.getSubscriptionMatcher();
-        if (subscriptionCache == null || matcher == null) {
-            return;
-        }
-        long start = System.nanoTime();
-        int subCount = 0;
-        try (QueryCursor<javax.cache.Cache.Entry<String, Subscription>> cur = subscriptionCache.query(new ScanQuery<>())) {
-            for (javax.cache.Cache.Entry<String, Subscription> e : cur) {
-                Subscription sub = e.getValue();
-                if (sub != null) {
-                    matcher.subscribe(sub);
-                    subCount++;
-                }
-            }
-        }
-        if (subCount > 0) {
-            long elapsed = (System.nanoTime() - start) / 1_000_000;
-            log.info("[Replay] Subscriptions replayed: {} remote, {}ms", subCount, elapsed);
-        }
     }
 
     private static void createIgnite(ClusterConfig clusterCfg, BrokerConfig brokerConfig) throws Exception {
@@ -211,7 +200,16 @@ public class JmqttCluster {
                     dataRegionCfg(brokerConfig.getIgnite().getCold()),
                     dataRegionCfg(brokerConfig.getIgnite().getVolatile_())
             );
-            dsCfg.setStoragePath(clusterCfg.getNodeDataPath() + "/ignite-db");
+            String nodeDir = clusterCfg.getNodeStoragePath();
+            String storagePath = nodeDir + "/db";
+            String workDir = nodeDir + "/work";
+            if (Boolean.TRUE.equals(clusterCfg.getCleanStorageOnStart())) {
+                cleanDirIfExists(nodeDir);
+                log.info("[JmqttCluster] Cleaned node data dir: {}", nodeDir);
+            }
+            Files.createDirectories(Paths.get(nodeDir));
+            dsCfg.setStoragePath(storagePath);
+            cfg.setWorkDirectory(workDir);
             cfg.setDataStorageConfiguration(dsCfg);
 
             CLUSTER = Ignition.start(cfg);
@@ -248,7 +246,8 @@ public class JmqttCluster {
         CacheConfiguration<String, SessionState> c = new CacheConfiguration<>(SESSION_CACHE);
         c.setCacheMode(CacheMode.REPLICATED);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
-        c.setDataRegionName("jmqtt-hot");        return c;
+        c.setDataRegionName("jmqtt-hot");
+        return c;
     }
 
     private static CacheConfiguration<String, Subscription> subscriptionCacheConfig() {
@@ -295,7 +294,7 @@ public class JmqttCluster {
         CacheConfiguration<String, List<Message>> c = new CacheConfiguration<>(OFFLINE_MSG_CACHE);
         c.setCacheMode(CacheMode.PARTITIONED);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
-        c.setDataRegionName("jmqtt-warm");
+        c.setDataRegionName("jmqtt-cold");
         return c;
     }
 
@@ -492,6 +491,58 @@ public class JmqttCluster {
             } catch (Exception e) {
                 log.debug("removeSession from cluster cache failed, clientId={}", clientId, e);
             }
+        }
+    }
+
+    private static void syncSubscriptionTreeFromCache() {
+        SubscriptionMatcher matcher = getLocalMatcher();
+        if (matcher == null || subscriptionCache == null) return;
+        try (QueryCursor<javax.cache.Cache.Entry<String, Subscription>> cursor = subscriptionCache.query(new ScanQuery<>())) {
+            int count = 0;
+            for (javax.cache.Cache.Entry<String, Subscription> e : cursor) {
+                matcher.subscribe(e.getValue());
+                count++;
+            }
+            log.info("[JmqttCluster] Loaded {} subscriptions from cache to local subscription tree", count);
+        } catch (Exception ex) {
+            log.warn("[JmqttCluster] Failed to load subscriptions from cache", ex);
+        }
+    }
+
+    private static void registerSubscriptionCacheListener() {
+        if (CLUSTER == null) return;
+        IgnitePredicate<org.apache.ignite.events.Event> listener = event -> {
+            if (!(event instanceof CacheEvent ce)) return true;
+            if (!SUBSCRIPTION_CACHE.equals(ce.cacheName())) return true;
+            SubscriptionMatcher matcher = getLocalMatcher();
+            if (matcher == null) return true;
+            int type = ce.type();
+            if (type == EventType.EVT_CACHE_OBJECT_PUT) {
+                Object val = ce.newValue();
+                if (val instanceof Subscription sub) {
+                    matcher.subscribe(sub);
+                }
+            } else if (type == EventType.EVT_CACHE_OBJECT_REMOVED) {
+                Object val = ce.oldValue();
+                if (val instanceof Subscription sub) {
+                    matcher.unSubscribe(sub.getTopic(), sub.getClientId());
+                }
+            }
+            return true;
+        };
+        try {
+            CLUSTER.events(CLUSTER.cluster().forRemotes()).localListen(listener, EventType.EVT_CACHE_OBJECT_PUT, EventType.EVT_CACHE_OBJECT_REMOVED);
+        } catch (Exception ex) {
+            log.warn("[JmqttCluster] Failed to register remote subscription cache listener (will retry on new node join)", ex);
+        }
+        log.info("[JmqttCluster] Subscription cache remote event listener registered for cross-node subscription tree sync");
+    }
+
+    private static SubscriptionMatcher getLocalMatcher() {
+        try {
+            return JmqttContext.getSubscriptionMatcher();
+        } catch (Exception e) {
+            return null;
         }
     }
 
