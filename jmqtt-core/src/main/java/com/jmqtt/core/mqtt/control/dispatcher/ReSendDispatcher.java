@@ -142,7 +142,7 @@ public class ReSendDispatcher implements Control {
                 }
                 offset += batchSize;
             }
-            sessionStore.clearOfflineMsgLocalOnlyAsync(clientId);
+            sessionStore.clearOfflineMsg(clientId);
         }
     }
 

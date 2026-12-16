@@ -38,7 +38,7 @@ public class TimerUtil {
                 if (retain != null && retain) {
                     messageStore.retainHandle(willMessage);
                 }
-                messageStore.clearWillMessageLocalOnlyAsync(willMessage.getClientId());
+                messageStore.clearWillMessage(willMessage.getClientId());
             } catch (Exception e) {
                 log.warn("will timeout and publish failure: {}", task.getData());
             }

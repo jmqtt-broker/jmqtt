@@ -7,7 +7,6 @@ import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
 import com.jmqtt.core.mqtt.store.persist.po.OfflineMessage;
-import com.jmqtt.core.mqtt.store.persist.po.Session;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
 import com.jmqtt.core.mqtt.timer.TimerType;
 import com.jmqtt.core.mqtt.timer.TimerUtil;
@@ -23,17 +22,7 @@ public interface SessionStore {
 
     SessionState getSession(String clientId);
 
-    List<Session> getSessionList(Collection<String> clientIds);
-
     boolean storeSession(SessionState sessionState);
-
-    default boolean storeSessionLocalOnly(SessionState sessionState) {
-        throw new UnsupportedOperationException();
-    }
-
-    default boolean storeSessionLocalOnlyAsync(SessionState sessionState) {
-        return storeSessionLocalOnly(sessionState);
-    }
 
     default void clearSession(String clientId, boolean cleanStart) {
         SessionState session = getSession(clientId);
@@ -51,7 +40,7 @@ public interface SessionStore {
         BeanUtil.copyProperties(session, update);
         if (cleanStart) {
             clearLocalSessionCache(clientId);
-            clearOfflineMsgLocalOnlyAsync(clientId);
+            clearOfflineMsg(clientId);
             clearSubscriptionAndSubTree(clientId);
             update.setState(SessionState.StateEnum.NEVER_CONNECTED);
             releaseInboundMsg(clientId, null);

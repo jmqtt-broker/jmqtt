@@ -171,7 +171,7 @@ public class Mqtt_3_4_connect implements ConnectHandler {
         message.setProperties(propertyMap);
         message.setStoreTime(System.currentTimeMillis());
         message.setClientId(clientId);
-        messageStore.storeWillMessageLocalOnlyAsync(message);
+        messageStore.storeWillMessage(message);
         log.debug("[WillMessageStore] : {} store will message:{}", clientId, message);
     }
 

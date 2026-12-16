@@ -37,11 +37,6 @@ public class LocalMessageStore implements MessageStore {
     }
 
     @Override
-    public void storeWillMessageLocalOnlyAsync(Message message) {
-        storeWillMessage(message);
-    }
-
-    @Override
     public boolean clearWillMessage(String clientId) {
         IgniteCache<String, Message> cache = JmqttCluster.getWillCache();
         if (cache == null) {
@@ -54,11 +49,6 @@ public class LocalMessageStore implements MessageStore {
             log.warn("clearWillMessage failed, clientId={}", clientId, e);
             return false;
         }
-    }
-
-    @Override
-    public void clearWillMessageLocalOnlyAsync(String clientId) {
-        clearWillMessage(clientId);
     }
 
     @Override
@@ -103,36 +93,6 @@ public class LocalMessageStore implements MessageStore {
             log.warn("clearRetainMessage failed, topic={}", topic, e);
             return false;
         }
-    }
-
-    @Override
-    public void storeRetainMessageLocalOnlyAsync(String topic, Message message) {
-        storeRetainMessage(topic, message);
-    }
-
-    @Override
-    public void clearRetainMessageLocalOnlyAsync(String topic) {
-        clearRetainMessage(topic);
-    }
-
-    @Override
-    public Collection<Message> getAllRetainMsg() {
-        IgniteCache<String, Message> cache = JmqttCluster.getRetainCache();
-        if (cache == null) {
-            return new ArrayList<>();
-        }
-        List<Message> result = new ArrayList<>();
-        try (QueryCursor<javax.cache.Cache.Entry<String, Message>> cur = cache.query(new ScanQuery<>())) {
-            for (javax.cache.Cache.Entry<String, Message> e : cur) {
-                Message v = e.getValue();
-                if (v != null) {
-                    result.add(v);
-                }
-            }
-        } catch (Exception ex) {
-            log.warn("getAllRetainMsg failed", ex);
-        }
-        return result;
     }
 
     @Override

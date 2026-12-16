@@ -39,12 +39,11 @@ public class DefaultJmqttAuth implements JmqttAuth {
         String password = brokerConfig.getPassword();
 
         try {
-            if (UserDao.findByUsername(username) == null) {
-                UserDao.createUser(username, password, "config-default");
-                log.debug("[UserStore] Seeded default user '{}' from BrokerConfig to local DB", username);
+            ClusterUserStore.UserCredentials existing = ClusterUserStore.get(username);
+            if (existing == null) {
+                ClusterUserStore.createUser(username, password, "config-default");
+                log.debug("[UserStore] Seeded default user '{}' from BrokerConfig to Ignite cache", username);
             }
-            ClusterUserStore.onUserChanged(username);
-            log.debug("[UserStore] Synced default user '{}' to cluster userMap", username);
         } catch (Exception e) {
             log.warn("[UserStore] Failed to seed default user '{}': {}", username, e.getMessage());
         }

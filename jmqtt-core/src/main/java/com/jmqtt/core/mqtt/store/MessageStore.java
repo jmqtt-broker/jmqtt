@@ -16,18 +16,10 @@ public interface MessageStore {
         return false;
     }
 
-    default void storeWillMessageLocalOnlyAsync(Message message) {
-        storeWillMessage(message);
-    }
-
-    default void clearWillMessageLocalOnlyAsync(String clientId) {
-        clearWillMessage(clientId);
-    }
-
     default void clearWillAndWillRetain(String clientId) {
         Message willMessage = getWillMessage(clientId);
         if (willMessage != null) {
-            clearWillMessageLocalOnlyAsync(clientId);
+            clearWillMessage(clientId);
             Boolean retain = (Boolean) willMessage.getHeader(MessageHeader.RETAIN);
             if (retain != null && retain) {
                 String topic = (String) willMessage.getHeader(MessageHeader.TOPIC);
@@ -48,18 +40,6 @@ public interface MessageStore {
 
     default boolean clearRetainMessage(String topic) {
         return false;
-    }
-
-    default void storeRetainMessageLocalOnlyAsync(String topic, Message message) {
-        storeRetainMessage(topic, message);
-    }
-
-    default void clearRetainMessageLocalOnlyAsync(String topic) {
-        clearRetainMessage(topic);
-    }
-
-    default Collection<Message> getAllRetainMsg() {
-        return new ArrayList<>();
     }
 
     default Collection<Message> getRetainMsg(String topic) {

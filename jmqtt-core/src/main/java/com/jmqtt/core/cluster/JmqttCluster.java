@@ -140,7 +140,6 @@ public class JmqttCluster {
         Thread.startVirtualThread(() -> {
             try {
                 replaySubscriptions();
-                replaySessions();
             } catch (Throwable t) {
                 log.error("asyncReplayToLocal failed", t);
             }
@@ -166,29 +165,6 @@ public class JmqttCluster {
         if (subCount > 0) {
             long elapsed = (System.nanoTime() - start) / 1_000_000;
             log.info("[Replay] Subscriptions replayed: {} remote, {}ms", subCount, elapsed);
-        }
-    }
-
-    private static void replaySessions() {
-        String localBrokerId = JmqttContext.currentNodeName();
-        if (sessionCache == null) {
-            return;
-        }
-        long start = System.nanoTime();
-        int sessionCount = 0;
-        var sessionStore = JmqttContext.getSessionStore();
-        try (QueryCursor<javax.cache.Cache.Entry<String, SessionState>> cur = sessionCache.query(new ScanQuery<>())) {
-            for (javax.cache.Cache.Entry<String, SessionState> e : cur) {
-                SessionState state = e.getValue();
-                if (state != null && !localBrokerId.equals(state.getBrokerId())) {
-                    sessionStore.storeSessionLocalOnlyAsync(state);
-                    sessionCount++;
-                }
-            }
-        }
-        if (sessionCount > 0) {
-            long elapsed = (System.nanoTime() - start) / 1_000_000;
-            log.info("[Replay] Sessions queued to DB: {} remote, {}ms", sessionCount, elapsed);
         }
     }
 
@@ -364,6 +340,10 @@ public class JmqttCluster {
 
     public static IgniteCache<String, SessionState> getSessionCache() {
         return sessionCache;
+    }
+
+    public static IgniteCache<String, Subscription> getSubscriptionCache() {
+        return subscriptionCache;
     }
 
     public static IgniteCache<String, Message> getRetainCache() {
