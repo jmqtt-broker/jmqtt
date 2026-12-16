@@ -15,17 +15,7 @@
         <maven.compiler.source>21</maven.compiler.source>
         <maven.compiler.target>21</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <argLine>
-            --add-opens=java.base/java.lang=ALL-UNNAMED
-            --add-opens=java.base/java.nio=ALL-UNNAMED
-            --add-opens=java.base/java.io=ALL-UNNAMED
-            --add-opens=java.base/java.util=ALL-UNNAMED
-            --add-opens=java.base/jdk.internal.misc=ALL-UNNAMED
-            --add-opens=java.base/jdk.internal.ref=ALL-UNNAMED
-            --add-opens=java.base/sun.nio.ch=ALL-UNNAMED
-            --add-opens=java.management/sun.management=ALL-UNNAMED
-            --add-opens=java.base/com.sun.crypto.provider=ALL-UNNAMED
-        </argLine>
+        <argLine>${ignite.jvm.opts}</argLine>
     </properties>
 
     <dependencies>

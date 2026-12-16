@@ -9,6 +9,7 @@ import lombok.Setter;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.List;
 
 @Getter
@@ -23,19 +24,49 @@ public class ClusterConfig {
 
     private Role role = Role.worker;
 
+    private String localAddress;
+
     private Integer port = 5701;
 
-    private List<String> seedNodes = List.of("127.0.0.1:5701");
+    private List<String> seedNodes;
 
     private String nodeDataPath = "/opt/node/data";
 
+    private Boolean igniteLogEnabled = false;
+
+    public String getLocalAddress() {
+        if (StrUtil.isBlank(localAddress)) {
+            try {
+                this.localAddress = InetAddress.getLocalHost().getHostAddress();
+            } catch (UnknownHostException e) {
+                this.localAddress = "127.0.0.1";
+            }
+        }
+        return localAddress;
+    }
+
+    public List<String> getSeedNodes() {
+        if (seedNodes == null || seedNodes.isEmpty()) {
+            this.seedNodes = List.of(getLocalAddress() + ":" + port);
+        } else {
+            String localAddr = getLocalAddress();
+            if (!localAddr.equals("127.0.0.1") && !localAddr.equals("localhost")) {
+                List<String> fixed = new ArrayList<>(seedNodes.size());
+                boolean changed = false;
+                for (String node : seedNodes) {
+                    String replaced = node.replaceFirst("^(127\\.0\\.0\\.1|localhost)(:|$)", localAddr + "$2");
+                    if (!replaced.equals(node)) changed = true;
+                    fixed.add(replaced);
+                }
+                if (changed) this.seedNodes = fixed;
+            }
+        }
+        return seedNodes;
+    }
+
     public String getCurrentNodeName() {
         if (StrUtil.isBlank(currentNodeName)) {
-            try {
-                this.currentNodeName = "JMQTT-CLUSTER-NODE-" + InetAddress.getLocalHost().getHostAddress() + "_" + port;
-            } catch (UnknownHostException e) {
-                this.currentNodeName = "JMQTT-CLUSTER-NODE-UNKNOWN" + IdUtil.getSnowflakeNextIdStr();
-            }
+            this.currentNodeName = "JMQTT-CLUSTER-NODE-" + getLocalAddress() + "_" + port;
         }
         return currentNodeName;
     }

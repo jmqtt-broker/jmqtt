@@ -50,6 +50,7 @@
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
                     <mainClass>com.jmqtt.server.JmqttApplication</mainClass>
+                    <jvmArguments>${ignite.jvm.opts}</jvmArguments>
                 </configuration>
                 <executions>
                     <execution>

@@ -23,6 +23,7 @@ import org.apache.ignite.configuration.DataStorageConfiguration;
 import org.apache.ignite.configuration.IgniteConfiguration;
 import org.apache.ignite.events.DiscoveryEvent;
 import org.apache.ignite.events.EventType;
+import org.apache.ignite.spi.communication.tcp.TcpCommunicationSpi;
 import org.apache.ignite.spi.discovery.tcp.TcpDiscoverySpi;
 import org.apache.ignite.spi.discovery.tcp.ipfinder.vm.TcpDiscoveryVmIpFinder;
 
@@ -159,11 +160,17 @@ public class JmqttCluster {
 
     private static void createIgnite(ClusterConfig clusterCfg, BrokerConfig brokerConfig) throws Exception {
         if (CLUSTER == null) {
-            System.setProperty("IGNITE_QUIET", "false");
-            System.setProperty("org.apache.ignite.diagnostic", "true");
+            boolean igniteLogEnabled = Boolean.TRUE.equals(clusterCfg.getIgniteLogEnabled());
+            System.setProperty("IGNITE_QUIET", String.valueOf(!igniteLogEnabled));
+            System.setProperty("java.net.preferIPv4Stack", "true");
 
-            IgniteConfiguration cfg = new IgniteConfiguration();            cfg.setIgniteInstanceName(clusterCfg.getCurrentNodeName());
+            IgniteConfiguration cfg = new IgniteConfiguration();
+            cfg.setIgniteInstanceName(clusterCfg.getCurrentNodeName());
             cfg.setConsistentId(clusterCfg.getCurrentNodeName());
+            cfg.setLocalHost(clusterCfg.getLocalAddress());
+            cfg.setGridLogger(igniteLogEnabled
+                    ? new Slf4jIgniteLogger(JmqttCluster.class)
+                    : new org.apache.ignite.logger.NullLogger());
 
             Map<String, Object> userAttrs = new HashMap<>();
             userAttrs.put("jmqtt.role", clusterCfg.getRole().name());
@@ -171,11 +178,30 @@ public class JmqttCluster {
             cfg.setUserAttributes(userAttrs);
 
             TcpDiscoverySpi discovery = new TcpDiscoverySpi();
+            discovery.setLocalAddress(clusterCfg.getLocalAddress());
             discovery.setLocalPort(clusterCfg.getPort());
+            discovery.setForceServerMode(true);
+            discovery.setReconnectCount(1);
+            discovery.setJoinTimeout(1_000);
+            discovery.setNetworkTimeout(3_000);
+            discovery.setSocketTimeout(3_000);
+            discovery.setAckTimeout(500);
+            discovery.setMaxAckTimeout(5_000);
+            discovery.setConnectionRecoveryTimeout(3_000);
             TcpDiscoveryVmIpFinder ipFinder = new TcpDiscoveryVmIpFinder();
             ipFinder.setAddresses(clusterCfg.getSeedNodes());
             discovery.setIpFinder(ipFinder);
             cfg.setDiscoverySpi(discovery);
+            cfg.setDiscoveryStartupDelay(2_000);
+
+            TcpCommunicationSpi commSpi = new TcpCommunicationSpi();
+            commSpi.setLocalAddress(clusterCfg.getLocalAddress());
+            commSpi.setLocalPort(clusterCfg.getPort() + 1);
+            commSpi.setLocalPortRange(10);
+            commSpi.setConnectTimeout(3_000);
+            commSpi.setTcpNoDelay(true);
+            commSpi.setMessageQueueLimit(1024);
+            cfg.setCommunicationSpi(commSpi);
 
             DataStorageConfiguration dsCfg = new DataStorageConfiguration();
             dsCfg.setDefaultDataRegionConfiguration(defaultDataRegion());

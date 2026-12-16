@@ -120,10 +120,10 @@ public class JmqttBroker {
 
     public void startup() throws Exception {
         long start = System.currentTimeMillis();
-        // 认证器完成 DB + 集群 相关初始化
-        this.jmqttAuth.onClusterReady();
-        // 启动集群
+        // 启动集群（内部会 init ClusterUserStore 等所有分布式组件）
         JmqttCluster.start(this.jmqttConfig.getCluster(), this.jmqttConfig.getBroker());
+        // 认证器 seed 默认用户（此时 ClusterUserStore 已 init）
+        this.jmqttAuth.onClusterReady();
         // 集群统一配置
         ConfigSync.syncGlobalConfig(this.jmqttConfig);
         // 启动消息分发器
