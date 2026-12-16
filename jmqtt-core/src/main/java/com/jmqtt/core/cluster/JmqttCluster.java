@@ -2,28 +2,20 @@ package com.jmqtt.core.cluster;
 
 import com.jmqtt.core.mqtt.JmqttContext;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
-import com.jmqtt.core.mqtt.helper.MessageUtil;
-import com.jmqtt.core.mqtt.helper.Reason;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.store.SessionState;
-import com.jmqtt.core.mqtt.store.persist.po.ScheduleTask;
+import com.jmqtt.core.mqtt.timer.ScheduleTask;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
-import com.jmqtt.core.netty.session.ClientManager;
-import com.jmqtt.core.netty.session.ClientSession;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.ignite.Ignite;
 import org.apache.ignite.IgniteCache;
 import org.apache.ignite.Ignition;
-import org.apache.ignite.binary.BinaryObject;
 import org.apache.ignite.cache.CacheAtomicityMode;
 import org.apache.ignite.cache.CacheMode;
-import org.apache.ignite.cache.QueryEntity;
-import org.apache.ignite.cache.query.ContinuousQuery;
 import org.apache.ignite.cache.query.QueryCursor;
 import org.apache.ignite.cache.query.ScanQuery;
-import org.apache.ignite.cluster.ClusterGroup;
 import org.apache.ignite.cluster.ClusterNode;
 import org.apache.ignite.configuration.CacheConfiguration;
 import org.apache.ignite.configuration.DataRegionConfiguration;
@@ -33,9 +25,6 @@ import org.apache.ignite.events.DiscoveryEvent;
 import org.apache.ignite.events.EventType;
 import org.apache.ignite.spi.discovery.tcp.TcpDiscoverySpi;
 import org.apache.ignite.spi.discovery.tcp.ipfinder.vm.TcpDiscoveryVmIpFinder;
-
-import javax.cache.event.CacheEntryEvent;
-import javax.cache.event.CacheEntryUpdatedListener;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -77,7 +66,7 @@ public class JmqttCluster {
 
     private static IgniteCache<String, List<Message>> offlineMsgCache;
 
-    private static IgniteCache<String, com.jmqtt.core.mqtt.store.persist.po.ScheduleTask> scheduleTaskCache;
+    private static IgniteCache<String, ScheduleTask> scheduleTaskCache;
 
     private static ClusterMessageDispatcher clusterMessageDispatcher;
 

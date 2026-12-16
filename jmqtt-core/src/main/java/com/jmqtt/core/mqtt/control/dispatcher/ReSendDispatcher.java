@@ -10,7 +10,6 @@ import com.jmqtt.core.mqtt.model.MessageHeader;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
-import com.jmqtt.core.mqtt.store.persist.po.OfflineMessage;
 import com.jmqtt.core.netty.session.ClientManager;
 import com.jmqtt.core.netty.session.ClientSession;
 import io.netty.handler.codec.mqtt.MqttMessage;
@@ -127,13 +126,13 @@ public class ReSendDispatcher implements Control {
             int offset = 0;
             int batchSize = 50;
             while (true) {
-                Collection<OfflineMessage> batch = sessionStore.getOfflineBatch(clientId, offset, batchSize);
+                Collection<Message> batch = sessionStore.getOfflineBatch(clientId, offset, batchSize);
                 if (CollUtil.isEmpty(batch)) {
                     break;
                 }
-                for (OfflineMessage msg : batch) {
-                    Message off = JSONUtil.toBean(msg.getContent(), Message.class);
-                    SubscriptionOption subOption = JSONUtil.toBean(msg.getSubscriptionOption(), SubscriptionOption.class);
+                for (Message off : batch) {
+                    Object opt = off.getHeader("__sub_opt__");
+                    SubscriptionOption subOption = opt instanceof SubscriptionOption ? (SubscriptionOption) opt : null;
                     dispatcherMessage(clientId, off, m ->
                             MessageUtil.getPubMessage(m, false, subOption, clientId, false));
                 }

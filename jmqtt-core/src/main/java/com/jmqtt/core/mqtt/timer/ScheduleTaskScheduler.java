@@ -1,7 +1,6 @@
 package com.jmqtt.core.mqtt.timer;
 
 import com.jmqtt.core.common.Control;
-import com.jmqtt.core.mqtt.store.persist.po.ScheduleTask;
 import io.netty.util.HashedWheelTimer;
 import io.netty.util.Timeout;
 import io.netty.util.TimerTask;

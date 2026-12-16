@@ -1,18 +1,14 @@
-package com.jmqtt.core.mqtt.store.persist.po;
+package com.jmqtt.core.mqtt.timer;
 
-import com.baomidou.mybatisplus.annotation.TableId;
-import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.*;
 
 @Getter
 @Setter
-@TableName("schedule_task")
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
 public class ScheduleTask {
 
-    @TableId
     private String timerId;
 
     private String type;

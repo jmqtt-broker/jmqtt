@@ -1,7 +1,5 @@
 package com.jmqtt.core.mqtt.timer;
 
-import com.jmqtt.core.mqtt.store.persist.po.ScheduleTask;
-
 import java.util.Collection;
 
 public interface ScheduleTaskStorage {

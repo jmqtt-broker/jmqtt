@@ -3,12 +3,10 @@ package com.jmqtt.core.mqtt.store;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.map.MapUtil;
 import cn.hutool.core.util.StrUtil;
-import cn.hutool.json.JSONUtil;
 import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
-import com.jmqtt.core.mqtt.store.persist.po.OfflineMessage;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -282,7 +280,7 @@ public class LocalSessionStore implements SessionStore {
     }
 
     @Override
-    public Collection<OfflineMessage> getOfflineBatch(String clientId, int offset, int limit) {
+    public Collection<Message> getOfflineBatch(String clientId, int offset, int limit) {
         IgniteCache<String, List<Message>> cache = JmqttCluster.getOfflineMsgCache();
         if (cache == null) {
             return Collections.emptyList();
@@ -298,22 +296,7 @@ public class LocalSessionStore implements SessionStore {
             return Collections.emptyList();
         }
         int end = Math.min(offset + limit, all.size());
-        List<OfflineMessage> result = new ArrayList<>(end - offset);
-        for (int i = offset; i < end; i++) {
-            Message m = all.get(i);
-            Object opt = m.getHeader(OFFLINE_OPT_KEY);
-            String optJson = opt != null ? JSONUtil.toJsonStr(opt) : null;
-            Message msgClone = m.copy();
-            msgClone.removeHeader(OFFLINE_OPT_KEY);
-            result.add(OfflineMessage.builder()
-                    .id((long) i)
-                    .clientId(clientId)
-                    .content(JSONUtil.toJsonStr(msgClone))
-                    .subscriptionOption(optJson)
-                    .gmtCreate(msgClone.getStoreTime())
-                    .build());
-        }
-        return result;
+        return new ArrayList<>(all.subList(offset, end));
     }
 
     @Override

@@ -1,11 +1,7 @@
 
 package com.jmqtt.core.mqtt.store;
 
-import cn.hutool.core.bean.BeanUtil;
-import cn.hutool.core.map.MapUtil;
-import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
-import com.jmqtt.core.mqtt.store.persist.po.Session;
 import lombok.*;
 
 import java.util.Map;
@@ -43,20 +39,6 @@ public class SessionState {
     public SessionState(String clientId, StateEnum state) {
         this.clientId = clientId;
         this.state = state;
-    }
-
-    public SessionState(Session session) {
-        BeanUtil.copyProperties(session, this);
-        this.propertyMap = MapUtil.newHashMap();
-        JSONUtil.parseObj(session.getProperty()).forEach((k, v) -> {
-            this.propertyMap.put(Integer.parseInt(k), v);
-        });
-    }
-
-    public SessionState(StateEnum state, long offlineTime, Integer version) {
-        this.state = state;
-        this.offlineTime = offlineTime;
-        this.version = version;
     }
 
     @Override

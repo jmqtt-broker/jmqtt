@@ -15,7 +15,6 @@ import com.jmqtt.core.mqtt.store.LocalMessageStore;
 import com.jmqtt.core.mqtt.store.LocalSessionStore;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
-import com.jmqtt.core.mqtt.store.persist.DB;
 import com.jmqtt.core.mqtt.subscribe.DefaultSubscriptionTreeMatcher;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
 import com.jmqtt.core.mqtt.timer.TimerUtil;
@@ -25,7 +24,6 @@ import io.netty.handler.codec.mqtt.MqttMessageType;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
-import javax.sql.DataSource;
 import java.io.FileReader;
 import java.util.Arrays;
 
@@ -48,15 +46,6 @@ public class JmqttBroker {
     private final SessionStore sessionStore;
 
     private final MessageStore messageStore;
-
-    private DataSource dataSource;
-
-    public JmqttBroker(JmqttConfig config, DataSource dataSource) throws Exception {
-        this(config);
-        if (!this.jmqttConfig.getDataSource().getUseLocal() && dataSource != null) {
-            this.dataSource = dataSource;
-        }
-    }
 
     public JmqttBroker(JmqttConfig config) throws Exception {
         if (config == null) {
@@ -131,8 +120,6 @@ public class JmqttBroker {
 
     public void startup() throws Exception {
         long start = System.currentTimeMillis();
-        // 启动存储
-        DB.startDB(dataSource, this.jmqttConfig.getDataSource().getDataPath());
         // 认证器完成 DB + 集群 相关初始化
         this.jmqttAuth.onClusterReady();
         // 启动集群

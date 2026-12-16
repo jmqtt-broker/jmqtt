@@ -1,7 +1,6 @@
 package com.jmqtt.core.config;
 
 import cn.hutool.core.convert.Convert;
-import com.jmqtt.core.util.LocalConfig;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.ignite.IgniteCache;
 import org.apache.ignite.cache.CacheAtomicityMode;
@@ -12,7 +11,6 @@ import org.apache.ignite.cache.query.ScanQuery;
 import org.apache.ignite.configuration.CacheConfiguration;
 
 import javax.cache.event.CacheEntryEvent;
-import javax.cache.event.CacheEntryListener;
 import javax.cache.event.CacheEntryUpdatedListener;
 
 import java.lang.reflect.Field;
