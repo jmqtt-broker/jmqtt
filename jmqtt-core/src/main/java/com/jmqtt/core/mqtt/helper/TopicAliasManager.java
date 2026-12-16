@@ -1,10 +1,6 @@
 package com.jmqtt.core.mqtt.helper;
 
 import cn.hutool.core.map.MapUtil;
-import com.baomidou.mybatisplus.core.toolkit.StringUtils;
-import com.jmqtt.core.mqtt.model.Message;
-import com.jmqtt.core.mqtt.model.MessageHeader;
-import io.netty.handler.codec.mqtt.MqttProperties;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Map;
@@ -31,18 +27,6 @@ public class TopicAliasManager {
             return aliasMap.get(alias);
         }
         return null;
-    }
-
-    public static String getRealTopic(Message message) {
-        String topic = (String) message.getHeader(MessageHeader.TOPIC);
-        if (StringUtils.isBlank(topic)) {
-            Map<Integer, Object> properties = message.getProperties();
-            if (properties != null && !properties.isEmpty()) {
-                Integer topicAlias = (Integer) properties.get(MqttProperties.TOPIC_ALIAS);
-                topic = get(message.getClientId(), topicAlias);
-            }
-        }
-        return topic;
     }
 
     public static void remove(String clientId, Integer alias) {

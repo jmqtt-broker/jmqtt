@@ -189,6 +189,15 @@ public class JmqttCluster {
             cfg.setDataStorageConfiguration(dsCfg);
 
             CLUSTER = Ignition.start(cfg);
+
+            try {
+                if (CLUSTER.cluster().state() != org.apache.ignite.cluster.ClusterState.ACTIVE) {
+                    CLUSTER.cluster().state(org.apache.ignite.cluster.ClusterState.ACTIVE);
+                    log.info("[JmqttCluster] Cluster activated");
+                }
+            } catch (Exception e) {
+                log.warn("[JmqttCluster] Failed to activate cluster", e);
+            }
         }
     }
 

@@ -1,7 +1,6 @@
 package com.jmqtt.core.mqtt.control.handler;
 
 import cn.hutool.core.util.StrUtil;
-import com.baomidou.mybatisplus.core.toolkit.StringUtils;
 import com.jmqtt.core.cluster.ClusterConfig;
 import com.jmqtt.core.exception.BrokerException;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
@@ -47,7 +46,7 @@ public class Mqtt_5_message extends Mqtt_3_4_message {
                     TopicAliasManager.put(clientId, topicAlias.value(), topic);
                 } else {
                     String realTopic = TopicAliasManager.get(clientId, topicAlias.value());
-                    if (StringUtils.isNotBlank(realTopic)) {
+                    if (StrUtil.isNotBlank(realTopic)) {
                         message.getHeaders().put(MessageHeader.TOPIC, realTopic);
                     } else {
                         // 没有根据别名找到topic，可能是重连后发送了带别名的消息，正确做法是重连后

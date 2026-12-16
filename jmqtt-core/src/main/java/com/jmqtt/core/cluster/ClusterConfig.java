@@ -32,7 +32,7 @@ public class ClusterConfig {
     public String getCurrentNodeName() {
         if (StrUtil.isBlank(currentNodeName)) {
             try {
-                this.currentNodeName = "JMQTT-CLUSTER-NODE-" + InetAddress.getLocalHost().getHostAddress() + ":" + port;
+                this.currentNodeName = "JMQTT-CLUSTER-NODE-" + InetAddress.getLocalHost().getHostAddress() + "_" + port;
             } catch (UnknownHostException e) {
                 this.currentNodeName = "JMQTT-CLUSTER-NODE-UNKNOWN" + IdUtil.getSnowflakeNextIdStr();
             }
