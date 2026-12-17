@@ -61,23 +61,29 @@ public class JmqttCluster {
 
     private static final Map<String, ClusterNode> memberMap = new ConcurrentHashMap<>();
 
+    @Getter
     private static IgniteCache<String, SessionState> sessionCache;
 
+    @Getter
     private static IgniteCache<String, Subscription> subscriptionCache;
 
+    @Getter
     private static IgniteCache<String, Set<String>> subscriptionIndexCache;
 
+    @Getter
     private static IgniteCache<String, Set<String>> subscriptionBrokerIndexCache;
 
+    @Getter
     private static IgniteCache<String, Message> retainCache;
 
+    @Getter
     private static IgniteCache<String, Message> willCache;
 
+    @Getter
     private static IgniteCache<String, List<Message>> offlineMsgCache;
 
+    @Getter
     private static IgniteCache<String, ScheduleTask> scheduleTaskCache;
-
-    private static QueryCursor<javax.cache.Cache.Entry<String, Subscription>> subQueryCursor;
 
     private static final ConcurrentHashMap<String, Long> subEventDedup = new ConcurrentHashMap<>();
     private static final long SUB_EVENT_DEDUP_WINDOW_MS = 5000L;
@@ -182,7 +188,6 @@ public class JmqttCluster {
             TcpDiscoverySpi discovery = new TcpDiscoverySpi();
             discovery.setLocalAddress(clusterCfg.getLocalAddress());
             discovery.setLocalPort(clusterCfg.getPort());
-            discovery.setForceServerMode(true);
             discovery.setReconnectCount(1);
             discovery.setJoinTimeout(1_000);
             discovery.setNetworkTimeout(3_000);
@@ -374,30 +379,6 @@ public class JmqttCluster {
         return CLUSTER;
     }
 
-    public static IgniteCache<String, SessionState> getSessionCache() {
-        return sessionCache;
-    }
-
-    public static IgniteCache<String, Subscription> getSubscriptionCache() {
-        return subscriptionCache;
-    }
-
-    public static IgniteCache<String, Message> getRetainCache() {
-        return retainCache;
-    }
-
-    public static IgniteCache<String, Message> getWillCache() {
-        return willCache;
-    }
-
-    public static IgniteCache<String, List<Message>> getOfflineMsgCache() {
-        return offlineMsgCache;
-    }
-
-    public static IgniteCache<String, ScheduleTask> getScheduleTaskCache() {
-        return scheduleTaskCache;
-    }
-
     public static boolean isClusterEnabled() {
         return CLUSTER != null && sessionCache != null;
     }
@@ -565,12 +546,6 @@ public class JmqttCluster {
                 }
             }
         });
-        try {
-            subQueryCursor = subscriptionCache.query(q);
-            log.info("[JmqttCluster] Subscription continuous query registered for cross-node subscription tree sync");
-        } catch (Exception ex) {
-            log.warn("[JmqttCluster] Failed to register subscription continuous query", ex);
-        }
     }
 
     private static SubscriptionMatcher getLocalMatcher() {
