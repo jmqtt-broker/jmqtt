@@ -535,7 +535,8 @@ public class JmqttCluster {
                 } else if (type == javax.cache.event.EventType.REMOVED) {
                     Subscription oldSub = ev.getOldValue();
                     if (oldSub != null) {
-                        matcher.unSubscribe(oldSub.getTopic(), oldSub.getClientId());
+                        boolean res = matcher.unSubscribe(oldSub.getTopic(), oldSub.getClientId());
+                        log.info("[SubSync] Unsubscribe from remote: key={}, topic={}, result={}", key, oldSub.getTopic(), res);
                         log.debug("[SubSync] Unsubscribe from remote: key={}, topic={}", key, oldSub.getTopic());
                     } else if (key != null) {
                         int idx = key.indexOf(':');
