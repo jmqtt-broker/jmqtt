@@ -79,6 +79,9 @@ public class JmqttCluster {
 
     private static QueryCursor<javax.cache.Cache.Entry<String, Subscription>> subQueryCursor;
 
+    private static final ConcurrentHashMap<String, Long> subEventDedup = new ConcurrentHashMap<>();
+    private static final long SUB_EVENT_DEDUP_WINDOW_MS = 5000L;
+
     private static ClusterMessageDispatcher clusterMessageDispatcher;
 
     private static void cleanDirIfExists(String dir) {
@@ -526,20 +529,33 @@ public class JmqttCluster {
         q.setRemoteFilter((CacheEntryEventSerializableFilter<String, Subscription>) event ->
                 !selfId.equals(CLUSTER.cluster().localNode().id()));
         q.setLocalListener(events -> {
+            long now = System.currentTimeMillis();
             for (CacheEntryEvent<? extends String, ? extends Subscription> ev : events) {
+                String key = ev.getKey();
+                if (key != null) {
+                    Long prev = subEventDedup.put(key, now);
+                    if (prev != null && (now - prev) < SUB_EVENT_DEDUP_WINDOW_MS) {
+                        log.debug("[SubSync] Dedup skipped duplicate key={}", key);
+                        continue;
+                    }
+                    subEventDedup.entrySet().removeIf(e -> (now - e.getValue()) > SUB_EVENT_DEDUP_WINDOW_MS);
+                }
+
                 SubscriptionMatcher matcher = getLocalMatcher();
                 if (matcher == null) continue;
-                String key = ev.getKey();
                 Subscription sub = ev.getValue();
                 javax.cache.event.EventType type = ev.getEventType();
                 if (type == javax.cache.event.EventType.CREATED || type == javax.cache.event.EventType.UPDATED) {
                     if (sub != null) {
-                        matcher.subscribe(sub);
+                        boolean subscribe = matcher.subscribe(sub);
+                        log.info("[SubSync] Subscribe from remote: key={}, topic={}, result={}", key, sub.getTopic(), subscribe);
+                        log.debug("[SubSync] Subscribe from remote: key={}, topic={}", key, sub.getTopic());
                     }
                 } else if (type == javax.cache.event.EventType.REMOVED) {
                     Subscription oldSub = ev.getOldValue();
                     if (oldSub != null) {
                         matcher.unSubscribe(oldSub.getTopic(), oldSub.getClientId());
+                        log.debug("[SubSync] Unsubscribe from remote: key={}, topic={}", key, oldSub.getTopic());
                     } else if (key != null) {
                         int idx = key.indexOf(':');
                         if (idx > 0) {
