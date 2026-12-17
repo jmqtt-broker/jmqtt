@@ -13,7 +13,9 @@ import org.apache.ignite.Ignite;
 import org.apache.ignite.IgniteCache;
 import org.apache.ignite.Ignition;
 import org.apache.ignite.cache.CacheAtomicityMode;
+import org.apache.ignite.cache.CacheEntryEventSerializableFilter;
 import org.apache.ignite.cache.CacheMode;
+import org.apache.ignite.cache.query.ContinuousQuery;
 import org.apache.ignite.cache.query.QueryCursor;
 import org.apache.ignite.cache.query.ScanQuery;
 import org.apache.ignite.cluster.ClusterNode;
@@ -21,13 +23,15 @@ import org.apache.ignite.configuration.CacheConfiguration;
 import org.apache.ignite.configuration.DataRegionConfiguration;
 import org.apache.ignite.configuration.DataStorageConfiguration;
 import org.apache.ignite.configuration.IgniteConfiguration;
-import org.apache.ignite.events.CacheEvent;
 import org.apache.ignite.events.DiscoveryEvent;
-import org.apache.ignite.events.EventType;
 import org.apache.ignite.lang.IgnitePredicate;
 import org.apache.ignite.spi.communication.tcp.TcpCommunicationSpi;
 import org.apache.ignite.spi.discovery.tcp.TcpDiscoverySpi;
 import org.apache.ignite.spi.discovery.tcp.ipfinder.vm.TcpDiscoveryVmIpFinder;
+
+import javax.cache.event.CacheEntryEvent;
+import javax.cache.event.CacheEntryUpdatedListener;
+import javax.cache.event.EventType;
 
 import java.io.IOException;
 import java.nio.file.*;
@@ -72,6 +76,8 @@ public class JmqttCluster {
     private static IgniteCache<String, List<Message>> offlineMsgCache;
 
     private static IgniteCache<String, ScheduleTask> scheduleTaskCache;
+
+    private static QueryCursor<javax.cache.Cache.Entry<String, Subscription>> subQueryCursor;
 
     private static ClusterMessageDispatcher clusterMessageDispatcher;
 
@@ -130,10 +136,10 @@ public class JmqttCluster {
             ClusterNode n = de.eventNode();
             if (n == null) return true;
             int type = event.type();
-            if (type == EventType.EVT_NODE_JOINED) {
+            if (type == org.apache.ignite.events.EventType.EVT_NODE_JOINED) {
                 log.info("member {} joined to cluster.", n.consistentId());
                 memberMap.put(n.consistentId().toString(), n);
-            } else if (type == EventType.EVT_NODE_LEFT || type == EventType.EVT_NODE_FAILED) {
+            } else if (type == org.apache.ignite.events.EventType.EVT_NODE_LEFT || type == org.apache.ignite.events.EventType.EVT_NODE_FAILED) {
                 String removedNodeName = n.consistentId().toString();
                 log.warn("member {} left cluster, cleaning its sessions & subscriptions.", removedNodeName);
                 memberMap.remove(removedNodeName);
@@ -141,7 +147,7 @@ public class JmqttCluster {
                 cleanupSubscriptionsOfNode(removedNodeName);
             }
             return true;
-        }, EventType.EVT_NODE_JOINED, EventType.EVT_NODE_LEFT, EventType.EVT_NODE_FAILED);
+        }, org.apache.ignite.events.EventType.EVT_NODE_JOINED, org.apache.ignite.events.EventType.EVT_NODE_LEFT, org.apache.ignite.events.EventType.EVT_NODE_FAILED);
 
         log.info("jmqtt cluster started (Ignite), currentNodeName = {}, members = {}",
                 localBrokerId, CLUSTER.cluster().nodes());
@@ -165,6 +171,10 @@ public class JmqttCluster {
             userAttrs.put("jmqtt.role", clusterCfg.getRole().name());
             userAttrs.put("jmqtt.brokerId", clusterCfg.getCurrentNodeName());
             cfg.setUserAttributes(userAttrs);
+            cfg.setIncludeEventTypes(
+                    org.apache.ignite.events.EventType.EVT_NODE_JOINED,
+                    org.apache.ignite.events.EventType.EVT_NODE_LEFT,
+                    org.apache.ignite.events.EventType.EVT_NODE_FAILED);
 
             TcpDiscoverySpi discovery = new TcpDiscoverySpi();
             discovery.setLocalAddress(clusterCfg.getLocalAddress());
@@ -510,32 +520,41 @@ public class JmqttCluster {
     }
 
     private static void registerSubscriptionCacheListener() {
-        if (CLUSTER == null) return;
-        IgnitePredicate<org.apache.ignite.events.Event> listener = event -> {
-            if (!(event instanceof CacheEvent ce)) return true;
-            if (!SUBSCRIPTION_CACHE.equals(ce.cacheName())) return true;
-            SubscriptionMatcher matcher = getLocalMatcher();
-            if (matcher == null) return true;
-            int type = ce.type();
-            if (type == EventType.EVT_CACHE_OBJECT_PUT) {
-                Object val = ce.newValue();
-                if (val instanceof Subscription sub) {
-                    matcher.subscribe(sub);
-                }
-            } else if (type == EventType.EVT_CACHE_OBJECT_REMOVED) {
-                Object val = ce.oldValue();
-                if (val instanceof Subscription sub) {
-                    matcher.unSubscribe(sub.getTopic(), sub.getClientId());
+        if (subscriptionCache == null || CLUSTER == null) return;
+        UUID selfId = CLUSTER.cluster().localNode().id();
+        ContinuousQuery<String, Subscription> q = new ContinuousQuery<>();
+        q.setRemoteFilter((CacheEntryEventSerializableFilter<String, Subscription>) event ->
+                !selfId.equals(CLUSTER.cluster().localNode().id()));
+        q.setLocalListener(events -> {
+            for (CacheEntryEvent<? extends String, ? extends Subscription> ev : events) {
+                SubscriptionMatcher matcher = getLocalMatcher();
+                if (matcher == null) continue;
+                String key = ev.getKey();
+                Subscription sub = ev.getValue();
+                javax.cache.event.EventType type = ev.getEventType();
+                if (type == javax.cache.event.EventType.CREATED || type == javax.cache.event.EventType.UPDATED) {
+                    if (sub != null) {
+                        matcher.subscribe(sub);
+                    }
+                } else if (type == javax.cache.event.EventType.REMOVED) {
+                    Subscription oldSub = ev.getOldValue();
+                    if (oldSub != null) {
+                        matcher.unSubscribe(oldSub.getTopic(), oldSub.getClientId());
+                    } else if (key != null) {
+                        int idx = key.indexOf(':');
+                        if (idx > 0) {
+                            matcher.unSubscribe(key.substring(idx + 1), key.substring(0, idx));
+                        }
+                    }
                 }
             }
-            return true;
-        };
+        });
         try {
-            CLUSTER.events(CLUSTER.cluster().forRemotes()).localListen(listener, EventType.EVT_CACHE_OBJECT_PUT, EventType.EVT_CACHE_OBJECT_REMOVED);
+            subQueryCursor = subscriptionCache.query(q);
+            log.info("[JmqttCluster] Subscription continuous query registered for cross-node subscription tree sync");
         } catch (Exception ex) {
-            log.warn("[JmqttCluster] Failed to register remote subscription cache listener (will retry on new node join)", ex);
+            log.warn("[JmqttCluster] Failed to register subscription continuous query", ex);
         }
-        log.info("[JmqttCluster] Subscription cache remote event listener registered for cross-node subscription tree sync");
     }
 
     private static SubscriptionMatcher getLocalMatcher() {
