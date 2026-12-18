@@ -22,6 +22,7 @@ import org.apache.ignite.cache.query.QueryCursor;
 import org.apache.ignite.cache.query.ScanQuery;
 import org.apache.ignite.cluster.BaselineNode;
 import org.apache.ignite.cluster.ClusterNode;
+import org.apache.ignite.configuration.AddressResolver;
 import org.apache.ignite.configuration.CacheConfiguration;
 import org.apache.ignite.configuration.DataRegionConfiguration;
 import org.apache.ignite.configuration.DataStorageConfiguration;
@@ -196,9 +197,23 @@ public class JmqttCluster {
                     org.apache.ignite.events.EventType.EVT_NODE_LEFT,
                     org.apache.ignite.events.EventType.EVT_NODE_FAILED);
 
+            // Docker/NAT 部署：把容器内地址翻译成宿主机可达地址，避免节点广播 172.x 内网 IP。
+            AddressResolver addressResolver = clusterCfg.buildAddressResolver();
+            if (addressResolver != null) {
+                log.info("[JmqttCluster] AddressResolver enabled: {}:{} -> {}:{}, {}:{} -> {}:{}",
+                        clusterCfg.getLocalAddress(), clusterCfg.getPort(),
+                        clusterCfg.getAdvertisedAddress(), clusterCfg.getAdvertisedPort(),
+                        clusterCfg.getLocalAddress(), clusterCfg.getCommunicationPort(),
+                        clusterCfg.getAdvertisedAddress(), clusterCfg.getAdvertisedCommunicationPort());
+            }
+
             TcpDiscoverySpi discovery = new TcpDiscoverySpi();
             discovery.setLocalAddress(clusterCfg.getLocalAddress());
             discovery.setLocalPort(clusterCfg.getPort());
+            discovery.setLocalPortRange(clusterCfg.getLocalPortRange());
+            if (addressResolver != null) {
+                discovery.setAddressResolver(addressResolver);
+            }
             discovery.setReconnectCount(1);
             discovery.setJoinTimeout(1_000);
             discovery.setNetworkTimeout(3_000);
@@ -215,7 +230,10 @@ public class JmqttCluster {
             TcpCommunicationSpi commSpi = new TcpCommunicationSpi();
             commSpi.setLocalAddress(clusterCfg.getLocalAddress());
             commSpi.setLocalPort(clusterCfg.getCommunicationPort());
-            commSpi.setLocalPortRange(10);
+            commSpi.setLocalPortRange(clusterCfg.getCommunicationPortRange());
+            if (addressResolver != null) {
+                commSpi.setAddressResolver(addressResolver);
+            }
             commSpi.setConnectTimeout(3_000);
             commSpi.setTcpNoDelay(true);
             commSpi.setMessageQueueLimit(1024);

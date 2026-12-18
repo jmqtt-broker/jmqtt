@@ -64,6 +64,9 @@ jmqtt:
     # 集群通信端口（缓存同步/跨节点消息/分布式操作），不配则默认 port + 1
     communication-port: 5706
     seed-nodes: [ "127.0.0.1:5701" ]
-  dataSource:
-    # 禁用本地数据库。如果用户配置了数据源，可以使用用户的数据源
-    useLocal: false
+    # ---- Docker / 跨机部署时打开以下配置 ----
+    # 对外宣告地址（宿主机IP或NAT外部IP）。不配则节点广播容器内网IP，跨机无法互通。
+    # advertised-address: 192.168.1.11
+    # 对外宣告的 discovery / communication 端口（docker -p 宿主机侧端口），不配则等于容器内端口
+    # advertised-port: 15705
+    # advertised-communication-port: 15706
