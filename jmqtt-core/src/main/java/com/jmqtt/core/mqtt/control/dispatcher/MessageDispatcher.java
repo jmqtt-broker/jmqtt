@@ -184,7 +184,7 @@ public class MessageDispatcher implements Control {
             }
         } else {
             SessionState session = sessionStore.getSession(subscription.getClientId());
-            if (SessionState.StateEnum.OFFLINE.equals(session.getState())) {
+            if (session != null && SessionState.StateEnum.OFFLINE.equals(session.getState())) {
                 storeOffline(subscription, message);
             }
         }

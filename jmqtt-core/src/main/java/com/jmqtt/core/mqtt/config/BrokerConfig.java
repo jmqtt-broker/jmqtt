@@ -62,8 +62,8 @@ public class BrokerConfig {
     @Setter
     @NoArgsConstructor
     public static class IgniteRegionConfig {
-        /** 热数据区：在线 session、subscription（默认 4GB，不持久化，由 MaxDirectMemorySize 兜底上限） */
-        private RegionDef hot = RegionDef.of("jmqtt-hot", 4L * 1024 * 1024 * 1024L, "LRU", false, "LOG_ONLY");
+        /** 热数据区：在线 session、subscription（默认 16GB，不持久化，由 MaxDirectMemorySize 兜底上限） */
+        private RegionDef hot = RegionDef.of("jmqtt-hot", 16L * 1024 * 1024 * 1024L, "LRU", false, "LOG_ONLY");
         /** 温数据区：userStore、configSync（默认 512MB，持久化） */
         private RegionDef warm = RegionDef.of("jmqtt-warm", 512L * 1024 * 1024L, "LRU", true, "FSYNC");
         /** 冷数据区：retain、will、offlineMsg、webSession、scheduleTask（默认 512MB，持久化） */

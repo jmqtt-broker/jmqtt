@@ -12,12 +12,15 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.ignite.Ignite;
 import org.apache.ignite.IgniteCache;
 import org.apache.ignite.Ignition;
+import org.apache.ignite.lang.IgniteFuture;
 import org.apache.ignite.cache.CacheAtomicityMode;
 import org.apache.ignite.cache.CacheEntryEventSerializableFilter;
 import org.apache.ignite.cache.CacheMode;
+import org.apache.ignite.cache.CacheRebalanceMode;
 import org.apache.ignite.cache.query.ContinuousQuery;
 import org.apache.ignite.cache.query.QueryCursor;
 import org.apache.ignite.cache.query.ScanQuery;
+import org.apache.ignite.cluster.BaselineNode;
 import org.apache.ignite.cluster.ClusterNode;
 import org.apache.ignite.configuration.CacheConfiguration;
 import org.apache.ignite.configuration.DataRegionConfiguration;
@@ -38,6 +41,7 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Getter
@@ -86,9 +90,15 @@ public class JmqttCluster {
     private static IgniteCache<String, ScheduleTask> scheduleTaskCache;
 
     private static final ConcurrentHashMap<String, Long> subEventDedup = new ConcurrentHashMap<>();
-    private static final long SUB_EVENT_DEDUP_WINDOW_MS = 5000L;
+    private static final long SUB_EVENT_DEDUP_WINDOW_MS = 1000L;
 
     private static ClusterMessageDispatcher clusterMessageDispatcher;
+
+    /** 本节点 brokerId，供 continuous query filter 排除自身产生的订阅事件 */
+    private static volatile String localBrokerId;
+
+    /** 订阅变更持续查询游标，需持有引用防止查询被释放 */
+    private static QueryCursor<javax.cache.Cache.Entry<String, Subscription>> subQueryCursor;
 
     private static void cleanDirIfExists(String dir) {
         try {
@@ -113,6 +123,7 @@ public class JmqttCluster {
             return;
         }
         String localBrokerId = config.getCurrentNodeName();
+        JmqttCluster.localBrokerId = localBrokerId;
         createIgnite(config, brokerConfig);
 
         ClusterUserStore.init(CLUSTER);
@@ -237,8 +248,25 @@ public class JmqttCluster {
                     CLUSTER.cluster().state(org.apache.ignite.cluster.ClusterState.ACTIVE);
                     log.info("[JmqttCluster] Cluster activated");
                 }
+                // 开启原生持久化后 Ignite 启用 baseline topology：只有 baseline 内的节点才持有分区。
+                // 后加入节点若不在 baseline（auto-adjust 默认关闭）就不会分配分区，
+                // retain/will/offlineMsg 等持久化分区缓存无法 rebalance 到新节点。
+                // 订阅缓存已放非持久化 hot 区，不受 baseline 影响，仅靠 REPLICATED rebalance 同步。
+                // 这里在激活后把所有在线 server 节点显式纳入 baseline。
+                // 注意：auto-adjust 与手动 setBaselineTopology 互斥，不能同时开启，
+                // 否则 setBaselineTopology 抛 BaselineAdjustForbiddenException。这里只走手动路径。
+                Collection<BaselineNode> currentBaseline = CLUSTER.cluster().currentBaselineTopology();
+                Set<Object> baselineIds = currentBaseline == null ? Collections.emptySet()
+                        : currentBaseline.stream().map(BaselineNode::consistentId).collect(Collectors.toSet());
+                Collection<ClusterNode> onlineNodes = CLUSTER.cluster().nodes();
+                Set<Object> onlineIds = onlineNodes.stream().map(ClusterNode::consistentId).collect(Collectors.toSet());
+                if (!baselineIds.equals(onlineIds)) {
+                    // 清理 baseline 中已离线的节点（如残留的 5705），否则它持有的分区 owner 全部离开，
+                    // PARTITIONED 缓存访问会抛 "all partition owners have left the grid"。
+                    CLUSTER.cluster().setBaselineTopology(onlineNodes);
+                }
             } catch (Exception e) {
-                log.warn("[JmqttCluster] Failed to activate cluster", e);
+                log.warn("[JmqttCluster] Failed to activate cluster / update baseline topology", e);
             }
         }
     }
@@ -272,7 +300,14 @@ public class JmqttCluster {
         CacheConfiguration<String, Subscription> c = new CacheConfiguration<>(SUBSCRIPTION_CACHE);
         c.setCacheMode(CacheMode.REPLICATED);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
-        c.setDataRegionName("jmqtt-hot");
+        // 订阅是会话级瞬态数据，放持久化区（jmqtt-cold）：
+        // 1) 客户端断开/节点宕机后订阅应随之失效，跨重启持久化只会留下 stale 订阅；
+        // 2) 持久化区（jmqtt-cold）的 REPLICATED 缓存启动时优先从节点本地磁盘恢复旧分区，
+        //    后启动节点扫到的是过期数据而非当前在线节点的真实订阅，导致路由错乱。
+        c.setDataRegionName("jmqtt-cold");
+        // SYNC：后启动节点加入时同步完成 rebalance，getOrCreateCache 返回时本地副本已就位，
+        // 紧随其后的 syncSubscriptionTreeFromCache() 全量扫描才不会读到空副本。
+        c.setRebalanceMode(CacheRebalanceMode.SYNC);
         return c;
     }
 
@@ -280,7 +315,8 @@ public class JmqttCluster {
         CacheConfiguration<String, Set<String>> c = new CacheConfiguration<>(SUBSCRIPTION_INDEX_CACHE);
         c.setCacheMode(CacheMode.REPLICATED);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
-        c.setDataRegionName("jmqtt-hot");
+        c.setDataRegionName("jmqtt-cold");
+        c.setRebalanceMode(CacheRebalanceMode.SYNC);
         return c;
     }
 
@@ -288,7 +324,8 @@ public class JmqttCluster {
         CacheConfiguration<String, Set<String>> c = new CacheConfiguration<>(SUBSCRIPTION_BROKER_INDEX_CACHE);
         c.setCacheMode(CacheMode.REPLICATED);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
-        c.setDataRegionName("jmqtt-hot");
+        c.setDataRegionName("jmqtt-cold");
+        c.setRebalanceMode(CacheRebalanceMode.SYNC);
         return c;
     }
 
@@ -297,6 +334,7 @@ public class JmqttCluster {
         c.setCacheMode(CacheMode.PARTITIONED);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
         c.setDataRegionName("jmqtt-cold");
+        c.setBackups(1);
         return c;
     }
 
@@ -305,6 +343,7 @@ public class JmqttCluster {
         c.setCacheMode(CacheMode.PARTITIONED);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
         c.setDataRegionName("jmqtt-cold");
+        c.setBackups(1);
         return c;
     }
 
@@ -313,6 +352,7 @@ public class JmqttCluster {
         c.setCacheMode(CacheMode.PARTITIONED);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
         c.setDataRegionName("jmqtt-cold");
+        c.setBackups(1);
         return c;
     }
 
@@ -333,6 +373,14 @@ public class JmqttCluster {
             if (clusterMessageDispatcher != null) {
                 clusterMessageDispatcher.stop();
             }
+            if (subQueryCursor != null) {
+                try {
+                    subQueryCursor.close();
+                } catch (Exception e) {
+                    log.warn("close subscription query cursor failed", e);
+                }
+                subQueryCursor = null;
+            }
             try {
                 CLUSTER.close();
             } catch (Exception ignored) {
@@ -351,16 +399,25 @@ public class JmqttCluster {
     }
 
     public static void unicast(String brokerId, ClusterMessage<?> message) {
-        if (CLUSTER != null) {
-            ClusterNode target = findNode(brokerId);
-            if (target == null) {
-                log.warn("unicast message to {} failed, broker not found.", brokerId);
-                return;
-            }
-            clusterMessageDispatcher.unicast(target, message);
-        } else {
+        if (CLUSTER == null || clusterMessageDispatcher == null) {
             log.warn("unicast message to {} failed, cluster not initialized.", brokerId);
+            return;
         }
+        ClusterNode target = findNode(brokerId);
+        if (target == null) {
+            log.warn("unicast message to {} failed, broker not found in current topology.", brokerId);
+            return;
+        }
+        if (clusterMessageDispatcher.unicast(target, message)) {
+            return;
+        }
+        // 首次发送失败（常见原因：对端拓扑视图尚未收敛、拿到的 ClusterNode 已失效），
+        // 重新读取当前拓扑节点再发一次；刷新后节点通常已恢复可见。
+        ClusterNode refreshed = findNode(brokerId);
+        if (refreshed != null && clusterMessageDispatcher.unicast(refreshed, message)) {
+            return;
+        }
+        log.error("[ClusterMsg] unicast to {} failed after retry, message dropped.", brokerId);
     }
 
     public static void broadcastToKeeper(ClusterMessage<?> message) {
@@ -384,11 +441,11 @@ public class JmqttCluster {
     }
 
     static ClusterNode findNode(String brokerId) {
-        ClusterNode n = memberMap.get(brokerId);
-        if (n != null) return n;
+        if (CLUSTER == null || brokerId == null) return null;
+        // 不使用 memberMap 缓存：反复启停 / 事件乱序时缓存可能残留已失效的旧 ClusterNode，
+        // 拿着旧 id 发送必然失败。每次从当前拓扑实时按 consistentId 匹配。
         for (ClusterNode node : CLUSTER.cluster().nodes()) {
-            if (node.consistentId().toString().equals(brokerId)) {
-                memberMap.put(brokerId, node);
+            if (brokerId.equals(node.consistentId().toString())) {
                 return node;
             }
         }
@@ -490,7 +547,15 @@ public class JmqttCluster {
 
     private static void syncSubscriptionTreeFromCache() {
         SubscriptionMatcher matcher = getLocalMatcher();
-        if (matcher == null || subscriptionCache == null) return;
+        if (matcher == null || subscriptionCache == null || CLUSTER == null) return;
+        // 后加入节点的本地副本需要从已有节点 rebalance 过来。即便缓存已配成 SYNC 模式，
+        // 这里再显式触发并等待一次，消除 getOrCreateCache() 与全量扫描之间的竞态窗口。
+        try {
+            IgniteFuture<?> rebalanceFuture = CLUSTER.cache(SUBSCRIPTION_CACHE).rebalance();
+            rebalanceFuture.get();
+        } catch (Exception ex) {
+            log.warn("[JmqttCluster] Failed to rebalance subscription cache before tree sync", ex);
+        }
         try (QueryCursor<javax.cache.Cache.Entry<String, Subscription>> cursor = subscriptionCache.query(new ScanQuery<>())) {
             int count = 0;
             for (javax.cache.Cache.Entry<String, Subscription> e : cursor) {
@@ -505,12 +570,18 @@ public class JmqttCluster {
 
     private static void registerSubscriptionCacheListener() {
         if (subscriptionCache == null || CLUSTER == null) return;
-        UUID selfId = CLUSTER.cluster().localNode().id();
+        final String selfBrokerId = localBrokerId;
         ContinuousQuery<String, Subscription> q = new ContinuousQuery<>();
-        q.setRemoteFilter((CacheEntryEventSerializableFilter<String, Subscription>) event ->
-                !selfId.equals(CLUSTER.cluster().localNode().id()));
+        // remoteFilter 会被序列化到事件发生的节点执行，必须用可序列化的 brokerId 快照；
+        // 不能调用 CLUSTER.cluster().localNode().id()——那在远端节点返回的是远端自己的 id。
+        q.setRemoteFilter((CacheEntryEventSerializableFilter<String, Subscription>) event -> {
+            Subscription s = event.getValue() != null ? event.getValue() : event.getOldValue();
+            return s == null || selfBrokerId == null || !selfBrokerId.equals(s.getBrokerId());
+        });
         q.setLocalListener(events -> {
             long now = System.currentTimeMillis();
+            // 先统一清理过期条目，避免放在循环内被 continue 跳过
+            subEventDedup.entrySet().removeIf(e -> (now - e.getValue()) > SUB_EVENT_DEDUP_WINDOW_MS);
             for (CacheEntryEvent<? extends String, ? extends Subscription> ev : events) {
                 String key = ev.getKey();
                 if (key != null) {
@@ -519,7 +590,6 @@ public class JmqttCluster {
                         log.debug("[SubSync] Dedup skipped duplicate key={}", key);
                         continue;
                     }
-                    subEventDedup.entrySet().removeIf(e -> (now - e.getValue()) > SUB_EVENT_DEDUP_WINDOW_MS);
                 }
 
                 SubscriptionMatcher matcher = getLocalMatcher();
@@ -547,6 +617,8 @@ public class JmqttCluster {
                 }
             }
         });
+        // 关键：必须调用 query() 注册查询，否则 localListener 永远不会被触发
+        subQueryCursor = subscriptionCache.query(q);
     }
 
     private static SubscriptionMatcher getLocalMatcher() {
