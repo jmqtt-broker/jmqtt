@@ -18,7 +18,9 @@ cluster:
   clusterName: "JMQTT-CLUSTER"
   # 当前节点名称，集群中唯一，否则会脑裂。非必填，默认值为节点IP和集群通讯端口
 #  currentNodeName: "JMQTT-CLUSTER-NODE-LOCAL"
-  # 集群通信端口，非必填，默认值为5701
+  # 集群发现端口（节点发现/加入/故障检测），非必填，默认值为5701
   port: 5701
-  # 集群种子节点，指定集群中其他节点的IP和集群通讯端口
+  # 集群通信端口（缓存同步/跨节点消息/分布式操作），非必填，默认值为 port + 1
+  communicationPort: 5702
+  # 集群种子节点，指定集群中其他节点的IP和集群发现端口
   seedNodes: ["127.0.0.1:5701"]

@@ -10,15 +10,16 @@
 
 | 组件 | 版本 | 备注 |
 |------|------|------|
-| Java | 21 | Virtual Thread 语法、record、pattern matching 可用 |
-| Netty | 4.1.54.Final | MQTT Codec + HashedWheelTimer |
-| Hazelcast | 5.7.0 | 集群通信；**必须**禁用自动 shutdown hook |
-| MyBatis-Plus | 3.5.17 | **必须**排除 mybatis-plus-spring |
-| H2 | 2.5.252 | 文件模式 `AUTO_SERVER=true`，MySQL 兼容模式 |
-| Hutool | 5.8.46 | 工具库 |
-| Caffeine | 2.9.3 | 本地缓存 |
+| Java | 21 | Virtual Thread 语法、pattern matching 可用 |
+| Netty | 4.2.16.Final | MQTT Codec + HashedWheelTimer + QUIC |
+| Apache Ignite | 2.18.0 | 集群 + 分布式存储；8 个 IgniteCache + ContinuousQuery + messaging |
+| Hutool | 5.8.46 | 工具库 + YAML 配置加载 |
 | SnakeYAML | 2.7 | 配置解析 |
+| SLF4J / Logback | 2.0.18 / 1.5.34 | 日志 |
 | Lombok | 1.18.40 | 简化代码 |
+| Spring Boot | 见 starter/server pom | 可选集成层（core 模块零 Spring） |
+
+> ⚠️ 项目已从 Hazelcast 迁移到 Ignite。文档/注释中若残留 Hazelcast、MyBatis-Plus、H2 持久化、Kryo 字样，均为历史遗留，不再反映当前实现。
 
 ---
 
@@ -28,7 +29,7 @@
 
 | ❌ 禁止 | 原因 |
 |---------|------|
-| 引入 Spring / Spring Boot 依赖 | 项目定位是"零 Spring"；pom 中 mybatis-plus 已 exclusion 掉 spring 模块 |
+| 在 `jmqtt-core` 引入 Spring / Spring Boot 依赖 | core 模块定位是"零 Spring"；Spring 只在 starter / server 集成层使用 |
 | 使用 `synchronized` 关键字 | 容易死锁、锁范围难以精确；用 CAS / Concurrent 集合 / ReentrantLock |
 | 使用 `ThreadLocal` | Virtual Thread 数量大时易内存泄漏 |
 | 在业务代码中 `Thread.sleep()` | 阻塞线程且无超时控制；用 HashedWheelTimer 定时任务 |
@@ -53,23 +54,24 @@
 | QoS 0 消息走配额 acquire | QoS 0 不等待回执，永远不会 release |
 | ConcurrentHashMap 外层 entry 不清理 | `Map<clientId, Map<msgId, ...>>` 中 clientId 外层 entry 永久累积 |
 
-### 2.4 Hazelcast 红线
+### 2.4 Ignite 红线
 
 | ❌ 禁止 | 原因 |
 |---------|------|
-| 依赖 Hazelcast 自动 shutdown hook | 5.x 在 shutdown 期间仍投递消息，consumer 会崩溃 |
-| Hazelcast 分布式操作不 try-catch | shutdown 期间抛 `HazelcastInstanceNotActiveException` 导致线程崩溃 |
-| catch(Exception) | Hazelcast 在 shutdown hook 上抛的是 `AssertionError`；**用 `catch(Throwable)`** |
-| EntryListener 回调里再写 IMap | 会导致无限 EntryEvent 循环；**EntryListener 收到事件后只调 `storeSessionLocalOnly`** |
-| 在 EntryListener 回调里做耗时操作 | EntryListener 是 Hazelcast 内部线程，耗时会阻塞集群其他事件分发 |
+| 集群 DTO 用 Java `record` | Ignite BinaryMarshaller 反射 set 字段反序列化，final 字段抛 `IllegalAccessException`，跨节点消息静默丢失；用普通 POJO |
+| Ignite 缓存读写不 try-catch | 集群关闭 / 节点离开期间抛 `CacheInvalidStateException` 等导致线程崩溃 |
+| ContinuousQuery 回调里写 subscriptionCache | 会自触发循环；**回调只更新本地订阅树，不碰缓存** |
+| remoteFilter 里调 `CLUSTER.cluster().localNode().id()` | filter 在远端节点执行，拿到的是远端 id；**用序列化的 `selfBrokerId` 快照比对 `Subscription.brokerId`** |
+| 订阅缓存放持久化区 | 后启动节点从本地磁盘恢复 stale 分区，扫不到在线订阅；用非持久化区 + `CacheRebalanceMode.SYNC` |
+| 注册 ContinuousQuery 后不调 `query(q)` | localListener 永远不触发；必须持有 `QueryCursor` 引用 |
 
 ### 2.5 其他
 
 | ❌ 禁止 | 原因 |
 |---------|------|
 | 在 `ConcurrentHashMap.computeIfAbsent` lambda 中做慢操作 | lambda 执行期间 Map 持锁，阻塞所有其他操作 |
-| Hazelcast 日志不桥接 SLF4J | 启动时刷几百行 INFO |
-| 硬编码网络 IP / 端口 / 路径 | 走 yml 配置；H2 路径例外（见 LocalDB.java） |
+| Ignite 日志不静默 | 保持 `cluster.igniteLogEnabled: false`（NullLogger），避免刷屏 |
+| 硬编码网络 IP / 端口 / 路径 | 走 yml 配置；集群端口走 `cluster.port` / `cluster.communicationPort` |
 
 ---
 
@@ -107,15 +109,23 @@ ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 executor.submit(new DispatcherTask(batch));
 ```
 
-### 3.3 Hazelcast 分布式操作兜底
+### 3.3 Ignite 分布式操作兜底
 
 ```java
-// ✅ 必须 try-catch Throwable
+// ✅ 缓存读写必须 try-catch，失败就地降级
 try {
-    unicastQueue.destroy();
-} catch (Throwable ignored) {
-    // shutdown 期间正常出现 HazelcastInstanceNotActiveException
+    return sessionCache.get(clientId);
+} catch (Exception e) {
+    log.debug("getSession from cluster cache failed, clientId={}", clientId, e);
+    return null;
 }
+```
+
+```java
+// ✅ 关闭前先关 ContinuousQuery cursor，再关 Ignite；AtomicBoolean 守卫并发关闭
+if (!SHUTTING_DOWN.compareAndSet(false, true)) return;
+try { subQueryCursor.close(); } catch (Exception e) { log.warn(...); }
+try { CLUSTER.close(); } catch (Exception ignored) {}
 ```
 
 ### 3.4 SessionStore 缓存清理
@@ -164,40 +174,52 @@ public Message releaseOutboundMsg(String clientId, Integer msgId) {
 ## 5. 目录结构速查
 
 ```
+<!-- 4 个子模块 -->
+jmqtt-core/       jmqtt-springboot-starter/   jmqtt-springboot-server/   jmqtt-test/
+(Broker 主体)     (自动装配 + Web API)         (Spring Boot 入口)          (测试客户端)
+
 jmqtt-core/src/main/java/com/jmqtt/core/
-├── JmqttBroker.java               ⭐ 启动入口
+├── JmqttBroker.java               ⭐ 独立启动入口
 ├── JmqttContext.java              ⭐ 静态上下文（所有单例从这里拿）
-├── cluster/                       Hazelcast 集群
-│   ├── JmqttCluster.java          启停 + sessionMap IMap + SessionEntryListener
-│   ├── ClusterConfig.java         seedNodes / port / nodeName
-│   ├── ClusterMessageDispatcher   消息收发（4 Handler，Session 已由 EntryListener 接管）
-│   ├── handler/                   集群消息处理器（4 个：Publish / Subscription / UnSubscription / Retain）
-│   └── seria/                     Kryo 序列化
-├── config/JmqttConfig.java        顶层配置对象
-├── netty/                         网络层（TCP/WS/SSL 四端口）
+├── cluster/                       Ignite 集群
+│   ├── JmqttCluster.java          启停 + 8 缓存 + ContinuousQuery 订阅同步 + baseline
+│   ├── ClusterConfig.java         seedNodes / port / communicationPort / nodeName
+│   ├── ClusterMessageDispatcher   ignite.message() 广播/单播
+│   ├── ClusterUserStore.java      SCRAM 用户缓存（jmqtt-user）
+│   ├── Slf4jIgniteLogger.java     Ignite 日志桥接
+│   ├── ClusterMessage.java        集群消息封装
+│   ├── record/ClusterMessageRecord.java  跨节点消息 DTO（普通 POJO，禁用 record）
+│   └── handler/                   集群消息处理器（PublishMessageHandler）
+├── config/
+│   ├── JmqttConfig.java           顶层配置对象
+│   ├── ConfigSync.java            集群统一配置（jmqtt-global-broker-config）
+│   └── LocalConfig.java
+├── netty/                         网络层（TCP/WS/SSL/QUIC）
 │   ├── NettyServer.java
+│   ├── QuicServer.java            QUIC 传输（可选）
 │   ├── session/ClientSession.java  单连接会话
 │   └── event/ChannelEvent.java
 └── mqtt/                          ⭐ 协议核心
+    ├── auth/                      JmqttAuth + SCRAM (scram/)
     ├── helper/
-    │   ├── Reason.java            MQTT v5 原因码（43 个）
+    │   ├── Reason.java            MQTT v5 原因码
     │   ├── MessageUtil.java       消息构建工具
-    │   └── ReceiveMaximumManager  ⭐ 配额管理（CAS 自旋）
+    │   ├── ReceiveMaximumManager  ⭐ 配额管理（CAS 自旋）
+    │   └── TopicAliasManager      TopicAlias 双向映射
     ├── model/
     │   ├── Message.java           统一消息模型
     │   ├── MessageHeader.java     Header Key 常量
     │   └── Subscription.java
     ├── control/
     │   ├── BaseCtrl.java          版本分发基类
-    │   ├── PublishCtrl.java       等 10 个 Ctrl
+    │   ├── PublishCtrl.java       等 11 个 Ctrl（含 AuthCtrl）
     │   ├── handler/               Mqtt_3_4_xxx / Mqtt_5_xxx
-    │   ├── dispatcher/MessageDispatcher.java
-    │   └── resend/ReSendMessageService.java
+    │   └── dispatcher/            MessageDispatcher + ReSendDispatcher
     ├── store/
-    │   ├── SessionStore.java      ⭐ 会话存储接口（storeSession + storeSessionLocalOnly）
-    │   ├── LocalSessionStore.java   内存 + H2 + IMap 分层写入
-    │   ├── MessageStore.java      ⭐ 遗嘱/保留消息
-    │   └── persist/               LocalDB + Mapper + PO
+    │   ├── SessionStore.java      ⭐ 会话存储接口
+    │   ├── LocalSessionStore.java   本地 ConcurrentHashMap + IgniteCache
+    │   ├── MessageStore.java      ⭐ 遗嘱/保留消息（直接读写 IgniteCache）
+    │   └── LocalMessageStore.java
     ├── subscribe/
     │   └── DefaultSubscriptionTreeMatcher.java  ⭐ 主题树
     └── timer/
@@ -226,14 +248,16 @@ jmqtt-core/src/main/java/com/jmqtt/core/
 - [ ] ConcurrentHashMap 外层 Map entry 有清理吗？
 - [ ] QoS 0 不消耗配额吧？
 
-### 6.3 改了 Hazelcast 相关
+### 6.3 改了 Ignite 集群相关
 
-- [ ] 分布式操作 try-catch Throwable 了吗？
-- [ ] 没有依赖自动 shutdown hook？
-- [ ] AtomicBoolean 并发关闭守卫加了吗？
-- [ ] EntryListener 回调里有没有再写 IMap？（**禁止**，会循环触发）
-- [ ] EntryListener 有没有过滤本节点的事件？（`brokerId == localNodeName` 跳过）
-- [ ] `storeSessionLocalOnly` 不写 IMap，只写 cache + H2？
+- [ ] 缓存读写 try-catch Exception 了吗？（关闭/节点离开期间会抛异常）
+- [ ] `AtomicBoolean SHUTTING_DOWN` 并发关闭守卫还在吗？
+- [ ] 关闭顺序：先关 ContinuousQuery cursor，再 `Ignite.close()`？
+- [ ] ContinuousQuery 回调里有没有写 subscriptionCache？（**禁止**，会循环触发）
+- [ ] remoteFilter 用的是 `selfBrokerId` 快照而非 `localNode().id()`？
+- [ ] 订阅缓存是否非持久化区 + SYNC rebalance？
+- [ ] 跨节点 DTO 是普通 POJO 而非 Java record？
+- [ ] 新缓存是否配了合适的 region / backups？
 
 ### 6.4 改了 MessageDispatcher
 
@@ -264,17 +288,17 @@ jmqtt-core/src/main/java/com/jmqtt/core/
 | # | 症状 | 根因 | 修复 |
 |---|------|------|------|
 | 1 | Receive Maximum 逐渐耗尽不再恢复 | acquire 有路径漏掉 release | 核对 5+2 个 release 位置 |
-| 2 | Hazelcast shutdown 抛 `HazelcastInstanceNotActiveException` | 分布式操作没 catch Throwable | 所有 Hazelcast 对象操作 try-catch Throwable |
-| 3 | Hazelcast 启动刷几百行 INFO | 日志没桥接到 SLF4J | `System.setProperty("hazelcast.logging.type", "slf4j")` + logback 配置 `com.hazelcast=ERROR` |
-| 4 | SessionStore 内存持续增长 | 外层 `clientId → Map` entry 没 remove | `release*(clientId, null)` 时 `outerMap.remove(clientId)` |
-| 5 | CAS 计数器变负数 | 两步非原子 `if (count>0) count--` | 改成 CAS 自旋 |
-| 6 | mybatis-plus SPI 加载失败 | 依赖了 mybatis-plus-spring | exclusion 排除 |
-| 7 | PUBREL 重发导致异常 PUBCOMP 逻辑 | PubRelCtrl 应该**直接发 PUBCOMP**，不做 release | releaseInboundMsg 返回 null → 跳过 release，直接 PUBCOMP |
-| 8 | Windows 上 H2 连接失败 | 硬编码路径 `/opt/jmqtt/jmqtt` | 改成本地相对路径 |
-| 9 | JVM 关闭顺序随机崩溃 | 禁用了 Hazelcast auto hook 但自己的 shutdown 顺序错 | JmqttBroker.shutdown()：netty → dispatcher → timer → hazelcast |
-| 10 | EntryListener 无限循环触发 | 回调里又调 IMap.put / IMap.remove | EntryListener 只调 `storeSessionLocalOnly`（不碰 IMap）+ 过滤本节点 brokerId |
-| 11 | 新增节点后 sessionCache 为空 | 只靠 IMap EntryListener 从 put 事件预热 cache，remove 事件不会还原 | getSession 查询顺序：cache → IMap → H2（H2 兜底读取） |
-| 12 | Session 广播风暴 | 多个节点同时重连，每个都 broadcast SESSION_CONNECT | 已废弃 broadcast，统一用 IMap EntryListener 自动同步 |
+| 2 | 跨节点消息静默丢失，无异常 | 集群消息 DTO 用了 Java `record`，反序列化 set final 字段失败 | 改成普通 POJO + 无参构造器（如 ClusterMessageRecord） |
+| 3 | 后启动节点扫不到存量订阅 | 订阅缓存放持久化区，从本地磁盘恢复 stale 分区 | 订阅放非持久化区 + SYNC rebalance + 启动显式 rebalance().get() |
+| 4 | ContinuousQuery 回调不触发 | 注册后没调 `subscriptionCache.query(q)`，或没持有 QueryCursor 引用 | 调 query() 并用静态字段持有 cursor，关闭时 close() |
+| 5 | 远端订阅同步把自己也同步一遍 | remoteFilter 用了 `localNode().id()`（远端节点上返回远端 id） | 用序列化的 `selfBrokerId` 快照比对 `Subscription.brokerId` |
+| 6 | `all partition owners have left the grid` | baseline 残留离线节点 + PARTITIONED 缓存无备份 | 激活后手动 setBaselineTopology(在线节点) + backups=1；旧数据 cleanStorageOnStart |
+| 7 | SessionStore 内存持续增长 | 外层 `clientId → Map` entry 没 remove | `release*(clientId, null)` 时 `outerMap.remove(clientId)` |
+| 8 | CAS 计数器变负数 | 两步非原子 `if (count>0) count--` | 改成 CAS 自旋 |
+| 9 | PUBREL 重发导致异常 PUBCOMP 逻辑 | PubRelCtrl 应该**直接发 PUBCOMP**，不做 release | releaseInboundMsg 返回 null → 跳过 release，直接 PUBCOMP |
+| 10 | 节点无法发现彼此 | 端口 / 集群名 / seedNodes 配置不一致 | 核对 port + communicationPort + clusterName + seedNodes（填发现端口）|
+| 11 | 订阅缓存在持久化区导致 stale | 见 #3 | 同 #3 |
+| 12 | Ignite 启动刷屏 | igniteLogEnabled 未关 | 保持 `cluster.igniteLogEnabled: false`（NullLogger）|
 
 ---
 

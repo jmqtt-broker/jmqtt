@@ -239,25 +239,25 @@ private void schedule(ScheduleTask task, long delayMs) {
 
 ## 6. Shutdown 顺序规范
 
-### 6.1 必须禁用框架自动 Hook
+### 6.1 自己控制关闭顺序
+
+Ignite 嵌入式节点由应用显式关闭，关闭逻辑集中在 `JmqttCluster.shutdown()`：
 
 ```java
-// ✅ 好：禁用 Hazelcast 自动 shutdown hook
-System.setProperty("hazelcast.shutdownhook.enabled", "false");
-// ✅ 好：自己控制关闭顺序
-JmqttCluster.shutdown();
+// ✅ 好：AtomicBoolean 守卫并发关闭
+if (!SHUTTING_DOWN.compareAndSet(false, true)) return;
+// 先关 ContinuousQuery cursor，再关 Ignite
+try { subQueryCursor.close(); } catch (Exception e) { log.warn(...); }
+try { CLUSTER.close(); } catch (Exception ignored) {}
 ```
 
 ### 6.2 关闭顺序
 
 ```
-1. 停止接收新连接（Netty Server close）
+1. 停止接收新连接（Netty Server stop）
 2. 停止定时任务（TimerUtil.stop → scheduleTimer.stop）
-3. 停止消息分发（MessageDispatcher executor shutdown）
-4. 停止集群（ClusterMessageDispatcher.stop → consumer 中断 → Handler 清理）
-5. 停止 Hazelcast（CLUSTER.shutdown()，try-catch 兜底）
-6. 关闭 Netty channel（Netty shutdownGracefully）
-7. 关闭 DB（LocalDB shutdown）
+3. 停止消息分发（MessageDispatcher.stop → pollThread 退出）
+4. 关闭集群（JmqttCluster.shutdown → dispatcher.stop → 关 QueryCursor → CLUSTER.close()）
 ```
 
 ### 6.3 并发关闭保护
@@ -273,23 +273,24 @@ public static void shutdown() {
 }
 ```
 
-### 6.4 Hazelcast 分布式操作兜底
+### 6.4 Ignite 分布式操作兜底
 
-**所有 Hazelcast 分布式对象操作必须 try-catch**：
+**所有 Ignite 缓存读写必须 try-catch 降级**：
 
 ```java
-// ✅ 好：catch Throwable 兜底
+// ✅ 好：catch Exception 降级，就地 log 后返回安全值
 try {
-    unicastQueue.destroy();
-} catch (Throwable ignored) {
-    // HazelcastInstanceNotActiveException 在 shutdown 时正常出现
+    return sessionCache.get(clientId);
+} catch (Exception e) {
+    log.debug("getSession from cluster cache failed, clientId={}", clientId, e);
+    return null;
 }
 
 // ❌ 坏：不 catch
-unicastQueue.destroy();  // shutdown 时 Hazelcast 已关闭，抛异常导致线程崩溃
+return sessionCache.get(clientId);  // 集群关闭/节点离开时抛 CacheInvalidStateException，线程崩溃
 ```
 
-**catch 范围**：用 `Throwable` 而非 `Exception`，因为 `HazelcastInstanceNotActiveException` 继承自 `RuntimeException`，在 shutdown hook 线程上会被包装为 AssertionError。
+**catch 范围**：缓存读写用 `catch (Exception)` 即可；只有在 shutdown hook 线程上调用 Ignite 关闭流程时，才需要 `catch (Throwable)` 兜底断言类错误。
 
 ---
 
@@ -310,8 +311,8 @@ unicastQueue.destroy();  // shutdown 时 Hazelcast 已关闭，抛异常导致�
 ### 7.3 线程安全
 
 - [ ] Virtual Thread 上有没有 ThreadLocal？
-- [ ] shutdown hook 是自己注册还是框架自动？
-- [ ] Hazelcast destroy 有没有 try-catch？
+- [ ] shutdown hook 是自己注册的（JmqttBroker 用 Virtual Thread hook）吗？
+- [ ] Ignite 缓存读写、cursor.close()、CLUSTER.close() 有没有 try-catch？
 - [ ] AtomicBoolean/CAS 单例关闭标志是否防止了并发调用？
 
 ### 7.4 资源管理

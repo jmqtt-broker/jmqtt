@@ -123,8 +123,8 @@ public class SomeCtrl {
 
 | 级别 | 使用场景 | 示例 |
 |------|----------|------|
-| `error` | 系统错误、必须人工介入 | 数据库连接失败、Hazelcast 节点异常 |
-| `warn` | 业务异常但可自愈 | 消息过期丢弃、Hazelcast 操作返回 null |
+| `error` | 系统错误、必须人工介入 | 集群启动失败、Ignite 节点异常 |
+| `warn` | 业务异常但可自愈 | 消息过期丢弃、Ignite 缓存操作返回 null |
 | `info` | 关键业务状态变更 | 客户端连接/断开、定时任务创建/完成 |
 | `debug` | 调试信息、高频路径 | 每次 PUBLISH 的 topic/qos、Timer dispatch 内部 |
 
@@ -192,15 +192,16 @@ try {
 throw new RuntimeException("db failed");
 ```
 
-### 4.3 Hazelcast 分布式操作
+### 4.3 Ignite 分布式操作
 
-**所有 Hazelcast 分布式对象操作必须 try-catch**：
+**所有 Ignite 缓存读写必须 try-catch 降级**，集群关闭 / 节点离开期间会抛 `CacheInvalidStateException` 等：
 
 ```java
 try {
-    unicastQueue.destroy();
-} catch (Exception ignored) {
-    // HazelcastInstanceNotActiveException 在 shutdown 时可能出现，忽略
+    return sessionCache.get(clientId);
+} catch (Exception e) {
+    log.debug("getSession from cluster cache failed, clientId={}", clientId, e);
+    return null;
 }
 ```
 

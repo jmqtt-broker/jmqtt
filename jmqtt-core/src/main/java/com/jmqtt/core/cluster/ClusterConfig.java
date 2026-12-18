@@ -26,7 +26,20 @@ public class ClusterConfig {
 
     private String localAddress;
 
+    /**
+     * Discovery 端口（节点发现、加入、故障检测）
+     */
     private Integer port = 5701;
+
+    /**
+     * Communication 端口（缓存 rebalance、跨节点消息、分布式操作）。
+     * 不配置时兼容旧行为：自动取 discovery 端口 + 1。
+     */
+    private Integer communicationPort;
+
+    public Integer getCommunicationPort() {
+        return communicationPort != null ? communicationPort : port + 1;
+    }
 
     private List<String> seedNodes;
 

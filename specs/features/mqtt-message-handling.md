@@ -286,7 +286,7 @@ if (message.validity() && message.alive() > 0) {
 
 - [ ] CAS acquire/release 是否有竞态窗口（非原子 get + decrement）？
 - [ ] waitQueue consumer 的 waiting 标志在所有退出路径都重置了吗？
-- [ ] Hazelcast destroy 是否有 try-catch？
+- [ ] Ignite 缓存读写是否有 try-catch（关闭/节点离开期间抛异常）？
 
 ### 5.4 幂等完整性
 

@@ -59,7 +59,10 @@ jmqtt:
   cluster:
     cluster-name: "JMQTT-CLUSTER"
 #    local-address: 192.168.11.36
+    # 集群发现端口（节点发现/加入/故障检测）
     port: 5705
+    # 集群通信端口（缓存同步/跨节点消息/分布式操作），不配则默认 port + 1
+    communication-port: 5706
     seed-nodes: [ "127.0.0.1:5701" ]
   dataSource:
     # 禁用本地数据库。如果用户配置了数据源，可以使用用户的数据源

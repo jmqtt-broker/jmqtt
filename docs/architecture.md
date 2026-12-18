@@ -1,15 +1,16 @@
-﻿# JMQTT 架构设计文档
+# JMQTT 架构设计文档
 
-> 版本：v1.4 | 最后更新：2026-12-02
+> 版本：v2.0 | 最后更新：2026-12-18
 
 ## 1. 系统定位
 
-**JMQTT** 是一个去中心化分布式 MQTT Broker，采用 Java 21 + Netty + Hazelcast 构建。
+**JMQTT** 是一个去中心化分布式 MQTT Broker，采用 Java 21 + Netty + Apache Ignite 构建。
 
 - **协议支持**：MQTT 3.1、MQTT 3.1.1、MQTT 5.0 三版本统一接入，按协议等级分流处理
 - **传输层**：TCP / WebSocket / SSL-TCP / SSL-WebSocket / **QUIC**（RFC 9220，基于 Netty quiche，强制 TLS 1.3），五端口独立监听
-- **集群模式**：基于 Hazelcast，支持多节点消息转发、会话同步（Session 通过 IMap EntryListener 自动跨节点传播，无需手动 broadcast）
-- **持久化**：内置 H2 文件数据库（MyBatis-Plus），会话/消息/订阅可持久化；每个节点独立 H2，集群 EntryListener 保证各节点 session 数据一致性
+- **集群模式**：基于 Apache Ignite 2.18，8 个分布式缓存统一承载会话/订阅/消息/用户/配置；订阅通过 ContinuousQuery 跨节点同步，跨节点消息通过 `ignite.message()` 广播/单播
+- **持久化**：Ignite 原生持久化，按 hot / warm / cold 数据区分层；retain/will/offlineMsg 等需持久化的数据放 cold 区并配 backups=1，订阅等会话级瞬态数据放非持久化区
+- **模块结构**：4 个子模块——`jmqtt-core`（Broker 主体，零 Spring）、`jmqtt-springboot-starter`（自动装配 + Web API）、`jmqtt-springboot-server`（Spring Boot 入口）、`jmqtt-test`（测试客户端）；双入口 `JmqttBroker.main()` / `JmqttApplication`
 
 ---
 
@@ -81,9 +82,9 @@
            ┌───────────────────┼───────────────────┐
            ▼                   ▼                   ▼
 ┌──────────────────┐ ┌──────────────────┐ ┌──────────────────┐
-│   在线客户端      │ │    离线消息      │ │   集群转发        │
-│  直接发送         │ │  H2 持久化       │ │  Hazelcast Queue │
-└──────────────────┘ └──────────────────┘ └──────────────────┘
+│   在线客户端      │ │    离线消息      │ │   集群转发          │
+│  直接发送         │ │  Ignite 缓存     │ │  Ignite messaging │
+└──────────────────┘ └──────────────────┘ └────────────────────┘
 ```
 
 ---
@@ -93,33 +94,38 @@
 ### 3.1 模块依赖关系
 
 ```
-jmqtt-core (唯一子模块)
-├── cluster/         ← Hazelcast 集群通信 (依赖 mqtt 包的 DTO)
-├── common/          ← 通用常量、线程工厂、CacheHelper
-├── config/          ← YAML 配置加载
-├── exception/       ← 自定义异常
-├── netty/           ← 网络层 (TCP/WS/SSL)
-│   ├── session/     ← ClientSession, ClientManager
-│   ├── coder/       ← WebSocket 编解码
-│   ├── config/      ← NettyConfig, TLS
-│   ├── event/       ← ChannelEvent 事件模型
-│   └── helper/      ← ChannelUtil, ChannelHelper
-└── mqtt/            ← ⭐ 核心协议层
-    ├── auth/        ← JmqttAuth 接口 + SCRAM 子模块（scram/）
-    ├── config/      ← BrokerConfig
-    ├── control/     ← 报文处理 Ctrl 组
-    │   ├── handler/     ← 版本差异化 Handler
-    │   ├── dispatcher/  ← MessageDispatcher
-    │   └── resend/      ← 重连补发服务
-    ├── helper/      ← Reason, MessageUtil, ReceiveMaximumManager
-    ├── model/       ← Message, Subscription, SubscriptionOption
-    ├── store/       ← 存储层
-    │   └── persist/     ← MyBatis-Plus 持久化
-    ├── subscribe/   ← 主题树匹配
-    └── timer/       ← 定时调度（Netty 时间轮）
+jmqtt/ (4 个子模块)
+├── jmqtt-core/              ← Broker 主体（零 Spring）
+│   ├── cluster/             ← Ignite 集群（8 缓存 + ContinuousQuery + messaging）
+│   │   ├── JmqttCluster / ClusterConfig / ClusterMessageDispatcher
+│   │   ├── ClusterUserStore     ← SCRAM 用户缓存
+│   │   ├── Slf4jIgniteLogger    ← Ignite 日志桥接
+│   │   └── handler/             ← 集群消息处理器
+│   ├── common/              ← 通用常量、线程工厂、CacheHelper
+│   ├── config/              ← YAML 配置加载 + ConfigSync
+│   ├── exception/           ← 自定义异常
+│   ├── netty/               ← 网络层 (TCP/WS/SSL/QUIC)
+│   │   ├── NettyServer / QuicServer
+│   │   ├── session/         ← ClientSession, ClientManager
+│   │   ├── coder/           ← WebSocket 编解码
+│   │   ├── config/          ← NettyConfig, TLS
+│   │   ├── event/           ← ChannelEvent 事件模型
+│   │   └── helper/          ← ChannelUtil, ChannelHelper
+│   └── mqtt/                ← ⭐ 核心协议层
+│       ├── auth/            ← JmqttAuth 接口 + SCRAM 子模块（scram/）
+│       ├── config/          ← BrokerConfig
+│       ├── control/         ← 报文处理 Ctrl 组 + handler + dispatcher
+│       ├── helper/          ← Reason, MessageUtil, ReceiveMaximumManager, TopicAliasManager
+│       ├── model/           ← Message, Subscription, SubscriptionOption
+│       ├── store/           ← 存储层（SessionStore / MessageStore，基于 IgniteCache）
+│       ├── subscribe/       ← 主题树匹配
+│       └── timer/           ← 定时调度（Netty 时间轮）
+├── jmqtt-springboot-starter/ ← 自动装配 + Web 管理端 API
+├── jmqtt-springboot-server/  ← Spring Boot 启动入口（JmqttApplication）
+└── jmqtt-test/               ← 测试客户端（SCRAM / QUIC 演示）
 ```
 
-**依赖方向**：`netty → mqtt ← cluster`，三层通过 `JmqttContext` 静态上下文桥接。
+**依赖方向**：`netty → mqtt ← cluster`，三层通过 `JmqttContext` 静态上下文桥接；starter / server 依赖 core。
 
 ### 3.2 核心类职责表
 
@@ -129,56 +135,54 @@ jmqtt-core (唯一子模块)
 | `JmqttContext` | 静态上下文门面，持有 broker/config/store/dispatcher 等全局引用 | 单例（与 Broker 同生命周期） |
 | `NettyServer` | 五端口 Netty 服务启动（TCP/WS/SSL-TCP/SSL-WS/QUIC） | 单例 |
 | `QuicServer` | QUIC 传输层独立服务器（UDP DatagramChannel + quiche） | 单例（NettyServer 内部持有） |
-| `BaseCtrl` | MQTT 报文处理基类，按版本分发 handler | 10 个实例（每种报文类型一个） |
+| `BaseCtrl` | MQTT 报文处理基类，按版本分发 handler | 11 个实例（每种报文类型一个，含 AuthCtrl） |
 | `MessageDispatcher` | 异步批量消息分发器 | 单例 |
-| `RetainDispatcher` | 保留消息异步处理器（双队列：存储/广播 + 查询下发，各自独立线程） | 单例（静态） |
 | `ReceiveMaximumManager` | MQTT 5 出站/入站配额管理 | 静态方法调用，内部按 clientId 维护 Quota |
 | `DefaultSubscriptionTreeMatcher` | 主题树订阅匹配 | 单例 |
-| `LocalSessionStore` | 会话/订阅/QoS 消息缓存（内存 + H2） | 单例 |
-| `LocalMessageStore` | 遗嘱/保留消息（异步批量 H2 持久化） | 单例 |
-| `ScheduleTaskScheduler` | 定时任务调度器（HashedWheelTimer + **异步批量 flush 持久化**，take + drainTo + poll 两阶段批量 + `DB.batchOperate`） | 单例 |
+| `LocalSessionStore` | 会话/订阅/QoS 消息缓存（本地 ConcurrentHashMap + IgniteCache） | 单例 |
+| `LocalMessageStore` | 遗嘱/保留消息（直接读写 IgniteCache） | 单例 |
+| `ScheduleTaskScheduler` | 定时任务调度器（HashedWheelTimer + Ignite `jmqtt-schedule-task` 缓存） | 单例 |
 | `TopicAliasManager` | TopicAlias 双向映射（上行 Client→Broker + 下行 Broker→Client，各自独立 Map + 轮询分配） | 静态工具类 |
-| `JmqttCluster` | Hazelcast 集群管理 | 静态工具类 |
-| `ClusterMessageDispatcher` | 集群消息收发 | 单例 |
-| `RetainBatchMessageHandler` | 集群 RETAIN_BATCH 事件处理器 | 单例（Dispatcher 注册） |
+| `JmqttCluster` | Ignite 集群管理（启停、8 缓存、ContinuousQuery、baseline、节点离开清理） | 静态工具类 |
+| `ClusterMessageDispatcher` | 集群消息收发（`ignite.message()` 广播/单播） | 单例 |
+| `ClusterUserStore` | SCRAM 用户凭证缓存（`jmqtt-user`） | 静态工具类 |
+| `ConfigSync` | 集群统一配置（`jmqtt-global-broker-config`） | 静态工具类 |
+| `PublishMessageHandler` | 集群跨节点 PUBLISH 处理器 | 单例（Dispatcher 注册） |
 
 ---
 
 ## 4. 启动流程
 
 ```
-main()
+main()  [JmqttBroker.main() 或 Spring Boot JmqttApplication]
   │
   ▼
-JmqttBroker.start()
+JmqttBroker.start() → new JmqttBroker(config) → broker.startup()
   │
-  ├── 1. 加载 jmqtt.yml → JmqttConfig (broker + netty + cluster)
+  ├── 构造期：
+  │   ├── 加载 jmqtt.yml → JmqttConfig (broker + netty + cluster)
+  │   ├── DefaultSubscriptionTreeMatcher ← 空树
+  │   ├── LocalSessionStore / LocalMessageStore ← 内存缓存初始化
+  │   ├── DefaultJmqttAuth ← 用户名密码认证 + SCRAM-SHA-1/256/512（见 §17）
+  │   ├── MessageDispatcher ← LinkedBlockingQueue + VirtualThread Executor
+  │   ├── 注册 11 个 Ctrl → JmqttContext.registerCtrl(MqttMessageType, ctrl)
+  │   └── NettyServer ← 持网络配置
   │
-  ├── 2. 初始化 Store
-  │      ├── LocalDB.startDB()  ← H2 数据库启动，加载 sql/jmqtt_local.sql
-  │      ├── LocalSessionStore  ← 内存缓存初始化
-  │      └── LocalMessageStore  ← 遗嘱/保留消息缓存
-  │
-  ├── 3. 初始化主题匹配器
-  │      └── DefaultSubscriptionTreeMatcher ← 空树
-  │
-  ├── 4. 初始化认证
-  │      └── DefaultJmqttAuth ← 用户名密码认证 + SCRAM-SHA-1/256/512 增强认证（见 §17）
-  │
-  ├── 5. 初始化消息分发器
-  │      └── MessageDispatcher ← LinkedBlockingQueue + VirtualThread Executor
-  │
-  ├── 6. 初始化定时任务
-  │      └── TimerUtil.start() → ScheduleTaskScheduler.start() → reload()
-  │
-  ├── 7. 初始化集群（可选）
-  │      └── JmqttCluster.start() → Hazelcast.newHazelcastInstance()
-  │
-  ├── 8. 注册 Ctrl
-  │      └── 10 个 BaseCtrl 子类 → JmqttContext.registerCtrl(MqttMessageType, ctrl)
-  │
-  └── 9. 启动 Netty 服务
-         └── NettyServer.start() → TCP(1883) / WS(1884) / SSL(8883) / SSL-WS(8884) / QUIC(14567, 可选)
+  └── startup()：
+      ├── 1. JmqttCluster.start() → Ignition.start(cfg)（Ignite 嵌入式节点）
+      │      ├── TcpDiscoverySpi（发现端口 port）+ TcpCommunicationSpi（通信端口 communicationPort）
+      │      ├── DataStorageConfiguration（hot/warm/cold/volatile_ region）
+      │      ├── 激活集群 + 手动 setBaselineTopology(在线节点)
+      │      ├── ClusterUserStore.init() → jmqtt-user
+      │      ├── getOrCreateCache × 8（session/subscription/索引×2/retain/will/offlineMsg/scheduleTask）
+      │      ├── syncSubscriptionTreeFromCache() → 全量装载订阅树
+      │      ├── registerSubscriptionCacheListener() → ContinuousQuery
+      │      └── ClusterMessageDispatcher.start() → ignite.message() 收发
+      ├── 2. jmqttAuth.onClusterReady() → seed 默认用户
+      ├── 3. ConfigSync.syncGlobalConfig() → 集群统一配置
+      ├── 4. MessageDispatcher.start()
+      ├── 5. TimerUtil.start() → ScheduleTaskScheduler.start()
+      └── 6. NettyServer.start() → TCP(1883) / WS(1884) / SSL(8883) / SSL-WS(8884) / QUIC(14567, 可选)
 ```
 
 ---
@@ -345,10 +349,10 @@ while (true) {
 
 ### 7.1 设计
 
-- **底层**：Netty `HashedWheelTimer`（tick=150ms, wheelSize=512）
-- **持久化**：schedule_task 表（timerId 主键，expireAt 过期时间，data 业务数据，cycle 周期标志）
-- **任务恢复**：Broker 启动时从 DB 加载未过期任务重新入时间轮
-- **异步批量 flush**：新增独立 flush 线程（take + drainTo + poll 两阶段批量 + `DB.batchOperate`），`create()` 立即注册时间轮 + offer flush 队列，flush 线程异步批量落盘
+- **底层**：Netty `HashedWheelTimer`（tick=150ms, wheelSize=512，线程用 Virtual Thread）
+- **持久化**：Ignite 缓存 `jmqtt-schedule-task`（REPLICATED / cold / TRANSACTIONAL），由 `LocalDBScheduleTaskStorage` 读写，key=timerId
+- **任务恢复**：Broker 启动时 `storage.loadAll()` 加载未过期任务重新入时间轮
+- **同步写入**：`create()` 直接 `storage.save()` 写 Ignite 缓存 + 注册时间轮，无异步 flush 线程
 
 ### 7.2 API
 
@@ -374,18 +378,13 @@ TimerUtil.exists("session:expire:client123");
 | **DELAY_PUB** | **延迟发布**（`$delayed/{sec}/{realTopic}`） | JSON 序列化完整 Message → 触发时反序列化 → `MessageDispatcher` 正常分发 |
 | HEALTH_CHECK | Broker 健康检查（周期） | 自注册 + 周期性打日志 |
 
-### 7.4 ScheduleTaskScheduler 异步批量 flush
+### 7.4 ScheduleTaskScheduler 核心流程
 
-| 参数 | 值 | 说明 |
-|------|-----|------|
-| `FLUSH_BATCH_SIZE` | 100 | 单批批量大小 |
-| `FLUSH_QUEUE_CAPACITY` | 16384 | 缓冲队列容量 |
-| `FLUSH_BATCH_WINDOW_MS` | 10ms | 第二批等待窗口 |
-| 降级 | `offer()` 失败 → 同步 `storage.save()` | 保证任务不丢失 |
-| 自愈 | catch-all + 自动重启 flushThread | 同 LocalSessionStore flush 模式 |
-| 优雅关闭 | `stop()` → interrupt flushThread → drain 残留 → 最后一次 `flushBatch` | `stop()` 阻塞直到 flush 完成 |
-
-**核心流程**：`create()` → 构造 ScheduleTask → `scheduler.schedule()` 立即注册时间轮（微秒级，内存操作） → `flushQueue.offer(task)`。这样时间轮到点能正常 dispatch，DB flush 不影响定时器精度；重启时 `reload()` 从 DB 补回。
+- `create()` → 构造 ScheduleTask → `storage.save(task)`（写 Ignite `jmqtt-schedule-task`）→ `schedule()` 注册时间轮。
+- `cancel()` → 取消 Timeout + `storage.remove()`；`reschedule()` → 更新 expireAt + 重新注册。
+- 周期任务触发后更新 `expireAt` 并重新 schedule；一次性任务执行后从缓存删除。
+- 所有任务存在 `Map<String, Timeout> timeouts` 中，`stop()` 时 `wheelTimer.stop()` + 清空。
+- `dispatchTask()` 按 `TimerType` 查 `TaskHandler` 分发，try-catch 保证时间轮线程不崩。
 
 ### 7.5 延迟发布（`$delay`）
 
@@ -428,19 +427,21 @@ QoS 2: PUBLISH → cache + PUBREC → PUBREL → PUBCOMP → handlePostAck → �
 
 这样无论客户端发什么 QoS 的延迟消息，都能拿到完整协议回复，Broker 在回复确认后才决定创建定时器还是直接分发。
 
-### 7.6 表结构
+### 7.6 ScheduleTask 结构（Ignite 缓存 value）
 
-```sql
-CREATE TABLE schedule_task (
-    timer_id   VARCHAR(255) PRIMARY KEY,
-    type       VARCHAR(32) NOT NULL,       -- TimerType.name()
-    expire_at  BIGINT NOT NULL,            -- 过期时间戳（秒）
-    expire     BIGINT NOT NULL,            -- 过期间隔（秒），用于周期任务
-    data       TEXT,                        -- 业务数据（JSON 或纯字符串）
-    cycle      TINYINT DEFAULT 0,           -- 0=一次性, 1=周期
-    exec       TINYINT DEFAULT 0            -- reload 时已过期任务处理: 0=丢弃, 1=立即执行
-);
+```java
+class ScheduleTask {
+    String timerId;     // key，唯一标识
+    String type;        // TimerType.name()
+    Long   expireAt;    // 过期时间戳（秒）
+    Long   expire;      // 过期间隔（秒），周期任务用
+    String data;        // 业务数据（JSON 或纯字符串）
+    Integer cycle;      // 0=一次性, 1=周期
+    Integer exec;       // reload 时已过期任务处理: 0=丢弃, 1=立即执行
+}
 ```
+
+存放于 Ignite 缓存 `jmqtt-schedule-task`（REPLICATED / cold / TRANSACTIONAL），集群内所有节点共享。历史 DDL `sql/jmqtt_local.sql` 中的 `schedule_task` 表仅作参考，运行时不再使用。
 
 ---
 
@@ -448,614 +449,191 @@ CREATE TABLE schedule_task (
 
 ### 8.1 架构
 
+JMQTT 集群基于 Apache Ignite 2.18 嵌入式节点实现。每个 Broker 进程即一个 Ignite Server 节点，集群状态完全由分布式缓存承载：
+
 ```
-┌───────────────────────┐     Hazelcast Queue      ┌───────────────────────┐
-│       Node A           │◄──────────────────────► │       Node B           │
-│  ┌─────────────────┐  │   ClusterMessage 收发    │  ┌─────────────────┐  │
-│  │ ClusterMessage  │  │                          │  │ ClusterMessage  │  │
-│  │  Dispatcher     │  │                          │  │  Dispatcher     │  │
-│  └────────┬────────┘  │                          │  └────────┬────────┘  │
-│           │            │                          │           │            │
-│  ┌────────┴────────┐  │                          │  ┌────────┴────────┐  │
-│  │  MessageHandler │  │  Publish / Retain        │  │  MessageHandler │  │
-│  │  RetainHandler  │  │  (共 2 个)               │  │  RetainHandler  │  │
-│  └─────────────────┘  │                          │  └─────────────────┘  │
-│                        │                          │                        │
-│  ┌────────────────────┴────────────────────┐    │  ┌────────────────────┴────────────────────┐
-│  │           Hazelcast IMap (4 张表)         │◄──┼──┤           Hazelcast IMap (4 张表)         │
-│  │                                          │    │  │                                          │
-│  │  sessionMap           key=clientId       │    │  │  sessionMap           key=clientId       │
-│  │  subscriptionMap      key=clientId:topic │    │  │  subscriptionMap      key=clientId:topic │
-│  │  subscriptionIndexMap key=clientId       │    │  │  subscriptionIndexMap key=clientId       │
-│  │  subscriptionBrokerIndexMap key=brokerId │    │  │  subscriptionBrokerIndexMap key=brokerId │
-│  │                                          │    │  │                                          │
-│  │  EntryListener × 2 (Session + Sub)       │    │  │  EntryListener × 2 (Session + Sub)       │
-│  └────────────────────┬────────────────────┘    │  └────────────────────┬────────────────────┘
-│           │ put/remove                            │           │ put/remove
-│  ┌────────┴────────┐                             │  ┌────────┴────────┐
-│  │  SessionEntry   │  自动跨节点事件              │  │  SubscriptionEntry│
-│  │  SubscriptionEntry│──(Hazelcast 分发)──────────┤─►│  Listener       │
-│  │  Listener       │                             │  └────────┬────────┘
-│  └────────┬────────┘                             │           │
-│           │                                      │           │
-│           ▼                                      │           ▼
-│  本地 H2 (3 个独立 flush 线程 + batchOperate)    │  本地 H2 (3 个独立 flush 线程 + batchOperate)
-└──────────────────────────────────────────────────┘  └──────────────────────────────────────────────────┘
+┌───────────────────────────┐                    ┌───────────────────────────┐
+│        Node A (Broker)     │                    │        Node B (Broker)     │
+│  ┌─────────────────────┐  │   ignite.message()  │  ┌─────────────────────┐  │
+│  │ ClusterMessage      │  │  ◄──────────────────►│  │ ClusterMessage      │  │
+│  │ Dispatcher          │  │  broadcast / unicast │  │ Dispatcher          │  │
+│  │ (VT Executor)       │  │                     │  │ (VT Executor)       │  │
+│  └──────────┬──────────┘  │                     │  └──────────┬──────────┘  │
+│             │             │                     │             │             │
+│  ┌──────────┴──────────┐  │                     │  ┌──────────┴──────────┐  │
+│  │ PublishMessage      │  │                     │  │ PublishMessage      │  │
+│  │ Handler             │  │                     │  │ Handler             │  │
+│  └─────────────────────┘  │                     │  └─────────────────────┘  │
+│                           │                     │                           │
+│  ┌───────────────────────────────────────┐     │  ┌───────────────────────────────────────┐
+│  │        IgniteCache（8+ 张）             │◄────┼──┤        IgniteCache（8+ 张）             │
+│  │  jmqtt-session          REPLICATED     │     │  │  jmqtt-session          REPLICATED     │
+│  │  jmqtt-subscription     REPLICATED     │     │  │  jmqtt-subscription     REPLICATED     │
+│  │  jmqtt-subscription-index             │     │  │  jmqtt-subscription-index             │
+│  │  jmqtt-subscription-broker-index      │     │  │  jmqtt-subscription-broker-index      │
+│  │  jmqtt-retain / will / offline-msg    │     │  │  jmqtt-retain / will / offline-msg    │
+│  │  jmqtt-schedule-task / user / config  │     │  │  jmqtt-schedule-task / user / config  │
+│  └───────────────────────────────────────┘     │  └───────────────────────────────────────┘
+│             │ 原生持久化（jmqtt-cold 区）         │             │ 原生持久化（jmqtt-cold 区）
+└───────────────────────────────────────────────┘  └───────────────────────────────────────────────┘
 ```
 
-**核心同步机制**：Session 和 Subscription 均通过 IMap EntryListener 自动跨节点同步，完全废弃手动 Topic 广播。Subscription 通过 2 张冗余索引 Map 实现 O(1) 聚合查询和 O(1) 成员清理。详见 §8.5 ~ §8.7。
+**三条同步路径**：
+1. **会话**：`sessionCache`（REPLICATED）put 即跨节点同步，`getSession` 本地 miss 时查 Ignite。
+2. **订阅**：写 `subscriptionCache` 触发 ContinuousQuery → 远端 localListener 更新本地订阅树；后启动节点启动时全量装载。
+3. **跨节点消息**：`ignite.message()` 在 topic 上广播/单播 `ClusterMessage`，目标节点 handler 分发。
+
+发现与通信各占一个端口：Discovery（`cluster.port`）+ Communication（`cluster.communicationPort`，默认 port+1）。节点通过 Discovery 端口加入集群后交换通信端口。
 
 ### 8.2 消息类型（ClusterMessage.EventType）
 
-| 类型 | 数据 Record | 说明 |
-|------|------------|------|
-| PUBLISH | ClusterMessageRecord | 跨节点 PUBLISH |
-| ~~SUBSCRIBE~~ | ~~ClusterMessageRecord~~ | ⚠️ **已废弃**，由 `jmqtt-subscription` IMap EntryListener 替代 |
-| ~~UNSUBSCRIBE~~ | ~~ClusterMessageRecord~~ | ⚠️ **已废弃**，由 `jmqtt-subscription` IMap EntryListener 替代 |
-| SESSION_CONNECT | ~~ClusterSessionRecord~~ | ⚠️ **已废弃**，由 IMap EntryListener 替代 |
-| SESSION_DISCONNECT | ~~ClusterSessionRecord~~ | ⚠️ **已废弃**，由 IMap EntryListener 替代 |
-| RETAIN | RetainMessageRecord | 保留消息跨节点单条同步（降级兜底） |
-| **RETAIN_BATCH** | **List\<RetainMessageRecord\>** | **保留消息跨节点批量同步（主路径，1 次 ITopic.publish 携带整个批次）** |
+当前只有一个事件类型：
+
+| 类型 | 数据 DTO | 说明 |
+|------|----------|------|
+| `MESSAGE_DISPATCH` | `ClusterMessageRecord`（message + subscription + retain） | 跨节点 PUBLISH 消息分发：消息发布节点把消息单播给订阅所在节点 |
+
+`ClusterMessage<T>` 封装 `eventType` + `brokerId`（发送节点）+ `payload`。`EventType` 历史上曾定义 SUBSCRIBE / UNSUBSCRIBE / SESSION_CONNECT / SESSION_DISCONNECT / RETAIN 等，现已全部移除——订阅/会话由缓存同步接管，retain/will 直接写 Ignite 缓存。
 
 ### 8.3 Handler 注册表
 
-每个 Node 启动时向 ClusterMessageDispatcher 注册 **3 个** Handler（Session 和 Subscription 均已由 IMap EntryListener 接管）：
-- `PublishMessageHandler`
-- `RetainMessageHandler`（单条兜底）
-- `RetainBatchMessageHandler`（主路径，批量处理 `List<RetainMessageRecord>`）
+`ClusterMessageDispatcher.registerHandler()` 只注册 **1 个** handler：
 
-### 8.4 Unicast 消费线程批量设计
+- `PublishMessageHandler`（`MESSAGE_DISPATCH`）：收到跨节点消息后，调用 `MessageDispatcher` 按订阅分发到本地客户端。
 
-#### 8.4.1 整体结构
+`handleMessage()` 过滤 `brokerId == localBrokerId`（自己的消息不处理），再交给 VT Executor 异步执行。
 
-```java
-private final ExecutorService clusterMessageExecutor = Executors.newSingleThreadExecutor();
-private volatile Thread pollThread;
-```
-
-- **pollThread**（虚拟线程）：负责从 Hazelcast `IQueue` 拉取 + 聚合批次
-- **clusterMessageExecutor**（单线程）：负责执行批次内的 Handler，**保证同一节点 unicast 消息严格顺序**
-
-> ⚠️ 必须单线程执行器，不能用 `newVirtualThreadPerTaskExecutor()`
-> 因为第一批/第二批是独立 submit，无界虚拟线程池可能导致乱序（MQTT 集群控制消息有顺序依赖）
-
-#### 8.4.2 核心流程（take + drainTo + poll(1s) 分裂批）
-
-```
-loop（pollThread）:
-  ① unicastQueue.take()
-     阻塞拿第一条，0 延迟启动，保证不丢消息
-
-  ② firstBatch.add(msg) + drainTo(15)
-     非阻塞捞队列已积压的，0 延迟
-     → firstBatch 最终 size：1~16
-
-  ③ submit(firstBatch) → clusterMessageExecutor
-     ✅ 第一批消息**立即提交处理**（0 延迟）
-     ⚠️ poll(1s) 在 submit 之后，完全不影响第一批！
-
-  ④ unicastQueue.poll(1000, MILLISECONDS)
-     带超时阻塞，触发第二批的"窗口"
-     - 队列还有消息？立即返回（0 延迟触发第二批）
-     - 队列空了？最多等 1s，有消息就触发，没就返回 null
-
-  ⑤ 第二批处理：
-     batch.add(next) + for 循环无参 poll() 捞剩余
-     → submit(batch) → clusterMessageExecutor
-     ⚠️ 第二批的 poll() 是无参非阻塞的，队空立即返回 null，不会卡死
-
-  → 回到 ①（take）
-```
-
-#### 8.4.3 三负载场景表现
-
-| 场景 | 延迟表现 | 批量行为 |
-|------|----------|----------|
-| **高负载**（队列积压 ≥16 条） | ✅ 0ms | take+drainTo 拿满 16 → poll(1s) 立即返回 → 第二批捞满 → 循环直到队列空，**瞬间拆多批满 16** |
-| **中负载**（每秒均匀 5-10 条） | ✅ ≤1s（自然触发） | take 拿第一条 → drainTo 捞 0 → poll(1s) 窗口内陆续到达的消息自然触发第二批，聚合 5~16 条 |
-| **低负载**（每秒仅 1 条） | ✅ 0ms（实际消息无延迟） | take 拿 1 条 → submit → poll(1s) 超时空转 → 循环回到 take。**1s 空转是消费者等待，不是消息延迟**（本来就没新消息要处理） |
-
-#### 8.4.4 设计巧思
-
-poll(1s) 放在**第一批 submit 之后**，这个位置是整个方案的核心：
-
-| poll 位置 | 效果 |
-|-----------|------|
-| 在 take 之前 | ❌ 消息到了先等 poll 超时，硬延迟 |
-| **submit 之后（本方案）** | ✅ 第一批 0 延迟处理；poll 窗口在第一批处理的同时去等第二批触发 |
-| poll 无超时 | ❌ 队列空了跳过第二批，失去聚合能力 |
-| **poll(1s) 带超时（本方案）** | ✅ 有消息立即返回（0 延迟触发）；没消息最多等 1s 就放弃（空转不影响） |
-
-#### 8.4.5 已修复的 Bug 清单
-
-| Bug | 位置 | 修复 |
-|-----|------|------|
-| forEach 内错误引用外层 `msg` 变量，导致所有消息用同一个 msg 处理 | 原 L79-82, L95-98 | 改为 lambda 参数 `m` |
-| handler 为 null 时 NPE | 原 L80, L96 | 加 `if (handler != null)` 判断 |
-| `catch(Throwable) → break` 导致整个消费者永久退出 | 原 L108-110 | 改为 `catch(Exception)` + `log.warn` + continue |
-| 执行器无界导致消息乱序 | 原 `newVirtualThreadPerTaskExecutor()` | 改为 `newSingleThreadExecutor()` |
-| stop() 未关闭线程池、未 interrupt poll 线程 | 原 stop() | 补全优雅关闭顺序 |
-
-#### 8.4.6 魔法数字
-
-| 常量 | 值 | 说明 |
-|------|-----|------|
-| BATCH_SIZE | 16 | 单批次最大消息数，平衡 batching 收益和内存占用 |
-| NEXT_BATCH_WAIT_MS | 1000 | 第二批触发窗口，中负载聚合用。1s 是经过验证的合理值——MQTT 集群消息对 1s 以内的延迟完全不敏感 |
-
-#### 8.4.7 Shutdown 顺序
-
-```
-stop() 执行顺序:
-  1. interrupt pollThread      ← 先停拉取，避免继续 submit
-  2. remove broadcast listener  ← 移除广播监听，避免重复处理
-  3. executor.shutdown() + awaitTermination(5s)  ← 等已提交的批次处理完
-  4. handlers.clear()          ← 最后清 handler，避免竞态
-  5. unicastQueue.destroy()    ← 销毁分布式队列（try-catch 兜底）
-```
-
-### 8.5 Session EntryListener 跨节点同步
-
-#### 8.5.1 设计动机
-
-| 问题 | 旧方案（手动 broadcast） | 新方案（IMap EntryListener） |
-|------|------------------------|------------------------------|
-| 3 节点 2000 client 重连风暴 | 2000 Topic 消息 × 2 节点 × VT 处理 = 4000 VT | Hazelcast 自动分发 EntryEvent，无额外 VT 开销 |
-| 循环写 IMap 风险 | 其他节点收到 broadcast 后再 storeSession → 又 IMap.put → 又 broadcast | EntryListener 收到事件后调 `storeSessionLocalOnlyAsync`（**不碰 IMap**），零循环 |
-| EntryListener 阻塞集群线程 | N/A | EntryListener 只做 `cache.put + queue.offer`（微秒级），Hazelcast 事件线程立即释放 |
-| H2 写放大（同步单条 upsert） | 同 IMap 问题 | 异步批量 flush：2000 条 H2 写 → 20 次 batch upsert（100条/批），SQL 量降 100× |
-| 队列满降级 | N/A | `offer()` 失败降级为同步 `storeSessionLocalOnly`，数据零丢失 |
-| flush 线程崩溃 | N/A | `flushLoop` catch-all 后自动 `startFlushThread()` 自愈 |
-| 代码侵入 | Mqtt_3_4_connect、DisconnectCtrl、TimerUtil 三处都要加 broadcast | 仅 JmqttCluster 内注册 EntryListener，业务代码零感知 |
-
-#### 8.5.2 storeSession 分层写入
-
-```
-storeSession(SessionState)   — broker-A 本地 CONNECT/DISCONNECT 场景（同步，必须立即落盘）:
-  [1] storeSessionLocalOnly(SessionState)
-      ├── sessionCache.put(clientId, state)     // 本地内存 cache
-      └── LocalSessionMapper.insertOrUpdate()   // 本地 H2 落盘 ✅ Web 管理端可查
-  [2] JmqttCluster.sessionMap.put(clientId, state)  // Hazelcast IMap（真相源）
-      └── Hazelcast 自动跨节点分发 EntryEvent
-
-storeSessionLocalOnlyAsync(SessionState)   — broker-B/C EntryListener 场景（异步，批量 flush）:
-  [1] sessionCache.put(clientId, state)         // 立即返回（微秒级）
-  [2] h2FlushQueue.offer(state)                 // 有界队列 (容量 8192)
-      └── offer 失败 → 降级 storeSessionLocalOnly() 同步写
-      └── flushThread (单线程守护) 消费:
-          两阶段批量: take() → drainTo(100) → poll(10ms) 等待窗口内更多消息
-          → DB.batchOperate(BATCH Executor + 单次 commit) { mapper.insertOrUpdate × N }
-          flush 超 100ms 打 warn 日志，失败降级单条重试
-```
-
-**flushLoop 三阶段批量消费模式**（与 ClusterMessageDispatcher 同构）：
+### 8.4 ClusterMessageDispatcher 收发
 
 ```java
-// Phase 1: 无限阻塞等第一条，零 CPU 空转
-SessionState first = h2FlushQueue.take();
-List<SessionState> batch = new ArrayList<>(H2_FLUSH_BATCH_SIZE);
-batch.add(first);
-// Phase 1 drain: 捞 take 到达前已积压的
-h2FlushQueue.drainTo(batch, H2_FLUSH_BATCH_SIZE - 1);
-
-// Phase 2: 短窗口等新消息积压（攒批关键）
-SessionState next = h2FlushQueue.poll(H2_BATCH_WINDOW_MS, MILLISECONDS);
-if (next != null) {
-    batch.add(next);
-    h2FlushQueue.drainTo(batch, H2_FLUSH_BATCH_SIZE - batch.size());
+// 广播给所有远端节点（forRemotes）
+public void broadcast(ClusterMessage<?> message) {
+    ignite.message(ignite.cluster().forRemotes())
+          .send(JmqttCluster.BROADCAST_TOPIC, message);
 }
-// Phase 3: 真正批量提交（BATCH Executor + 单次 commit）
-DB.batchOperate(sqlSession -> {
-    SessionMapper mapper = sqlSession.getMapper(SessionMapper.class);
-    for (SessionState state : batch) mapper.insertOrUpdate(buildPO(state));
-    return null;
+
+// 只广播给 keeper 角色节点
+public void broadcastToKeeper(ClusterMessage<?> message) {
+    ignite.message(ignite.cluster().forPredicate(n ->
+        "keeper".equals(n.attribute("jmqtt.role"))))
+          .send(JmqttCluster.KEEPER_BROADCAST_TOPIC, message);
+}
+
+// 单播给指定节点（按 consistentId 选，不用易变的 node id）
+public boolean unicast(ClusterNode target, ClusterMessage<?> message) {
+    ClusterGroup group = ignite.cluster().forPredicate(
+        n -> Objects.equals(target.consistentId(), n.consistentId()));
+    if (group.nodes().isEmpty()) return false;   // 拓扑未收敛
+    ignite.message(group).send(JmqttCluster.BROADCAST_TOPIC, message);
+    return true;
+}
+```
+
+**接收**：两个 topic 各注册 `localListen`，收到 `ClusterMessage` 后过滤自身 brokerId、查 handler、VT 异步执行。
+
+**unicast 重试**：`JmqttCluster.unicast()` 首次发送失败时重新读当前拓扑再发一次——常见失败原因是目标节点正在重启 / 拓扑视图未收敛，刷新后通常恢复。
+
+### 8.5 订阅跨节点同步（ContinuousQuery）
+
+#### 8.5.1 启动装载 + 变更监听
+
+`JmqttCluster.start()` 顺序执行两步，缺一不可：
+
+```
+syncSubscriptionTreeFromCache()          // 后加入节点全量装载
+  ├─ CLUSTER.cache("jmqtt-subscription").rebalance().get()  // 显式等 rebalance 完成
+  └─ subscriptionCache.query(new ScanQuery<>()) → matcher.subscribe(每条)
+
+registerSubscriptionCacheListener()     // 增量变更监听
+  └─ subscriptionCache.query(continuousQuery) → subQueryCursor（必须持有引用）
+```
+
+#### 8.5.2 ContinuousQuery 三个关键点
+
+```java
+ContinuousQuery<String, Subscription> q = new ContinuousQuery<>();
+
+// ① remoteFilter 必须用 brokerId 快照：filter 在事件发生的节点执行，
+//    调 localNode().id() 拿到的是远端自己的 id，无法排除自身事件。
+final String selfBrokerId = localBrokerId;
+q.setRemoteFilter((CacheEntryEventSerializableFilter<String, Subscription>) event -> {
+    Subscription s = event.getValue() != null ? event.getValue() : event.getOldValue();
+    return s == null || selfBrokerId == null || !selfBrokerId.equals(s.getBrokerId());
 });
+
+// ② localListener 只更新本地订阅树，绝不写 subscriptionCache（避免自触发循环）
+q.setLocalListener(events -> { /* CREATED/UPDATED → matcher.subscribe；REMOVED → matcher.unSubscribe */ });
+
+// ③ 必须调用 query() 注册，并持有 cursor 引用；否则 listener 永不触发 / 被 GC 释放
+subQueryCursor = subscriptionCache.query(q);
 ```
 
-#### 8.5.3 SessionEntryListener 事件处理
+**去重**：`subEventDedup` 按 key 做 1 秒窗口去重，避免同一订阅短时间内重复事件。
 
-```java
-static class SessionEntryListener extends EntryAdapter<String, SessionState> {
+#### 8.5.3 订阅缓存配置
 
-    // IMap.put (首次) 或 IMap.replace (状态更新) 触发
-    @Override
-    public void entryAdded(EntryEvent<String, SessionState> event) {
-        handleRemoteSession(event);
-    }
+| 缓存 | 模式 | region | rebalance |
+|------|------|--------|-----------|
+| `jmqtt-subscription` | REPLICATED | jmqtt-cold（可配 non-persistent） | SYNC |
+| `jmqtt-subscription-index` | REPLICATED | jmqtt-cold | SYNC |
+| `jmqtt-subscription-broker-index` | REPLICATED | jmqtt-cold | SYNC |
 
-    @Override
-    public void entryUpdated(EntryEvent<String, SessionState> event) {
-        handleRemoteSession(event);
-    }
+> ⚠️ **订阅不能放持久化区**：原生持久化下 REPLICATED 缓存启动时优先从节点本地磁盘恢复旧分区，后启动节点会扫到 stale 订阅而非在线节点真实数据，导致路由错乱。订阅属会话级瞬态数据，应放非持久化区，靠 rebalance 从在线节点同步。当前 0.0.2 分支配置仍是 cold 区，迁移时应改为非持久化区。
 
-    // IMap.remove 触发 (cleanStart=true 或 TTL 过期)
-    @Override
-    public void entryRemoved(EntryEvent<String, SessionState> event) {
-        handleRemoteSessionRemoved(event);
-    }
+三张缓存的关系：
+- `jmqtt-subscription`：key=`clientId:topic`，value=Subscription（主数据）
+- `jmqtt-subscription-index`：key=clientId，value=Set\<topic\>（正向索引，O(1) 查某客户端全部订阅）
+- `jmqtt-subscription-broker-index`：key=brokerId，value=Set\<clientId\>（反向索引，节点离开时 O(1) 清理）
 
-    private void handleRemoteSession(EntryEvent<String, SessionState> event) {
-        String clientId = event.getKey();
-        SessionState state = event.getValue();
-        // ⚠️ 过滤：本节点自己写的 IMap 事件跳过，避免自触发循环
-        if (JmqttContext.currentNodeName().equals(state.getBrokerId())) return;
-        // 非本节点：写本地 cache + 入 H2 flush 队列（不碰 IMap，不阻塞 Hazelcast 事件线程）
-        JmqttContext.getSessionStore().storeSessionLocalOnlyAsync(state);
-        // ONLINE 状态：踢掉本地同 clientId 的旧连接（Hazelcast 客户端重连场景）
-        if (state.getState() == SessionState.StateEnum.ONLINE) {
-            ClientManager.closeClientOnThisNode(clientId);
-        }
-    }
+### 8.6 节点加入/离开
 
-    private void handleRemoteSessionRemoved(EntryEvent<String, SessionState> event) {
-        String clientId = event.getKey();
-        // 远端 clearSession 后，本地 ClientManager 也清掉
-        ClientManager.removeClientOnThisNode(clientId);
-    }
-}
+**加入**：Ignite DiscoveryEvent（`EVT_NODE_JOINED`）→ `memberMap` 记录节点。
+
+**离开/失败**：`EVT_NODE_LEFT` / `EVT_NODE_FAILED` → 清理该节点的所有会话和订阅：
+```
+cleanupSessionsOfNode(brokerId):
+    sessionCache.query(ScanQuery(brokerId 过滤)) → 逐个 remove
+
+cleanupSubscriptionsOfNode(brokerId):
+    subscriptionBrokerIndexCache.getAndRemove(brokerId) → clientIds
+    for clientId: subscriptionIndexCache.getAndRemove(clientId) → topics
+    for topic: subscriptionCache.remove("clientId:topic")
 ```
 
-#### 8.5.4 IMap 配置
+`findNode(brokerId)` 每次从当前拓扑 `CLUSTER.cluster().nodes()` 按 `consistentId` 实时匹配，不用 `memberMap` 缓存——避免启停/事件乱序时拿到已失效的旧节点对象。
 
-| 配置项 | 值 | 说明 |
-|--------|-----|------|
-| name | `jmqtt:session` | session IMap 名称 |
-| TTL | 86400s (24h) | 防止异常断开后 session 永久残留 |
-| MaxIdle | 未设置 | 由应用层 store/remove 精确控制，不依赖 Hazelcast idle 清理 |
-| 序列化 | Kryo (KryoSerializer) | SessionState 需实现 Kryo 序列化 |
-| 成员离开清理 | `Predicates.equal("brokerId", brokerId).removeAll()` | 分片并行过滤，O(匹配数) 删除，无需全量遍历 |
+### 8.7 baseline topology 与持久化
 
-#### 8.5.5 集群 Session 生命周期完整流程
+开启 Ignite 原生持久化后，只有 baseline 内的节点持有分区。`JmqttCluster.createIgnite()` 在集群激活后：
 
 ```
-Client 连接 broker-A (CONNECT cleanStart=false):
-  ① broker-A storeSessionLocalOnly → cache A + H2 A (同步，立即落盘)
-  ② broker-A sessionMap.put(clientId, ONLINE) → Hazelcast 分发
-
-Broker-B EntryListener.entryAdded:
-  ③ broker-B handleRemoteSession: brokerId != localNode → storeSessionLocalOnlyAsync
-  ④ → cache B 立即写入 + h2FlushQueue.offer(state) 入队
-  ⑤ flushThread 批量消费 → H2 B batch upsert（IMap 不写，无循环）
-  ⑥ 若 sessionCache B 中已有同 clientId 的旧连接 → closeClientOnThisNode
-
-Client 断开 broker-A (DISCONNECT):
-  ⑦ broker-A storeSessionLocalOnly → cache A + H2 A (OFFLINE)
-  ⑧ broker-A sessionMap.put(clientId, OFFLINE) → Hazelcast 分发
-
-Broker-B EntryListener.entryUpdated:
-  ⑨ broker-B handleRemoteSession → storeSessionLocalOnlyAsync → cache B + 入队
-  ⑩ flushThread 批量消费 → H2 B (OFFLINE)
-
-Client 在 broker-A 上 Session Expire (cleanStart=true):
-  ⑪ broker-A clearSession(clientId, true)
-  ⑫ → sessionCache.remove(clientId) + H2 delete
-  ⑬ → sessionMap.remove(clientId) → Hazelcast 分发 EntryRemoved
-
-Broker-B EntryListener.entryRemoved:
-  ⑭ broker-B handleRemoteSessionRemoved → ClientManager.removeClientOnThisNode
-  ⑮ → 本地清理完毕
+currentBaseline = CLUSTER.cluster().currentBaselineTopology()
+onlineNodes    = CLUSTER.cluster().nodes()
+if (baselineIds != onlineIds) CLUSTER.cluster().setBaselineTopology(onlineNodes)
 ```
 
-### 8.6 Subscription EntryListener 跨节点同步
+- 手动 setBaselineTopology 与 auto-adjust 互斥，**不能同时开启**（否则 `BaselineAdjustForbiddenException`）。
+- 清理 baseline 中残留的离线节点，避免 PARTITIONED 缓存访问抛 `all partition owners have left the grid`。
+- `retain` / `will` / `offlineMsg` 等 PARTITIONED 缓存配 `backups=1`。
+- 数据区在 `BrokerConfig.ignite` 配置：hot（非持久化）/ warm / cold（持久化）/ volatile_；通过 `DataRegionConfiguration` 注入。
 
-#### 8.6.1 设计动机
+### 8.8 序列化红线
 
-与 Session 同步改造**完全一致**的架构思路，解决订阅场景下的两个核心问题：
+集群内传输的 DTO（`ClusterMessage`、`ClusterMessageRecord`、`Message`、`Subscription`、`SessionState`、`ScheduleTask`）依赖 Ignite BinaryMarshaller 反射读写字段：
 
-| 问题 | 旧方案（手动 broadcast） | 新方案（IMap EntryListener） |
-|------|------------------------|------------------------------|
-| 3 节点 2000 client × 5 topic 重连 | 10000 Topic 消息 × 2 节点 × VT = 20000 VT 风暴 | Hazelcast 自动分发 EntryEvent，无额外 VT |
-| 循环写 IMap 风险 | 其他节点收到 broadcast 后再 storeSubscription → 又 broadcast | EntryListener 调 `storeSubscriptionLocalOnlyAsync`（不碰 IMap） |
-| EntryListener 阻塞集群线程 | N/A | EntryListener 只做 matcher.subscribe + queue.offer（微秒级） |
-| H2 写放大 | 每条订阅同步单条 upsert → 10000 次 SQL | 异步批量 flush：10000 条 → ~50 次 batch upsert（200条/批），SQL 降 200× |
-| brokerId 归属校验 | SubscriptionDO 存 brokerId，远端节点无法自动判断归属 | subscriptionMap 的 entryRemoved 事件里 brokerId == event.getOldValue().getBrokerId() 直接比对 |
+- ❌ **禁止用 Java `record`**：final 字段无法被反射 set，抛 `IllegalAccessException`，跨节点消息静默丢失。`ClusterMessageRecord` 曾有此问题，已改回普通 POJO（`@Getter @Setter @NoArgsConstructor @AllArgsConstructor`）。
+- ✅ 用普通 POJO + 无参构造器 + 可写字段。
+- `ClusterMessage<T>` 显式 `implements Serializable`。
 
-#### 8.6.2 写入分层（与 Session 同步风格一致）
+### 8.9 统一配置（ConfigSync）
 
-```
-客户端 SUBSCRIBE / UNSUBSCRIBE
-    │
-    ▼
-本节点 SubscribeCtrl / UnSubscribeCtrl
-    ├─① subscriptionMatcher.subscribe/unSubscribe（本节点内存）
-    ├─② sessionStore.storeSubscriptionLocalOnlyAsync  ← 异步队列 offer
-    │      └─ 队列满 → 降级同步写（零数据丢失）
-    └─③ JmqttCluster.putSubscription / removeSubscription   ← 仅本节点触发 EntryEvent
-           │
-           ▼
-    Hazelcast subscriptionMap (key="clientId:topic", value=Subscription)
-           │
-    ┌──────┴──────────────────────────────────────────────────┐
-    ▼                                                          ▼
-本地 EntryListener 收到事件                 远端节点 EntryListener 收到事件
-    │                                                          │
-    ├─ filter: thisBrokerId == event.brokerId?            ├─ filter: thisBrokerId == event.brokerId?
-    │   YES → return（自触发，远端才是我）                  │   NO  → 远端才是我 → 继续
-    │                                                          │
-    ├─ UPSERT → matcher.subscribe + queue.offer           ├─ UPSERT → matcher.subscribe + queue.offer
-    └─ REMOVE → matcher.unSubscribe + queue.offer         └─ REMOVE → matcher.unSubscribe + queue.offer
-```
+`ConfigSync.syncGlobalConfig()` 在集群启动后执行：
 
-#### 8.6.3 Subscription EntryListener 源码片段
+- 缓存 `jmqtt-global-broker-config`（REPLICATED / warm）为空时，把本地 `JmqttConfig` 展平（flatten）后 seed 进去；
+- 非空时 `applyCacheToConfig()` 反向覆盖本地配置，保证全集群配置一致；
+- 注册 ContinuousQuery 监听配置变更，实时下发到各节点。
 
-```java
-// JmqttCluster.java:SubscriptionEntryListener
-@Override public void entryAdded(EntryEvent<String, Subscription> event) {
-    handleRemoteSubscriptionAddOrUpdate(event);
-}
-@Override public void entryUpdated(EntryEvent<String, Subscription> event) {
-    handleRemoteSubscriptionAddOrUpdate(event);
-}
-@Override public void entryRemoved(EntryEvent<String, Subscription> event) {
-    if (thisBrokerId.equals(event.getOldValue().getBrokerId())) {
-        return;
-    }
-    // 远端节点：从 matcher 里移除 + 入 H2 flush 队列
-    // 注意：这里不能调 delSubscription()（它会同步删 H2 + 再 remove IMap，产生循环）
-    subscriptionMatcher.unSubscribe(event.getOldValue().getTopic(), event.getOldValue().getClientId());
-    sessionStore.delSubscriptionLocalOnlyAsync(event.getOldValue().getClientId(), event.getOldValue().getTopic());
-}
-```
-
-#### 8.6.4 三张 IMap 配置（主 Map + 2 张索引 Map）
-
-| Map | Key | Value | 作用 | 清理方式 |
-|-----|-----|-------|------|----------|
-| `jmqtt-subscription` | `"clientId:topic"` | `Subscription` | **主 Map**，EntryListener 跨节点同步 + 精确增删 | 逐条 remove / batch clean |
-| `jmqtt-subscription-index` | `clientId` | `Set<topic>` | **正向索引**，O(1) 按 clientId 查全部订阅 | `remove(clientId)` 一把清 |
-| `jmqtt-subscription-broker-index` | `brokerId` | `Set<clientId>` | **反向索引**，O(1) 按 brokerId 清理（成员离开） | `remove(brokerId)` 一把清 |
-
-**所有索引 Map 配置**：backup-count=1，无 TTL。主节点主动双写，Hazelcast 自动跨节点同步，EntryListener 回调**不碰索引 Map**（避免循环）。
-
-**查询优先级**：先查索引 Map（O(1)），未命中或索引未初始化时降级主 Map Predicate/遍历。
-
-**双写链路**（以 `putSubscription(brokerId, clientId, topic)` 为例）：
-```
-① subscriptionMap.put("c1:t1", sub)                 ← 主 Map，触发跨节点 EntryEvent
-② subscriptionIndexMap.compute("c1", set.add("t1"))  ← 正向索引
-③ subscriptionBrokerIndexMap.compute("brokerA", set.add("c1"))  ← 反向索引
-```
-
-#### 8.6.5 成员离开清理（broker 反向索引）
-
-节点 crash 时 Hazelcast `memberRemoved` 回调 → `cleanupSubscriptionsOfNode(brokerId)`：
-```java
-// O(1) 拿所有属于该 broker 的 clientId 集合
-Set<String> clientIds = subscriptionBrokerIndexMap.remove(brokerId);
-for (String clientId : clientIds) {
-    Set<String> topics = subscriptionIndexMap.remove(clientId);  // O(1)
-    for (String topic : topics) {
-        subscriptionMap.remove("clientId:topic");                // O(1)
-    }
-}
-// 三张表同步清理，无需全量遍历
-```
-
-Session 因为只有一张 Map，用 Predicate removeAll 更简洁：
-```java
-sessionMap.removeAll(Predicates.equal("brokerId", brokerId));  // 分片并行过滤
-```
-
-#### 8.6.6 H2 异步批量 flush（独立队列 + 线程自愈）
-
-三个独立的 flush 队列和守护 VirtualThread，互不影响：
-
-| 参数 | Session (`h2FlushQueue`) | Subscription (`subFlushQueue`) | Retain (`retainFlushQueue`) |
-|------|--------------------------|--------------------------------|-----------------------------|
-| 队列容量 | 8192 | 65536 | 4096 |
-| 单批最大条数 | `H2_FLUSH_BATCH_SIZE=100` | `SUB_FLUSH_BATCH_SIZE=200` | `RETAIN_FLUSH_BATCH_SIZE=50` |
-| BATCH_WINDOW_MS | `H2_BATCH_WINDOW_MS=10ms` | `SUB_BATCH_WINDOW_MS=10ms` | `RETAIN_BATCH_WINDOW_MS=50ms` |
-| 消费模式 | take + 两阶段批量 | take + 两阶段批量 | take + 两阶段批量 |
-| DB 写入 | `DB.batchOperate`（BATCH Executor + 单次 commit） | 同左 | 同左 |
-| 慢批次告警 | elapsed > 100ms 打 warn | 同左 | 同左 |
-| 批量失败降级 | 逐单同步重试 `storeSessionLocalOnly()` | 逐单同步重试 `storeSubscription()` / `delSubscription()` | 逐单同步重试 `storeRetainMessage()` / `clearRetainMessage()` |
-| 线程自愈 | catch-all + `startFlushThread()` 重启 | catch-all + `startSubFlushThread()` 重启 | catch-all + `startRetainFlushThread()` 重启 |
-
-**三阶段批量消费**（以 Subscription flush 为例）：
-```java
-// Phase 1: take() 无限阻塞，零 CPU 空转
-SubFlushTask first = subFlushQueue.take();
-List<SubFlushTask> batch = new ArrayList<>(SUB_FLUSH_BATCH_SIZE);
-batch.add(first);
-// Phase 1 drain: 捞 take 前已积压的
-subFlushQueue.drainTo(batch, SUB_FLUSH_BATCH_SIZE - 1);
-
-// Phase 2: poll(10ms) 短窗口攒批
-SubFlushTask next = subFlushQueue.poll(SUB_BATCH_WINDOW_MS, MILLISECONDS);
-if (next != null) {
-    batch.add(next);
-    subFlushQueue.drainTo(batch, SUB_FLUSH_BATCH_SIZE - batch.size());
-}
-// Phase 3: 真正批量提交
-DB.batchOperate(sqlSession -> {
-    SubscriptionMapper mapper = sqlSession.getMapper(SubscriptionMapper.class);
-    for (SubFlushTask task : batch) {
-        if (task.type() == SubFlushTaskType.UPSERT) mapper.upsert(...);
-        else mapper.delete(...);
-    }
-    return null;
-});
-```
-
-**优雅关闭**：`drainAndFlushAll()` 同时 drain Session + Subscription + Retain 三个队列，最后一次批量刷 H2。
-
-#### 8.6.7 完整生命周期
-
-**订阅**：
-```
-① 客户端 SUBSCRIBE → SubscribeCtrl
-② matcher.subscribe (本节点内存)
-③ sessionStore.storeSubscriptionLocalOnlyAsync → subFlushQueue （异步批量 upsert H2）
-④ JmqttCluster.putSubscription → subscriptionMap.put(key, subscription)
-⑤ Hazelcast 分发 EntryEvent 到所有节点（含本节点）
-⑥ 本节点 SubscriptionEntryListener: brokerId 匹配 → 跳过（自己已经做了）
-⑦ 远端节点 SubscriptionEntryListener: brokerId 不匹配 → matcher.subscribe + queue.offer
-⑧ 远端 subFlushThread 批量 upsert 到 H2
-⑨ 保留消息查询：RetainDispatcher.acceptRetainQuery() → queryQueue （异步查 H2 + 下发）
-   └── offer 失败 → 降级同步 getRetainMsg() + messageDispatcher.send()
-```
-
-**取消订阅**：
-```
-① 客户端 UNSUBSCRIBE → UnSubscribeCtrl
-② matcher.unSubscribe (本节点内存)
-③ sessionStore.delSubscription (同步删 H2)
-④ JmqttCluster.removeSubscription → subscriptionMap.remove(key)
-⑤ Hazelcast 分发 entryRemoved 到所有节点
-⑥ 远端节点 SubscriptionEntryListener: brokerId 不匹配 → matcher.unSubscribe + queue.offer
-⑦ 远端 subFlushThread 批量 delete 到 H2
-```
-
-**cleanStart / 节点 crash 清理**：
-```
-① cleanStart=true: clearSubscriptionAndSubTree → 删 matcher + clearSubscription(H2) + clearSubscriptionsOfClient(删除 subscriptionIndexMap 一把清 + 主 Map 逐个 remove)
-② 节点 crash: Hazelcast memberRemoved → cleanupSubscriptionsOfNode:
-   - Session: sessionMap.removeAll(Predicates.equal("brokerId", brokerId))  // 分片并行过滤
-   - Subscription: subscriptionBrokerIndexMap.remove(brokerId) → O(1) 拿 clientIds → 逐个删 index + 主 Map（三张表联动）
-③ subscriptionMap.entryRemoved → 远端节点自动 unSubscribe + 清 matcher + H2 flush
-```
-
-#### 8.6.8 已修复 Bug 清单
-
-| Bug | 位置 | 修复 |
-|-----|------|------|
-| **UnSubscribe 反向写入**：原取消订阅链路错误调用 `storeSubscription`（upsert）而非 `delSubscription`，导致 UNSUBSCRIBE 反而把订阅关系写回 H2 | `UnSubscribeCtrl` | 改为 matcher.unSubscribe + `delSubscriptionLocalOnlyAsync`（异步批量删 H2）+ `JmqttCluster.removeSubscription`（双删 IMap 三张表） |
-| **SessionStore 接口缺失**：JmqttCluster 改造后需要调用 `storeSubscriptionLocalOnlyAsync` / `delSubscriptionLocalOnlyAsync`，但 SessionStore 接口无此方法 | `SessionStore.java` | 新增 4 个 default 方法：`storeSessionLocalOnlyAsync`、`storeSubscriptionLocalOnlyAsync`、`delSubscriptionLocalOnlyAsync`、`clearSubscriptionsOfClient`，默认回退到同步实现 |
-| **flushBatch 伪批量**：原 flushBatch 内用 `DB.operate`（`openSession(autoCommit=true)`），for 循环内每条 SQL 立即提交——虽包在 lambda 里，本质还是逐条刷 H2 | `LocalSessionStore.flushBatch` / `LocalSessionStore.subFlushBatch` / `LocalMessageStore.retainFlushBatch` | 新增 `DB.batchOperate`：`openSession(BATCH, false)` + 手动 commit，三个 flushBatch 统一替换 |
-| **cleanup 全量遍历**：原 `cleanupSessionsOfNode` 和 `cleanupSubscriptionsOfNode` 均需 O(N) 全量 scan sessionMap / subscriptionMap | `JmqttCluster.java` | Session：`sessionMap.removeAll(Predicates.equal("brokerId", brokerId))` 分片并行过滤；Subscription：新增反向索引 `subscriptionBrokerIndexMap`，O(1) 拿 clientIds |
-| **flush 线程 CPU 空转**：原 flush 线程用 `poll(timeout)` 等待，队列空时定期唤醒检查（即使无消息） | 三个 flushLoop | 改为 `take()` 无限阻塞（零 CPU 唤醒）+ `drainTo` + `poll(短窗口)` 两阶段批量，与 ClusterMessageDispatcher 同构 |
-| **Retain 消息线程爆炸 + 广播风暴**：原 `MessageStore.retainHandle()` 每条 retain 都 `Thread.startVirtualThread()` + 逐条 `JmqttCluster.broadcast()`，高并发下线程数 N + 广播 N 次 ITopic.publish | `MessageStore.retainHandle()` / `MessageDispatcher` 过期 retain 清理 | 新建 `RetainDispatcher`：store 队列攒批 64 条/批 + `RETAIN_BATCH` 事件一次广播整个 List；远端 `RetainBatchMessageHandler` 批量处理 |
-| **订阅 Retain 查询阻塞 Netty**：原 `Mqtt_3_4_subscription.subscribe()` 在 Netty 线程里同步 `messageStore.getRetainMsg(subTopic)` 查 H2，N 个订阅 = N 次 H2 查询，Netty 线程被卡死 | `Mqtt_3_4_subscription.java:79` | RetainDispatcher 新增独立 query 队列（4096）+ query 线程（128 条/批，20ms 窗口），订阅时仅 `offer()` 零阻塞，H2 查询 + messageDispatcher.send() 在独立线程中完成 |
-
----
-
-### 8.7 RetainDispatcher — 保留消息异步处理
-
-#### 8.7.1 设计动机
-
-保留消息有两条天然需要异步化的链路：
-
-| 链路 | 原问题 |
-|------|--------|
-| **写入/广播** | 每条 retain 消息 `Thread.startVirtualThread()` + 逐条 `JmqttCluster.broadcast()`（= N 次 ITopic.publish），高并发下线程爆炸 + 集群广播风暴 |
-| **订阅查询** | `subscribe()` 在 Netty 事件线程内同步 `getRetainMsg()` 查 H2，N 个订阅 = N 次 H2 查询，Netty 阻塞雪崩 |
-
-RetainDispatcher 将两条链路拆成**独立的两个队列 + 两个独立消费线程**，互不干扰。
-
-#### 8.7.2 整体架构
-
-```
-┌──────────────────────────────────────────────────────────────────────────────┐
-│                             RetainDispatcher                                  │
-│                                                                              │
-│  acceptStoreRetain()  ──┐                                                   │
-│  acceptClearRetain()   ──┤                                                   │
-│                          ▼                                                   │
-│              ┌───────────────────────┐                                       │
-│              │  retainQueue (8192)    │                                       │
-│              │  Store / Clear 任务    │                                       │
-│              └───────────┬───────────┘                                       │
-│                          │ take() + drainTo() + poll(50ms)                    │
-│                          ▼                                                   │
-│              ┌───────────────────────┐     Retain store Thread (Virtual)      │
-│              │  processStoreBatch()  │                                       │
-│              │    每条 → LocalOnlyAsync  │  ← LocalMessageStore.retainFlushQueue │
-│              │    批量 → RETAIN_BATCH  │  ← 1 次 ITopic.publish()             │
-│              └───────────────────────┘                                       │
-│                                                                              │
-│  acceptRetainQuery() ──┐                                                     │
-│  (订阅时触发)           ▼                                                     │
-│              ┌───────────────────────┐                                       │
-│              │  queryQueue (4096)     │                                       │
-│              │  RetainQueryTask       │  (subscription + subTopic)            │
-│              └───────────┬───────────┘                                       │
-│                          │ take() + drainTo() + poll(20ms)                    │
-│                          ▼                                                   │
-│              ┌───────────────────────┐     Retain query Thread (Virtual)      │
-│              │  processQueryBatch()   │                                       │
-│              │    getRetainMsg(topic) │  ← 异步查 H2（不阻塞 Netty）            │
-│              │    messageDispatcher.send()  ← 复用已有发送链路                 │
-│              └───────────────────────┘                                       │
-│                                                                              │
-│  降级保障：offer 失败 → 同步 fallback（不丢消息）                                │
-│  自愈：两个线程各自 catch-all + 重启                                            │
-│  优雅关闭：stop() → drain 两个队列 → 最后一次批量处理                           │
-└──────────────────────────────────────────────────────────────────────────────┘
-```
-
-#### 8.7.3 双队列参数对比
-
-| 参数 | Store 队列（retainQueue） | Query 队列（queryQueue） |
-|------|--------------------------|--------------------------|
-| 队列容量 | 8192 | 4096 |
-| 单批最大条数 | 64 | **128**（查询任务轻量，攒更多） |
-| BATCH_WINDOW_MS | 50ms | **20ms**（订阅后希望尽快收到 retain，延迟敏感） |
-| 慢批次告警 | > 100ms | > 200ms |
-| 下游消费 | LocalMessageStore.retainFlushQueue（异步批量 H2）+ JmqttCluster.broadcast（RETAIN_BATCH） | messageStore.getRetainMsg（查 H2）+ messageDispatcher.send（下发） |
-
-#### 8.7.4 为什么 Store 和 Query 用两条独立线程？
-
-| 对比 | 合并一条线程 | 两条独立线程 ✓ |
-|------|-------------|---------------|
-| 相互影响 | Store 批量 H2 写入慢时，Query 被卡住，订阅者收不到 retain | 互不干扰，Store 不影响 Query 响应延迟 |
-| 攒批效率 | 两类任务混在一起，batch 大小不稳定 | 各自独立攒批，Store 攒 64 条 / Query 攒 128 条 |
-| 故障隔离 | Query 线程挂了会连带 Store 也停 | 各自 catch-all 自愈，互不影响 |
-
-#### 8.7.5 接入点清单
-
-| 入口 | 改造前 | 改造后 |
-|------|--------|--------|
-| `MessageStore.retainHandle()` | `Thread.startVirtualThread()` + 同步 LocalOnlyAsync + 单条 broadcast | `RetainDispatcher.acceptStoreRetain/acceptClearRetain()` 入队 |
-| `MessageDispatcher` 过期 retain 清理 L166-170 | 同步 `clearRetainMessage()` + 单条 broadcast | `RetainDispatcher.acceptClearRetain()` 入队 |
-| `Mqtt_3_4_subscription.subscribe()` L79 | Netty 线程同步 `getRetainMsg()` 查 H2 + send | `RetainDispatcher.acceptRetainQuery()` 入队 |
-| `JmqttBroker` 启动 | — | `RetainDispatcher.init(messageStore, messageDispatcher)` → `start()` |
-| `JmqttBroker` 关闭 | — | `RetainDispatcher.getInstance().stop()` → drain 两个队列 |
-
-#### 8.7.6 集群 RETAIN_BATCH 广播链路
-
-```
-RetainDispatcher.processStoreBatch(batch)
-  │
-  ├── for each task:
-  │     messageStore.storeRetainMessageLocalOnlyAsync()
-  │       → LocalMessageStore.retainFlushQueue  (H2 异步批量 flush)
-  │
-  ├── records = batch.map(task → RetainMessageRecord)
-  │
-  ├── JmqttCluster.broadcast(RETAIN_BATCH, List<Record>)  ← 1 次 ITopic.publish
-  │     │
-  │     ▼
-  │   远端节点 RetainBatchMessageHandler.handle():
-  │     for each record in records:
-  │       if message != null: storeRetainMessageLocalOnlyAsync()  → retainFlushQueue
-  │       else:              clearRetainMessageLocalOnlyAsync()   → retainFlushQueue
-  │
-  └── 降级：broadcast 失败 → 逐条 RETAIN 单播（不丢消息）
-```
-
-#### 8.7.7 订阅 Retain 查询链路
-
-```
-Client SUBSCRIBE → SubscribeCtrl → subscribe()
-  │
-  ├── matcher.subscribe()           // 同步
-  ├── storeSubscriptionLocalOnlyAsync()  // 入 subFlushQueue
-  ├── JmqttCluster.putSubscription()     // 入 subscriptionMap
-  │
-  └── RetainDispatcher.acceptRetainQuery(subscription, subTopic)
-        │ offer() → 立即返回（零阻塞）
-        ▼
-      queryQueue (4096)
-        │ take() + drainTo() + poll(20ms)
-        ▼
-      Retain query Thread
-        │
-        └── processQueryBatch(batch):
-              for each RetainQueryTask:
-                List<Message> retainList = messageStore.getRetainMsg(subTopic)  ← H2 查询（异步）
-                for each msg:
-                  messageDispatcher.send(subscription, msg)  ← 走已有发送链路
-```
+标记 `@LocalConfig` 的字段（如 cluster 相关）不参与全局同步，保持节点本地独立。
 
 ---
 
@@ -1063,117 +641,83 @@ Client SUBSCRIBE → SubscribeCtrl → subscribe()
 
 ### 9.1 存储分层
 
+当前版本所有集群状态统一存 Ignite 缓存，Store 层只做本地内存缓存 + IgniteCache 读写，无 MyBatis-Plus / H2 / 异步 flush 线程：
+
 ```
 请求路径: Client → Netty → Ctrl → Store
-                                    │
-                         ┌──────────┴──────────┐
-                         ▼                      ▼
-                  LocalSessionStore       LocalMessageStore
-                         │                      ▲
-                   ┌─────┴───────┐         ┌────┴─────┐
-                   ▼             ▼         ▼          ▼
-              ConcurrentHashMap  H2      RetainDispatcher  H2
-              (QoS 过程消息)    (会话)   (双队列:Store+Query) (遗嘱/保留)
-                       │             │
-                       │   storeSession() 分层写入
-                       │             │
-                       ▼             ▼
-           ┌────────────────────────────────────────┐
-           │        Hazelcast IMap (4 张表)           │
-           │                                          │
-           │  sessionMap           key=clientId       │
-           │  subscriptionMap      key=clientId:topic │
-           │  subscriptionIndexMap key=clientId       │
-           │  subscriptionBrokerIndexMap key=brokerId │
-           └────────────────────────────────────────┘
-                       │ EntryListener 自动跨节点同步
-                       │ 不碰索引 Map（避免循环）
-                       ▼
-           ┌────────────────────────────────────────┐
-           │  EntryListener 回调 (微秒级返回)          │
-           │  ┌────────────┐  ┌────────────┐       │
-           │  │ matcher    │  │ queue.offer │       │
-           │  │ .subscribe │  │  (有界队列)  │       │
-           │  └────────────┘  └──────┬─────┘       │
-           └─────────────────────────┼─────────────┘
-                                     │
-                                     ▼
-         ┌───────────────────────────┼───────────────────────────┐
-         ▼                           ▼                           ▼
-  Session flush               Subscription flush             Retain flush
-  (take + 2阶段批量)           (take + 2阶段批量)           (take + 2阶段批量)
-  100条/批  10ms窗口           200条/批  10ms窗口            50条/批  50ms窗口
-         │                           │                           │
-         └───────────────────────────┼───────────────────────────┘
-                                     ▼
-                          DB.batchOperate
-                  (MyBatis BATCH Executor
-                   + 单次 commit)
-                                     │
-                                     ▼
-                                   H2
-
-RetainDispatcher 独立链路（不经过 EntryListener）:
-  retainQueue(8192) → storeThread(64条/批,50ms窗口) → LocalOnlyAsync → retainFlushQueue → H2
-                                                  → JmqttCluster.broadcast(RETAIN_BATCH) → 远端节点
-  queryQueue(4096)  → queryThread(128条/批,20ms窗口) → getRetainMsg(异步查H2) → messageDispatcher.send()
+                                  │
+                    ┌─────────────┴──────────────┐
+                    ▼                            ▼
+             LocalSessionStore             LocalMessageStore
+                    │                            │
+         本地 ConcurrentHashMap              (无本地缓存)
+                    │                            │
+                    └─────────────┬──────────────┘
+                                  ▼
+                    ┌─────────────────────────┐
+                    │  IgniteCache（分布式）     │
+                    │  REPLICATED / PARTITIONED │
+                    │  + 原生持久化（cold 区）   │
+                    └─────────────────────────┘
+                                  │
+                    ContinuousQuery / rebalance
+                                  ▼
+                         跨节点自动同步
 ```
+
+**getSession 查询优先级**：本地 `sessionCache` → Ignite `jmqtt-session` → `NEVER_CONNECTED` 默认值（查到后回填本地 cache）。
+
+**写入流程**：`LocalSessionStore.storeSession()` = 本地 `sessionCache.put()` + `JmqttCluster.putSession()`（→ Ignite REPLICATED，自动同步所有节点）。无 H2 二次落盘。
 
 ### 9.2 数据存储策略
 
-| 数据 | 内存缓存 | H2 持久化 | IMap 分布式 | 创建时机 | 清理时机 |
-|------|----------|----------|------------|----------|----------|
-| 会话状态 | SessionState | Session (PO) | ✅ `sessionMap` TTL=86400s | CONNECT | DISCONNECT / Session Expiry / IMap TTL |
-| 订阅关系 | SubscriptionMatcher 树 | SubscriptionDO | ✅ `subscriptionMap` 无 TTL | SUBSCRIBE | UNSUBSCRIBE / cleanStart / 节点 crash 清理 |
-| 订阅正向索引 | ❌ | ❌ | ✅ `subscriptionIndexMap` key=clientId | putSubscription 双写 | removeSubscription / clearSubscriptionsOfClient |
-| 订阅反向索引 | ❌ | ❌ | ✅ `subscriptionBrokerIndexMap` key=brokerId | putSubscription 双写 | 节点 crash 清理 / removeSubscription |
-| QoS 1/2 Inflow | recCache | ❌ | ❌ | PUBREC 后 | PUBREL 后 |
-| QoS 1 Outflow | sendCache | ❌ | ❌ | PUBLISH 发出 | PUBACK 后 |
-| QoS 2 Outflow | sendCache + secTwoCache | ❌ | ❌ | PUBLISH 发出 / PUBREL 发出 | PUBREC 后 / PUBCOMP 后 |
-| 离线消息 | ❌ | OfflineMessage | ❌ | PUBLISH 时客户端离线 | 客户端重连上线 |
-| 遗嘱消息 | ❌ | WillMessage | ❌ | CONNECT 时 | DISCONNECT / 遗嘱触发 |
-| 保留消息 | ❌（无内存缓存，RetainDispatcher 双队列异步处理） | RetainMessage | ❌ | PUBLISH retain=1 | 同 topic 覆盖 / 遗嘱触发 / RetainDispatcher.clearRetain |
-| 定时任务 | ❌（时间轮内存） | ScheduleTask | ❌ | TimerUtil.add | cancel / 执行完成 |
+| 数据 | 本地内存缓存 | Ignite 缓存 | 模式 / region | 创建时机 | 清理时机 |
+|------|------------|------------|--------------|----------|----------|
+| 会话状态 | sessionCache | `jmqtt-session` | REPLICATED / hot | CONNECT | DISCONNECT / Session Expiry / 节点离开 |
+| 订阅关系 | 订阅树 matcher | `jmqtt-subscription` | REPLICATED / cold + SYNC | SUBSCRIBE | UNSUBSCRIBE / cleanStart / 节点离开 |
+| 订阅正向索引 | ❌ | `jmqtt-subscription-index` | REPLICATED / cold | putSubscription 双写 | removeSubscription / clearSubscriptionsOfClient |
+| 订阅反向索引 | ❌ | `jmqtt-subscription-broker-index` | REPLICATED / cold | putSubscription 双写 | 节点离开清理 |
+| 保留消息 | ❌ | `jmqtt-retain` | PARTITIONED / cold / backups=1 | PUBLISH retain=1 | 同 topic 覆盖 / 遗嘱触发 |
+| 遗嘱消息 | ❌ | `jmqtt-will` | PARTITIONED / cold / backups=1 | CONNECT 时 | DISCONNECT / 遗嘱触发 |
+| 离线消息 | ❌ | `jmqtt-offline-msg` | PARTITIONED / cold / backups=1 | PUBLISH 时对方离线 | 客户端重连上线 |
+| 定时任务 | timeouts Map | `jmqtt-schedule-task` | REPLICATED / cold / TRANSACTIONAL | TimerUtil.add | cancel / 执行完成 |
+| SCRAM 用户 | ❌ | `jmqtt-user` | REPLICATED / warm | Web 用户管理 / seed | deleteUser |
+| 全局配置 | ❌ | `jmqtt-global-broker-config` | REPLICATED / warm | 启动 seed | — |
+| QoS 1/2 过程消息 | inbound/outbound/secCache | ❌ | ❌ | PUBLISH 发出/收到 | ACK 收到 |
 
-### 9.3 DB.batchOperate — 真正批量
+### 9.3 保留消息（Retain）
 
-原来的 `DB.operate` 内部是 `openSession(autoCommit=true)`，for 循环内每条 mapper 调用**立即自动提交**——虽包在一个 lambda 里，但本质还是逐条刷 H2。
-
-新增 `DB.batchOperate`：
-```java
-public <R> R batchOperate(DBCallback<R> dbCallback) {
-    try (SqlSession sqlSession = sqlSessionFactory.openSession(
-            ExecutorType.BATCH, false)) {       // BATCH + 非 auto-commit
-        R result = dbCallback.operate(sqlSession);
-        sqlSession.commit();                    // 一次提交所有攒的 SQL
-        sqlSession.clearCache();
-        return result;
-    }
-}
-```
-
-| 对比 | `DB.operate` | `DB.batchOperate` |
-|------|-------------|-------------------|
-| ExecutorType | SIMPLE | BATCH |
-| auto-commit | ✅ true | ❌ false |
-| commit 次数 | 每条 SQL 1 次 | **整个批次 1 次** |
-| H2 WAL 刷盘 | N 次独立事务 | 1 次批量事务 |
-| 使用场景 | 单条查询/写入 | flushBatch 批量刷盘 |
-
-**MyBatis BATCH 底层做了什么**：复用同一个 PreparedStatement，把参数 `addBatch()` 入队，`executeBatch()` 一次性提交。H2 的驱动会把它转成高效的内部批量协议；MySQL/PG 如果开了 `rewriteBatchedStatements=true`，会自动拼成 `INSERT INTO t VALUES (),( ),( )` 单条大 SQL。
-
-### 9.4 H2 连接
+retain 消息直接读写 `jmqtt-retain` 缓存（不再有 RetainDispatcher 双队列）：
 
 ```
-jdbc:h2:file:/opt/jmqtt/jmqtt;AUTO_SERVER=true;MODE=MYSQL
+storeRetainMessage(topic, msg)  → retainCache.put(topic, msg)
+clearRetainMessage(topic)       → retainCache.remove(topic)
+getRetainMsg(topic):
+  ├─ 无通配符 → retainCache.get(topic)
+  └─ 含 + / # → ScanQuery 全表扫描 + topicMatches 过滤
 ```
 
-- `AUTO_SERVER=true`：多进程共享文件模式（集群时各节点独立文件，Hazelcast 负责同步）
-- `MODE=MYSQL`：兼容 MySQL 语法
-- ⚠️ 开发环境需手动创建 `/opt/jmqtt/` 目录，或修改 `LocalDB.java` 中的路径
+订阅时的 retain 推送在 `Mqtt_3_4_subscription.subscribe()` 中同步调用 `getRetainMsg()` + `messageDispatcher.send()`。由于 retain 缓存在本地节点即可查（REPLICATED 或分区 + backups），无 Netty 阻塞的历史问题。缓存天然跨节点共享，无需额外的 RETAIN_BATCH 广播。
+
+### 9.4 数据区（DataRegion）配置
+
+`BrokerConfig.ignite` 定义 4 个 region，在 `JmqttCluster.createIgnite()` 中注入 `DataStorageConfiguration`：
+
+| region | 持久化 | 用途 |
+|--------|--------|------|
+| `default` | 否 | 默认区（256MB） |
+| `jmqtt-hot` | 否 | 会话等瞬态数据 |
+| `jmqtt-warm` | 可配 | 用户凭证、全局配置 |
+| `jmqtt-cold` | 是 | retain / will / offlineMsg / 订阅 / 定时任务（需持久化） |
+| `jmqtt-volatile_` | 否 | 临时数据 |
+
+每个节点的数据落在 `cluster.nodeDataPath/<currentNodeName>/db`，work 目录为同级 `/work`。`cleanStorageOnStart: true` 可在启动时清空该目录。
+
+### 9.5 离线消息
+
+离线消息存 `jmqtt-offline-msg`（key=clientId，value=List\<Message\>），PUBLISH 时对方离线则入缓存，客户端重连上线时拉取。`maxOfflineMsgNum` 限制单客户端最大离线消息数，超过时 trim 最早的消息。
 
 ---
-
 ## 10. 主题匹配
 
 ### 10.1 DefaultSubscriptionTreeMatcher
@@ -1279,7 +823,7 @@ executor.submit(new AsyncDispatcher(batch));
 ### 12.2 兜底原则
 
 - Ctrl 层 catch 所有异常，回复 MQTT 错误报文（不允许异常向上抛导致 channel 关闭）
-- Hazelcast 分布式对象操作必须 try-catch（集群节点关闭时会抛 HazelcastInstanceNotActiveException）
+- Ignite 缓存读写必须 try-catch 降级（集群关闭/节点离开时抛 `CacheInvalidStateException` 等）
 - QoS 过程消息处理中，**网络发送失败不影响业务状态变更**（cache/release 先于 write）
 
 ---
@@ -1406,23 +950,15 @@ if (Boolean.TRUE.equals(option.getNoLocal())
 
 **含义**：控制订阅建立时是否向订阅者推送匹配的 retain 消息。
 
-**三态**：
+**三态语义**（MQTT 5 规范）：
 
-| 值 | 名称 | 行为 |
-|----|------|------|
-| 0 | SEND_AT_SUBSCRIBE | 订阅时发送所有匹配 retain 消息 → **Mqtt_3_4_subscription.subscribe()** 中 RetainDispatcher 异步查询下发 |
-| 1 | SEND_AT_SUBSCRIBE_IF_NOT_YET | 仅当订阅者没有过该 topic 的活跃订阅时发送（`subscribe` 返回 `boolean` 判断是否新订阅） |
-| 2 | DONT_SEND | 不发送 retain 消息 → subscribe() 跳过 retain 查询 |
+| 值 | 名称 | 规范行为 |
+|----|------|----------|
+| 0 | SEND_AT_SUBSCRIBE | 订阅时发送所有匹配 retain 消息 |
+| 1 | SEND_AT_SUBSCRIBE_IF_NOT_YET | 仅当该 topic 无活跃订阅时发送 |
+| 2 | DONT_SEND | 不发送 retain 消息 |
 
-**实现位置**：`Mqtt_3_4_subscription.shouldPushRetain(retainHandling, isNew)` 封装三态判断，subscribe() 中调用：
-```java
-boolean shouldPush = shouldPushRetain(option.getRetainHandling(), isNewSubscription);
-if (shouldPush) {
-    RetainDispatcher.acceptRetainQuery(subscription, subTopic);
-}
-```
-
-**新增接口返回值**：`SubscriptionMatcher.subscribe()` 从 `void` 改为 `boolean subscribe(Subscription subscription)`，返回 `true` 表示新订阅、`false` 表示已存在，供 retainHandling=1 判断使用。
+**当前实现**：`Mqtt_3_4_subscription.subscribe()` 在写入订阅后调用 `messageDispatcher.pushRetainMessages(subscription, subTopic)`，该方法同步 `messageStore.getRetainMsg(subTopic)` 查 Ignite `jmqtt-retain` 缓存并逐条 `send()`。当前版本未对 `retainHandling` 做三态区分（统一按订阅推送），如需完整支持 MQTT 5 语义需在此处补充判断。
 
 ### 14.4 subscriptionIdentifier
 
@@ -1471,11 +1007,14 @@ if (shouldPush) {
 | 7 | ~~订阅匹配性能优化~~ | subscribe | ✅ 已实现（7 项优化 + 共享订阅 bug 修复） |
 | 8 | ~~MQTT 5 订阅选项 noLocal / retainHandling~~ | control | ✅ 已实现 |
 | 9 | ~~TopicAlias 下行方向完整实现~~ | mqtt | ✅ 已实现（双向映射 + 轮询分配 + BrokerConfig 开关） |
-| 10 | ~~延迟发布 `$delay`~~ | timer | ✅ 已实现（异步批量 flush + CAS 并发控制 + QoS 回复完成后拦截） |
-| 11 | ~~定时任务异步批量 flush~~ | timer | ✅ 已实现（ScheduleTaskScheduler.flushQueue） |
-| 12 | ~~离线消息异步批量 flush + maxOfflineMsgNum 自动 trim~~ | store | ✅ 已实现 |
+| 10 | ~~延迟发布 `$delay`~~ | timer | ✅ 已实现（CAS 并发控制 + QoS 回复完成后拦截 + Ignite 缓存持久化） |
+| 11 | ~~定时任务持久化~~ | timer | ✅ 已实现（`LocalDBScheduleTaskStorage` 读写 Ignite `jmqtt-schedule-task`） |
+| 12 | ~~离线消息持久化 + maxOfflineMsgNum 自动 trim~~ | store | ✅ 已实现（Ignite `jmqtt-offline-msg`） |
 | 13 | ~~共享订阅失效 Bug 修复~~ | subscribe | ✅ 已实现（matchShareGroup 独立方法） |
 | 14 | ~~QUIC 传输支持（RFC 9220）~~ | netty | ✅ 已实现（QuicServer + Netty quiche + 零业务改动复用） |
+| 15 | ~~Hazelcast → Ignite 迁移~~ | cluster | ✅ 已实现（8 缓存 + ContinuousQuery + messaging + 原生持久化） |
+| 16 | retainHandling 三态完整支持 | control | 待做：当前订阅统一推送 retain，未区分 0/1/2 |
+| 17 | 订阅缓存改非持久化区 | cluster | 建议：当前 0.0.2 配置仍在 cold 区，应改非持久化区避免 stale 订阅 |
 
 ---
 
@@ -1779,4 +1318,4 @@ QUIC 支持的核心设计优势是**业务代码完全不需要修改**：
 | NettyConnectHandler channelActive/Inactive | TCP 事件 | QuicStreamChannel 事件 ✅ | ❌ |
 | MessageDispatcher write() | session.getCtx().writeAndFlush() | QuicStreamChannel Pipeline 直接写 ✅ | ❌ |
 | 所有 Ctrl 类 processCtrl() | ChannelHandlerContext | QuicStreamChannel 的 Context ✅ | ❌ |
-| 集群消息转发 | Hazelcast Queue | 完全独立于传输层 ✅ | ❌ |
+| 集群消息转发 | Ignite messaging | 完全独立于传输层 ✅ | ❌ |

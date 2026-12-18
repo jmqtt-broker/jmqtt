@@ -4,7 +4,7 @@
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![MQTT](https://img.shields.io/badge/MQTT-3.1%20%2F%203.1.1%20%2F%205.0-red)](https://mqtt.org/)
 
-> 去中心化分布式 MQTT Broker，Java 21 + Netty + Hazelcast，不依赖 Spring Framework。
+> 去中心化分布式 MQTT Broker，Java 21 + Netty + Apache Ignite。核心模块不依赖 Spring Framework，同时提供 Spring Boot Starter / Server 集成。
 
 ---
 
@@ -12,8 +12,8 @@
 
 - ✅ MQTT 3.1 / 3.1.1 / 5.0 协议完整支持
 - ✅ TCP、WebSocket、SSL/TCP、SSL/WebSocket、QUIC 五种传输
-- ✅ 基于 Hazelcast 的分布式集群（种子节点自动发现）
-- ✅ 内置 H2 文件数据库持久化（无需外部 DB）
+- ✅ 基于 Apache Ignite 的分布式集群（种子节点自动发现、Ignite 原生持久化）
+- ✅ 分布式缓存存储会话/订阅/消息（无需外部 DB）
 - ✅ QoS 0 / 1 / 2 完整消息流程（含幂等处理）
 - ✅ MQTT 5 Receive Maximum 双向独立配额管理
 - ✅ MQTT 5 Enhanced Authentication — SCRAM-SHA-1 / SCRAM-SHA-256 / SCRAM-SHA-512
@@ -101,10 +101,13 @@ netty:
   quicPort: 14567           # QUIC 端口（UDP）
 
 cluster:
-  enable: true              # 是否启用集群
-  clusterName: "JMQTT-CLUSTER"
-  port: 5701                # Hazelcast 通信端口
-  seedNodes: ["127.0.0.1:5701"]  # 种子节点列表
+  clusterName: "JMQTT-CLUSTER"       # 集群名称
+  cluster-node-name: "JMQTT-CLUSTER-NODE-LOCAL"  # 当前节点名称，集群内唯一
+  port: 5701                          # 发现端口（Discovery，节点加入/故障检测）
+  communicationPort: 5702             # 通信端口（缓存同步/跨节点消息），默认 port + 1
+  seedNodes: ["127.0.0.1:5701"]       # 种子节点（填发现端口）
+  igniteLogEnabled: false             # 是否输出 Ignite 内部日志
+  cleanStorageOnStart: false          # 启动时是否清空本地节点存储
 ```
 
 ## 集群部署
@@ -115,29 +118,31 @@ cluster:
 # 节点 A
 java -cp jmqtt-core/target/jmqtt-core-1.0.0.jar \
      com.jmqtt.core.JmqttBroker \
-     --config=node-a.yml   # node-a.yml 中 cluster.port=5701
+     --config=node-a.yml   # node-a.yml: cluster.port=5701, communicationPort=5702
 
 # 节点 B
 java -cp jmqtt-core/target/jmqtt-core-1.0.0.jar \
      com.jmqtt.core.JmqttBroker \
-     --config=node-b.yml   # node-b.yml 中 cluster.port=5702, seedNodes=["127.0.0.1:5701"]
+     --config=node-b.yml   # node-b.yml: cluster.port=5705, communicationPort=5706,
+                           #            seedNodes=["127.0.0.1:5701"]
 ```
 
-## 数据库
+每个节点实际监听两个端口：发现端口（`port`）和通信端口（`communicationPort`，默认 `port + 1`）。种子节点只填发现端口，节点加入后会自动交换通信端口。同机多节点务必给每个节点分配不同的端口对和 `currentNodeName`。
 
-内置 H2 文件数据库，默认路径硬编码在 `LocalDB.java:29`：
+## 数据存储
 
-```
-jdbc:h2:file:/opt/jmqtt/jmqtt
-```
+集群状态统一存放在 Ignite 分布式缓存中（原生持久化，文件落在各节点 `nodeDataPath` 下），无需外部数据库：
 
-**Windows 开发时需修改路径**，例如：
+| 缓存 | 模式 | 内容 |
+|------|------|------|
+| `jmqtt-session` | REPLICATED | 会话状态 |
+| `jmqtt-subscription` 及两张索引 | REPLICATED | 订阅关系 + 正/反向索引 |
+| `jmqtt-retain` / `jmqtt-will` / `jmqtt-offline-msg` | PARTITIONED (backups=1) | 保留 / 遗嘱 / 离线消息 |
+| `jmqtt-schedule-task` | REPLICATED | 定时任务 |
+| `jmqtt-user` | REPLICATED | SCRAM 用户凭证 |
+| `jmqtt-global-broker-config` | REPLICATED | 集群统一配置 |
 
-```java
-private final String localStoreUrl = "jdbc:h2:file:./data/jmqtt;AUTO_SERVER=true;MODE=MYSQL;...";
-```
-
-启动时会自动执行 `resources/sql/jmqtt_local.sql` 初始化 8 张表。
+持久化区（`jmqtt-cold`）与内存区（`jmqtt-hot` / `jmqtt-warm`）在 `BrokerConfig.ignite` 中配置；订阅属于会话级瞬态数据，放非持久化区，靠 REPLICATED rebalance 同步。`resources/sql/jmqtt_local.sql` 保留作为历史 DDL，当前运行时不再依赖。
 
 ## 常见报错
 
@@ -146,73 +151,63 @@ private final String localStoreUrl = "jdbc:h2:file:./data/jmqtt;AUTO_SERVER=true
 **原因**：classpath 缺少 logback 实现包。
 **解决**：`jmqtt-core/pom.xml` 中确保有 `logback-classic` 依赖（父 pom 已声明）。
 
-### Hazelcast 启动时大量 INFO/WARN 日志刷屏
+### Ignite 启动时大量 INFO 日志刷屏
 
-**解决**：`logback.xml` 中加一条 logger：
+**解决**：保持 `cluster.igniteLogEnabled: false`（默认），此时使用 NullLogger 静默；需要排查时改为 `true` 桥接到 SLF4J。
 
-```xml
-<logger name="com.hazelcast" level="ERROR"/>
-```
+### `all partition owners have left the grid` — 分区不可用
 
-### `HazelcastInstanceNotActiveException` — 关闭时抛异常
+**原因**：baseline topology 残留已离线节点，且 PARTITIONED 缓存无备份。
+**解决**：`JmqttCluster.createIgnite()` 在激活后自动把在线节点写入 baseline；`retain/will/offlineMsg` 缓存已配 `backups=1`。若旧存储中残留离线节点数据，需设置 `cleanStorageOnStart: true` 清理后重启。
 
-**原因**：JVM 关闭时 Hazelcast 自动 shutdown hook 与应用关闭顺序冲突。
-**解决**：启动前设置 `System.setProperty("hazelcast.shutdownhook.enabled", "false")`，并在所有 Hazelcast 分布式对象操作处加 `try-catch Throwable`。
+### 后启动节点扫不到存量订阅
 
-### `mybatis-plus-spring` SPI 加载失败
+**原因**：订阅缓存若放在持久化区，后启动节点会优先从本地磁盘恢复旧分区，而非从在线节点 rebalance。
+**解决**：订阅缓存使用非持久化区 + `CacheRebalanceMode.SYNC`，启动时显式 `rebalance().get()` 后再全量扫描装载订阅树。
 
-**解决**：`jmqtt-core/pom.xml` mybatis-plus 依赖中必须排除 spring 模块：
+### 节点启动后无法加入集群
 
-```xml
-<dependency>
-    <groupId>com.baomidou</groupId>
-    <artifactId>mybatis-plus</artifactId>
-    <exclusions>
-        <exclusion>
-            <groupId>com.baomidou</groupId>
-            <artifactId>mybatis-plus-spring</artifactId>
-        </exclusion>
-    </exclusions>
-</dependency>
-```
-
-### `org.h2.jdbc.JdbcSQLNonTransientConnectionException` — 数据库连接被占用
-
-**原因**：H2 文件模式 `AUTO_SERVER=true` 时，已有另一个 JVM 持有文件锁。
-**解决**：确认没有其他 JMQTT 进程在使用同一数据库文件，或改路径。
+**排查顺序**：① 各节点 `clusterName` 是否一致；② `seedNodes` 指向的发现端口是否正确；③ 防火墙是否放行发现端口 + 通信端口及其 range（默认 10 个）；④ 同机多节点是否用了相同的 `currentNodeName`（相同会脑裂）。
 
 ## 目录结构
 
 ```
 jmqtt/
-├── pom.xml                          # 父 POM（依赖版本管理）
+├── pom.xml                          # 父 POM（依赖版本管理，4 个子模块）
 ├── AGENTS.md                        # AI / 协作者指南
 ├── PROJECT.md                       # 项目全景文档
 ├── README.md                        # 本文档
-└── jmqtt-core/                      # 核心模块（唯一子模块）
-    ├── pom.xml
-    └── src/main/
-        ├── java/com/jmqtt/core/
-        │   ├── JmqttBroker.java             # 启动入口
-        │   ├── JmqttContext.java            # 全局静态上下文
-        │   ├── cluster/                     # Hazelcast 集群
-        │   ├── common/                      # 工具类
-        │   ├── config/                      # 配置对象
-        │   ├── exception/                   # 异常定义
-        │   ├── netty/                       # Netty 网络层
-        │   └── mqtt/                       # MQTT 协议核心
-        │       ├── auth/
-        │       ├── control/                 # 报文处理 Ctrl
-        │       │   └── dispatcher/          # 消息分发器
-        │       ├── helper/                  # ReceiveMaximumManager, Reason
-        │       ├── model/                   # Message, Subscription
-        │       ├── store/                   # SessionStore, MessageStore + persist/
-        │       ├── subscribe/               # 主题树匹配
-        │       └── timer/                   # 定时调度模块
-        └── resources/
-            ├── jmqtt.yml
-            ├── logback.xml
-            └── sql/jmqtt_local.sql
+├── jmqtt-core/                      # 核心模块（Broker 主体）
+│   ├── pom.xml
+│   └── src/main/
+│       ├── java/com/jmqtt/core/
+│       │   ├── JmqttBroker.java             # 独立启动入口
+│       │   ├── JmqttContext.java            # 全局静态上下文
+│       │   ├── cluster/                     # Ignite 集群（8 缓存 + ContinuousQuery + messaging）
+│       │   │   ├── JmqttCluster.java
+│       │   │   ├── ClusterConfig.java
+│       │   │   ├── ClusterMessageDispatcher.java
+│       │   │   ├── ClusterUserStore.java
+│       │   │   └── handler/                 # 集群消息处理器
+│       │   ├── common/                      # 工具类
+│       │   ├── config/                      # 配置对象 + ConfigSync
+│       │   ├── exception/                   # 异常定义
+│       │   ├── netty/                       # Netty 网络层（TCP/WS/SSL/QUIC）
+│       │   └── mqtt/                       # MQTT 协议核心
+│       │       ├── auth/                    # 认证 + SCRAM
+│       │       ├── control/                 # 报文处理 Ctrl + handler + dispatcher
+│       │       ├── helper/                  # ReceiveMaximumManager, Reason, TopicAliasManager
+│       │       ├── model/                   # Message, Subscription
+│       │       ├── store/                   # SessionStore / MessageStore（基于 IgniteCache）
+│       │       ├── subscribe/               # 主题树匹配
+│       │       └── timer/                   # 定时调度模块
+│       └── resources/
+│           ├── jmqtt.yml
+│           ├── logback.xml
+│           └── sql/                         # 历史 DDL（运行时不依赖）
+├── jmqtt-springboot-starter/        # Spring Boot Starter（自动装配 + Web 管理端 API）
+├── jmqtt-springboot-server/         # Spring Boot 启动入口（JmqttApplication）
+└── jmqtt-test/                      # 测试客户端（SCRAM / QUIC 演示）
 ```
 
 ## 技术栈
@@ -223,14 +218,12 @@ jmqtt/
 | 网络框架 | Netty | 4.2.16.Final |
 | QUIC | netty-codec-native-quic | 4.2.16.Final |
 | TLS | netty-tcnative-boringssl-static | 2.0.65.Final |
-| 集群 | Hazelcast | 5.7.0 |
-| 持久化 | MyBatis-Plus + H2 | 3.5.17 / 2.5.252 |
+| 集群 / 分布式存储 | Apache Ignite | 2.18.0 |
 | 工具库 | Hutool | 5.8.46 |
-| 缓存 | Caffeine | 2.9.3 |
-| 序列化 | Kryo | 5.4.0 |
-| 配置 | SnakeYAML | 2.7 |
-| 日志 | SLF4J + Logback | 1.7.30 / 1.2.13 |
+| 配置解析 | SnakeYAML | 2.7 |
+| 日志 | SLF4J + Logback | 2.0.18 / 1.5.34 |
 | 简化 | Lombok | 1.18.40 |
+| Spring Boot 集成（可选） | Spring Boot Starter / Server | 见各模块 pom |
 
 ## License
 

@@ -214,7 +214,7 @@ public class JmqttCluster {
 
             TcpCommunicationSpi commSpi = new TcpCommunicationSpi();
             commSpi.setLocalAddress(clusterCfg.getLocalAddress());
-            commSpi.setLocalPort(clusterCfg.getPort() + 1);
+            commSpi.setLocalPort(clusterCfg.getCommunicationPort());
             commSpi.setLocalPortRange(10);
             commSpi.setConnectTimeout(3_000);
             commSpi.setTcpNoDelay(true);

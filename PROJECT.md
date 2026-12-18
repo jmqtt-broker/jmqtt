@@ -8,60 +8,62 @@
 
 **JMQTT** 是一个**去中心化分布式 MQTT Broker**。
 
-- **不依赖 Spring**：纯 Java 21 + Netty + Hazelcast + MyBatis-Plus
-- **内置 H2**：启动即用，无需外部数据库
+- **核心零 Spring**：jmqtt-core 是纯 Java 21 + Netty + Apache Ignite；Spring 仅作为可选的 starter / server 集成层
+- **4 个子模块**：`jmqtt-core`（Broker 主体）、`jmqtt-springboot-starter`（自动装配 + Web API）、`jmqtt-springboot-server`（Spring Boot 启动入口）、`jmqtt-test`（测试客户端）
+- **双入口**：`JmqttBroker.main()` 独立启动 / `JmqttApplication` Spring Boot 启动
+- **Ignite 分布式存储**：会话、订阅、消息、用户、配置统一放 Ignite 缓存（原生持久化），无需外部数据库
 - **全 Virtual Thread**：Netty handler 层每报文一个 VT，消息分发用 VT Executor
 - **协议覆盖**：MQTT 3.1 / 3.1.1 / 5.0，版本差异通过 `Mqtt_3_4_xxx` / `Mqtt_5_xxx` 继承体系处理
 
-**当前完成度**：核心消息链路完整，集群部分 Handler 已注册，定时调度模块底层实现完毕但业务集成待做（Session Expiry、Will Delay、延迟消息）。
+**当前完成度**：核心消息链路完整；集群基于 Ignite 缓存 + ContinuousQuery + messaging 实现会话/订阅同步与跨节点消息转发；定时调度、延迟发布、TopicAlias、SCRAM、QUIC 均已实现。
 
 ---
 
 ## 2. 启动时序（完整调用链）
 
 ```
-JmqttBroker.main(String[] args)
+JmqttBroker.main(String[] args)  [或 Spring Boot JmqttApplication]
   └─ JmqttBroker.start(args)
        ├─ [1] 加载 jmqtt.yml → JmqttConfig（broker / netty / cluster 三段）
-       ├─ [2] LocalDB.startDB() → 连接 H2，按需执行 jmqtt_local.sql
-       ├─ [3] 初始化三大核心组件：
-       │      new DefaultSubscriptionTreeMatcher()
-       │      new LocalSessionStore(matcher)  ← 构造器内自动启动 H2 批量 flush 线程 (单线程守护)
-       │      new LocalMessageStore()
-       ├─ [4] MessageDispatcher(sessionStore, messageStore, matcher)
-       │      └─ 内部创建 LinkedBlockingQueue + VT Executor + pollThread
-       ├─ [5] JmqttCluster.start(clusterConfig) → Hazelcast.newHazelcastInstance()
-       │      └─ 设置 System.setProperty("hazelcast.logging.type", "slf4j")
-       │      └─ 设置 System.setProperty("hazelcast.shutdownhook.enabled", "false")
-       │      └─ sessionMap = hazelcastInstance.getMap("jmqtt:session")   ← Session 分布式存储
-       │      └─ sessionMap.addEntryListener(new SessionEntryListener())  ← ⭐ 跨节点 Session 同步
-       ├─ [6] TimerUtil.start() → ScheduleTaskScheduler
-       │      └─ Netty HashedWheelTimer(tick=150ms, wheelSize=512)
-       │      └─ LocalDBScheduleTaskStorage.reload() 从 schedule_task 表恢复
-       ├─ [7] initCtrl() — 注册 10 个 Ctrl 到 JmqttContext 静态 Map
-       │      MqttMessageType.CONNECT   → ConnectCtrl
-       │      MqttMessageType.DISCONNECT → DisconnectCtrl
-       │      MqttMessageType.PUBLISH   → PublishCtrl
-       │      MqttMessageType.SUBSCRIBE → SubscribeCtrl
-       │      MqttMessageType.UNSUBSCRIBE → UnSubscribeCtrl
-       │      MqttMessageType.PUBACK    → PubAckCtrl
-       │      MqttMessageType.PUBREC    → PubRecCtrl
-       │      MqttMessageType.PUBREL    → PubRelCtrl
-       │      MqttMessageType.PUBCOMP   → PubCompCtrl
-       │      MqttMessageType.PINGREQ   → PingCtrl
-       ├─ [8] JmqttContext.setBroker(this)
-       └─ [9] NettyServer.start() → 启动 TCP(1883) / WS(1884) / SSL(8883) / SSL-WS(8884)
+       ├─ [2] new JmqttBroker(config) — 构造期完成：
+       │      ├─ new DefaultSubscriptionTreeMatcher()      订阅树
+       │      ├─ new LocalSessionStore(matcher, maxOfflineMsgNum)
+       │      ├─ new LocalMessageStore()
+       │      ├─ new DefaultJmqttAuth(brokerConfig)        认证 + SCRAM
+       │      ├─ new MessageDispatcher(...)                LinkedBlockingQueue + VT Executor
+       │      ├─ new DefaultChannelEventListener(...)
+       │      ├─ new NettyServer(nettyConfig, listener)
+       │      ├─ registerCtrl() — 注册 11 个 Ctrl 到 JmqttContext 静态 Map
+       │      │    CONNECT / AUTH / DISCONNECT / PINGREQ / PUBLISH /
+       │      │    PUBACK / PUBREC / PUBREL / PUBCOMP / SUBSCRIBE / UNSUBSCRIBE
+       │      └─ JmqttContext.setBroker(this)
+       └─ [3] broker.startup()
+              ├─ JmqttCluster.start(clusterConfig, brokerConfig)
+              │    ├─ createIgnite() → Ignition.start(cfg)
+              │    │    ├─ TcpDiscoverySpi（发现端口 port）
+              │    │    ├─ TcpCommunicationSpi（通信端口 communicationPort，默认 port+1）
+              │    │    ├─ DataStorageConfiguration（hot/warm/cold/volatile_ region）
+              │    │    └─ 激活集群 + 手动 setBaselineTopology(在线节点)
+              │    ├─ ClusterUserStore.init()              用户缓存
+              │    ├─ getOrCreateCache × 8                 session/subscription/索引×2/retain/will/offlineMsg/scheduleTask
+              │    ├─ syncSubscriptionTreeFromCache()      全量装载订阅树（先 rebalance().get()）
+              │    ├─ registerSubscriptionCacheListener()  ContinuousQuery 订阅同步
+              │    └─ ClusterMessageDispatcher.start()     ignite.message() 收发
+              ├─ jmqttAuth.onClusterReady()                seed 默认用户到 jmqtt-user
+              ├─ ConfigSync.syncGlobalConfig()             集群统一配置
+              ├─ messageDispatcher.start()
+              ├─ TimerUtil.start() → ScheduleTaskScheduler
+              └─ NettyServer.start() → TCP(1883) / WS(1884) / SSL(8883) / SSL-WS(8884) / QUIC(可选)
 ```
 
-**关闭时序**（JVM shutdown hook 触发）：
+**关闭时序**（Virtual Thread shutdown hook 触发）：
 
 ```
 JmqttBroker.shutdown()
   1. nettyServer.stop()       → 停止接收新连接，关闭 channel
-  2. messageDispatcher.stop() → pollThread 退出
-  3. TimerUtil.stop()         → scheduleTimer.stop()
-  4. sessionStore.drainAndFlushAll()  → 停 flushThread + 刷完 h2FlushQueue 剩余数据到 H2
-  5. JmqttCluster.shutdown()  → HazelcastInstance.shutdown()（try-catch Throwable）
+  2. TimerUtil.stop()         → scheduleTimer.stop()
+  3. messageDispatcher.stop() → pollThread 退出
+  4. JmqttCluster.shutdown()  → 关 ContinuousQuery cursor + Ignite.close()（AtomicBoolean 守卫并发关闭）
 ```
 
 ---
@@ -176,22 +178,23 @@ while (true) {
 }
 ```
 
-### 🔴 P0 — Hazelcast 关闭竞态
+### 🔴 P0 — Ignite 分布式操作兜底
 
-Hazelcast 5.x 在 shutdown 期间仍会向 consumer 线程投递消息，处理不当会抛 `HazelcastInstanceNotActiveException`。
+Ignite 缓存在集群关闭 / 节点离开期间访问会抛异常（`CacheInvalidStateException`、`IgniteInstanceNotActiveException` 等），必须就地捕获，不能让线程崩溃。
 
 必须做：
-1. 启动时禁用自动 hook：`System.setProperty("hazelcast.shutdownhook.enabled", "false")`
-2. JmqttCluster.shutdown() 中 `AtomicBoolean` 守卫并发关闭
-3. 所有 Hazelcast 分布式对象操作 `try-catch Throwable`
+1. `JmqttCluster.shutdown()` 用 `AtomicBoolean SHUTTING_DOWN` 守卫并发关闭
+2. 所有 Ignite 缓存读写（`get/put/remove/query`）用 `try-catch Exception` 兜底
+3. 关闭 ContinuousQuery 的 `QueryCursor` 必须在 `Ignite.close()` 之前
 
-### 🔴 P0 — EntryListener 自触发循环
+### 🔴 P0 — 订阅 ContinuousQuery 自触发循环与 stale 数据
 
-`sessionMap.addEntryListener(SessionEntryListener)` 注册的回调**绝对禁止**再写 `sessionMap`。
+`registerSubscriptionCacheListener()` 的 `ContinuousQuery` 回调**不写** subscriptionCache，只更新本地订阅树。remoteFilter 用 `selfBrokerId` 快照过滤本节点事件，避免自触发。
 
-正确做法：EntryListener 收到远端事件后调 `storeSessionLocalOnly`（只写本地 cache + H2，不碰 IMap），且通过 `brokerId == localNodeName` 过滤本节点自己产生的事件。
-
-错误风险：如果 EntryListener 回调里调了 `storeSession`（会 IMap.put），会无限产生 EntryEvent → 回调 → 再 put 的循环。
+两个历史坑：
+- **filter 不能用 `CLUSTER.cluster().localNode().id()`**：filter 在事件发生的远端节点执行，那样拿到的是远端自己的 id。必须序列化 `selfBrokerId` 快照比对 `Subscription.brokerId`。
+- **订阅缓存不能放持久化区**：否则后启动节点从本地磁盘恢复 stale 分区，扫不到在线节点的真实订阅。用非持久化区 + `CacheRebalanceMode.SYNC` + 启动显式 `rebalance().get()`。
+- **必须调 `subscriptionCache.query(q)` 注册查询**，否则 localListener 永远不触发。
 
 ### 🟡 P1 — ConcurrentHashMap 外层 entry 泄漏
 
@@ -203,13 +206,13 @@ SessionStore 的缓存结构是 `Map<clientId, Map<msgId, Message>>`。内层 Ma
 
 QoS 过程消息的业务状态（cache、release）必须先于网络回执发送。回执发送失败不应该回滚业务状态——MQTT 协议本身靠客户端重发来保证一致性。
 
-### 🟡 P1 — MyBatis-Plus 排除 spring
+### 🟡 P1 — 集群 DTO 禁用 Java record
 
-`jmqtt-core/pom.xml` 中 mybatis-plus 必须排除 mybatis-plus-spring。否则会在非 Spring 环境下 SPI 加载失败。
+`ClusterMessageRecord` 等跨节点传输对象必须是普通 POJO（无参构造器 + 可写字段）。Ignite BinaryMarshaller 用反射 set 字段反序列化，Java `record` 的 final 字段会抛 `IllegalAccessException`，导致跨节点消息静默丢失。
 
-### 🟢 P2 — H2 路径硬编码
+### 🟢 P2 — 节点存储路径与 baseline
 
-`LocalDB.java:29` 硬编码 `/opt/jmqtt/jmqtt`。Windows 开发需要手动改路径。生产部署时建议通过环境变量传递。
+每个 Ignite 节点的持久化数据落在 `cluster.nodeDataPath/<currentNodeName>` 下。配置变更导致节点名变化会生成新的存储目录；`cleanStorageOnStart: true` 可清旧数据。集群激活后会手动把在线节点写入 baseline topology——若残留离线节点，PARTITIONED 缓存会抛 "all partition owners have left the grid"。
 
 ---
 
@@ -263,37 +266,36 @@ class TreeNode {
 
 ## 7. 存储层
 
-H2 文件数据库 + MyBatis-Plus + Hazelcast IMap，共 8 张表 + 1 个分布式 IMap：
+全部状态统一放 Ignite 分布式缓存（原生持久化），Store 类只做本地内存缓存 + IgniteCache 读写，无 MyBatis / H2：
 
-| 表 / 结构 | 说明 | 何时读写 |
-|-----------|------|---------|
-| jmqtt_session | 会话状态 | storeSession / storeSessionLocalOnly（本地 H2）；EntryListener 自动从 IMap 同步到各节点 H2 |
-| jmqtt_subscription | 订阅关系 | SUBSCRIBE / UNSUBSCRIBE / CONNECT 恢复 |
-| jmqtt_offline_message | 离线消息 | PUBLISH 时对方离线 / CONNECT 时拉取 |
-| jmqtt_will_message | 遗嘱消息 | CONNECT 时注册 / DISCONNECT clean 时删除 / 异常离线触发 |
-| jmqtt_retain_message | 保留消息 | PUBLISH retain=true / SUBSCRIBE 时推送 |
-| jmqtt_broker | 集群节点信息 | 集群 join 时注册 |
-| broker_config | Broker 配置 | 预留 |
-| schedule_task | 定时任务 | TimerUtil 创建/取消/重启恢复 |
-| **IMap `jmqtt:session`** | SessionState 分布式真相源 | storeSession 分层写入的第二步；EntryListener 跨节点自动同步 |
+| 缓存 | 模式 / region | 说明 | 何时读写 |
+|------|--------------|------|---------|
+| `jmqtt-session` | REPLICATED / hot | SessionState 分布式真相源 | CONNECT / DISCONNECT / 查询 |
+| `jmqtt-subscription` | REPLICATED / cold + SYNC | 订阅关系（key=`clientId:topic`） | SUBSCRIBE / UNSUBSCRIBE / CONNECT 恢复 |
+| `jmqtt-subscription-index` | REPLICATED / cold | 正向索引 key=clientId → Set\<topic\> | 订阅增删时双写 |
+| `jmqtt-subscription-broker-index` | REPLICATED / cold | 反向索引 key=brokerId → Set\<clientId\> | 节点离开时 O(1) 清理 |
+| `jmqtt-retain` | PARTITIONED / cold / backups=1 | 保留消息 | PUBLISH retain / SUBSCRIBE 推送 |
+| `jmqtt-will` | PARTITIONED / cold / backups=1 | 遗嘱消息 | CONNECT 注册 / 异常离线触发 |
+| `jmqtt-offline-msg` | PARTITIONED / cold / backups=1 | 离线消息 | PUBLISH 对方离线 / CONNECT 拉取 |
+| `jmqtt-schedule-task` | REPLICATED / cold / TRANSACTIONAL | 定时任务 | TimerUtil 创建/取消/重启恢复 |
+| `jmqtt-user` | REPLICATED / warm | SCRAM 用户凭证 | 认证 / Web 用户管理 |
+| `jmqtt-global-broker-config` | REPLICATED / warm | 集群统一配置 | 启动时 seed / 监听变更 |
 
-**Session 存储分层写入流程**：
+**Session 写入流程**（`LocalSessionStore.storeSession`）：
 ```
-storeSession(SessionState):
-  [1] storeSessionLocalOnly:
-      sessionCache.put(clientId, state)      // 本地内存（无 isLocal 限制，所有 clientId 都缓存）
-      LocalSessionMapper.insertOrUpdate()   // 本地 H2 落盘（Web 管理端直接查询）
-  [2] JmqttCluster.sessionMap.put(clientId, state)  // Hazelcast IMap
-      → Hazelcast 自动分发 EntryEvent → 其他节点 EntryListener → storeSessionLocalOnly
+sessionCache.put(clientId, state)       // 本地内存 ConcurrentHashMap
+JmqttCluster.putSession(clientId, state) // → sessionCache.put（Ignite REPLICATED，自动同步到所有节点）
 ```
 
 **getSession 查询优先级**：
 ```
-cache → IMap → H2
-（cache miss 时先查 IMap，IMap 没有再查 H2 兜底，查到的结果回填 cache）
+本地 sessionCache → IgniteCache → NEVER_CONNECTED 默认值
+（本地 miss 时查 Ignite，查到回填本地 cache）
 ```
 
-DDL：`jmqtt-core/src/main/resources/sql/jmqtt_local.sql`
+**订阅跨节点同步**：写 `jmqtt-subscription` 触发 ContinuousQuery → 远端 localListener 比对 brokerId → 更新远端订阅树；后启动节点靠 `syncSubscriptionTreeFromCache()` 全量装载。
+
+**序列化**：集群消息 DTO（`ClusterMessageRecord`、`Message`、`Subscription`、`SessionState`）依赖 Ignite BinaryMarshaller 反射，**不能用 Java `record`**（final 字段无法 set，会抛 `IllegalAccessException`），必须用普通 POJO + 无参构造器。DDL `sql/jmqtt_local.sql` 仅历史保留。
 
 ---
 
