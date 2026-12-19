@@ -186,7 +186,7 @@ public class QuicMqttClient {
 
     public static void main(String[] args) throws Exception {
         String host = args.length > 0 ? args[0] : "127.0.0.1";
-        int port = args.length > 1 ? Integer.parseInt(args[1]) : 14568;
+        int port = args.length > 1 ? Integer.parseInt(args[1]) : 14567;
 
         QuicMqttClient client = new QuicMqttClient(host, port, "quic-test-client");
 
@@ -203,12 +203,12 @@ public class QuicMqttClient {
             Thread.sleep(1000);
 
             System.out.println("=== Step 4: SUBSCRIBE ===");
-            client.subscribe("test/quic/#");
+            client.subscribe("a/+/b/+/c/#");
 
             Thread.sleep(500);
 
             System.out.println("=== Step 5: PUBLISH ===");
-            client.publish("test/quic/hello", "hello from QUIC MQTT client!");
+            client.publish("a/a/b/b/c/20", "hello from QUIC MQTT client!");
 
             Thread.sleep(3000);
 

@@ -9,9 +9,13 @@ netty:
   sslTcpPort: 8883
   sslWebsocketPort: 8884
   # QUIC 传输支持（RFC 9220 MQTT over QUIC）
-  # 默认关闭，启动前请确保 TLS 证书已配置
-  enableQuic: false
+  # 默认关闭，启动前请确保 TLS 证书已配置且运行平台有 netty-tcnative native 库
+  # native 库缺失时 QUIC 会自动降级关闭，不影响 TCP/WS 端口
+  enableQuic: true
   quicPort: 14567
+  # 单连接最大双向 stream 数 / 单 stream 最大收发缓冲（字节）
+  # quicMaxStreams: 1024
+  # quicMaxStreamData: 1048576
 
 cluster:
   # 集群名称，所有节点必须相同，非必填，默认值为JMQTT-CLUSTER

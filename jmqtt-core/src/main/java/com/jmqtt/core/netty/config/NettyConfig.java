@@ -32,6 +32,10 @@ public class NettyConfig {
 
     private Boolean enableQuic = false;
     private int quicPort = 14567;
+    /** QUIC 单连接最大双向 stream 数 */
+    private long quicMaxStreams = 1024;
+    /** QUIC 单条双向 stream 的最大收发缓冲（字节） */
+    private long quicMaxStreamData = 1024 * 1024;
 
     private TLS tls;
 

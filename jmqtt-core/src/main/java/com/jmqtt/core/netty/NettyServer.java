@@ -45,6 +45,7 @@ public class NettyServer implements Control {
     private final Class<? extends ServerChannel> clazz;
     private final ChannelEventExecutor nettyEventExecutor;
     private final ExecutorService executorService = Executors.newVirtualThreadPerTaskExecutor();
+    private volatile QuicServer quicServer;
 
     public NettyServer(NettyConfig nettyConfig, ChannelEventListener listener) {
         TLS tls = nettyConfig.getTls();
@@ -95,6 +96,13 @@ public class NettyServer implements Control {
 
         if (nettyConfig.getEnableSslWebsocket()) {
             startWebsocketServer(true, nettyConfig.getSslWebsocketPort());
+        }
+
+        // QUIC 按需创建：构造函数会分配 EventLoopGroup，未启用时不创建，避免空耗线程资源。
+        // 复用 NettyServer 的 nettyEventExecutor 与 executorService，QUIC 不单独建线程池。
+        if (Boolean.TRUE.equals(nettyConfig.getEnableQuic())) {
+            quicServer = new QuicServer(nettyConfig, nettyEventExecutor, executorService);
+            quicServer.start();
         }
     }
 
@@ -178,6 +186,9 @@ public class NettyServer implements Control {
 
     @Override
     public void stop() {
+        if (quicServer != null) {
+            quicServer.stop();
+        }
         if (selectorGroup != null) {
             selectorGroup.shutdownGracefully();
         }
