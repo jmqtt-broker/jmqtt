@@ -2,7 +2,7 @@ package com.jmqtt.core.cluster;
 
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.Subscription;
-import com.jmqtt.core.mqtt.store.SessionState;
+import com.jmqtt.core.mqtt.model.SessionState;
 import com.jmqtt.core.mqtt.timer.ScheduleTask;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;

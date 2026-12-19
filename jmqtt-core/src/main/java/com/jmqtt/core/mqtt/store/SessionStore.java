@@ -4,6 +4,7 @@ package com.jmqtt.core.mqtt.store;
 import cn.hutool.core.bean.BeanUtil;
 import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.mqtt.model.Message;
+import com.jmqtt.core.mqtt.model.SessionState;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;

@@ -1,5 +1,5 @@
 
-package com.jmqtt.core.mqtt.store;
+package com.jmqtt.core.mqtt.model;
 
 import cn.hutool.json.JSONUtil;
 import lombok.*;

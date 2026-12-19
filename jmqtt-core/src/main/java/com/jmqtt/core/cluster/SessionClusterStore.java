@@ -1,6 +1,6 @@
 package com.jmqtt.core.cluster;
 
-import com.jmqtt.core.mqtt.store.SessionState;
+import com.jmqtt.core.mqtt.model.SessionState;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.ignite.cache.query.QueryCursor;
 import org.apache.ignite.cache.query.ScanQuery;

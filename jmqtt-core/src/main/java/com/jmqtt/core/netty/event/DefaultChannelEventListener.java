@@ -8,7 +8,7 @@ import com.jmqtt.core.mqtt.helper.TopicAliasManager;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.MessageHeader;
 import com.jmqtt.core.mqtt.store.MessageStore;
-import com.jmqtt.core.mqtt.store.SessionState;
+import com.jmqtt.core.mqtt.model.SessionState;
 import com.jmqtt.core.mqtt.store.SessionStore;
 import com.jmqtt.core.mqtt.timer.TimerType;
 import com.jmqtt.core.mqtt.timer.TimerUtil;
