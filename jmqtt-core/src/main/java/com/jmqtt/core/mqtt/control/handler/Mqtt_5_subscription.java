@@ -87,7 +87,7 @@ public class Mqtt_5_subscription extends Mqtt_3_4_subscription {
             subscription.setOption(option);
             subscription.setProperty(topic.getProperty());
             boolean isNew = this.subscriptionMatcher.subscribe(subscription);
-            this.sessionStore.storeSubscriptionLocalOnlyAsync(subscription);
+            this.sessionStore.storeSubscription(subscription);
             JmqttCluster.putSubscription(clientId, subscription);
             if (shouldPushRetain(option, isNew)) {
                 this.messageDispatcher.pushRetainMessages(subscription, subTopic);

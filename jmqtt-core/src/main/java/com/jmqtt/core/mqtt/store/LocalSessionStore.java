@@ -67,7 +67,6 @@ public class LocalSessionStore implements SessionStore {
     @Override
     public boolean storeSubscription(Subscription subscription) {
         String clientId = subscription.getClientId();
-        String topic = subscription.getTopic();
         JmqttCluster.putSubscription(clientId, subscription);
         return true;
     }

@@ -1,20 +1,18 @@
 package com.jmqtt.core.mqtt.control;
 
 import com.jmqtt.core.cluster.ClusterConfig;
-import com.jmqtt.core.cluster.ClusterMessage;
 import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.helper.Reason;
-import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
 import com.jmqtt.core.netty.helper.ChannelUtil;
-import com.jmqtt.core.netty.session.ClientSession;
 import com.jmqtt.core.netty.session.ClientManager;
+import com.jmqtt.core.netty.session.ClientSession;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttUnsubAckMessage;
@@ -52,7 +50,7 @@ public class UnSubscribeCtrl extends BaseCtrl {
             if (!subscriptionMatcher.unSubscribe(topic, clientId)) {
                 reasonCode = Reason.NO_SUBSCRIPTION_EXISTED.getReasonCode();
             }
-            this.sessionStore.delSubscriptionLocalOnlyAsync(clientId, topic);
+            this.sessionStore.delSubscription(clientId, topic);
             JmqttCluster.removeSubscription(clientId, topic);
             log.debug("unSubscribe topic success, clientId: {}, topic: {}.", clientId, topic);
         }

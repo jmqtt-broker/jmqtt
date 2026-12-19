@@ -97,7 +97,7 @@ public class Mqtt_3_4_subscription implements SubscriptionHandler {
             String subTopic = topic.getTopicName();
             Subscription subscription = new Subscription(clusterConfig.getCurrentNodeName(), clientId, subTopic, topic.getQos(), null);
             this.subscriptionMatcher.subscribe(subscription);
-            this.sessionStore.storeSubscriptionLocalOnlyAsync(subscription);
+            this.sessionStore.storeSubscription(subscription);
             JmqttCluster.putSubscription(clientId, subscription);
             this.messageDispatcher.pushRetainMessages(subscription, subTopic);
             log.debug("subscribe topic success, clientId: {}, topic: {}.", clientId, subTopic);

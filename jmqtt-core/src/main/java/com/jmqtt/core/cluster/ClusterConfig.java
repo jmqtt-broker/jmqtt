@@ -1,6 +1,5 @@
 package com.jmqtt.core.cluster;
 
-import cn.hutool.core.util.IdUtil;
 import cn.hutool.core.util.StrUtil;
 import com.jmqtt.core.config.LocalConfig;
 import lombok.Getter;
