@@ -37,6 +37,55 @@ export interface ClientSession {
   brokerId?: string | null;
 }
 
+// 以下与后端 ClientDetailVO 对齐（时间均为毫秒时间戳）
+export interface ClientSubscriptionVO {
+  topic: string;
+  qos: number;
+  noLocal?: boolean | null;
+  retainAsPublished?: boolean | null;
+  retainHandling?: number | null;
+  subscriptionIdentifier?: number | null;
+}
+
+export interface ClientUserProperty {
+  key: string;
+  value: string;
+}
+
+export interface ClientWillMessage {
+  topic?: string | null;
+  payload: string;
+  qos: number;
+  retain: boolean;
+  payloadFormatIndicator: boolean;
+  willDelayInterval: number;
+  messageExpiryInterval: number;
+  contentType?: string | null;
+  responseTopic?: string | null;
+  correlationData?: string | null;
+  userProperties?: ClientUserProperty[];
+}
+
+export interface ClientConnectionProps {
+  sessionExpiryInterval: number;
+  receiveMaximum: number;
+  maximumPacketSize: number;
+  topicAliasMaximum: number;
+  requestResponseInfo: boolean;
+  requestProblemInfo: boolean;
+  retainAvailable: boolean;
+  wildcardSubscriptionAvailable: boolean;
+  sharedSubscriptionAvailable: boolean;
+  subscriptionIdentifierAvailable: boolean;
+  userProperties?: ClientUserProperty[];
+}
+
+export interface ClientSessionDetail extends ClientSession {
+  subscriptions: ClientSubscriptionVO[];
+  willMessage?: ClientWillMessage | null;
+  connectionProps?: ClientConnectionProps | null;
+}
+
 export interface MQTTClient {
   id: string;
   clientId: string;

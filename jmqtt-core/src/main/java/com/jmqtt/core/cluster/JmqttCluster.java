@@ -129,26 +129,27 @@ public class JmqttCluster {
         }
     }
 
-    public static void unicast(String brokerId, ClusterMessage<?> message) {
+    public static boolean unicast(String brokerId, ClusterMessage<?> message) {
         if (CLUSTER == null || clusterMessageDispatcher == null) {
             log.warn("unicast message to {} failed, cluster not initialized.", brokerId);
-            return;
+            return false;
         }
         ClusterNode target = findNode(brokerId);
         if (target == null) {
             log.warn("unicast message to {} failed, broker not found in current topology.", brokerId);
-            return;
+            return false;
         }
         if (clusterMessageDispatcher.unicast(target, message)) {
-            return;
+            return true;
         }
         // 首次发送失败（常见原因：对端拓扑视图尚未收敛、拿到的 ClusterNode 已失效），
         // 重新读取当前拓扑节点再发一次；刷新后节点通常已恢复可见。
         ClusterNode refreshed = findNode(brokerId);
         if (refreshed != null && clusterMessageDispatcher.unicast(refreshed, message)) {
-            return;
+            return true;
         }
         log.error("[ClusterMsg] unicast to {} failed after retry, message dropped.", brokerId);
+        return false;
     }
 
     public static void broadcastToKeeper(ClusterMessage<?> message) {

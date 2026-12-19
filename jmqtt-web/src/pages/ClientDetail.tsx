@@ -1,71 +1,91 @@
-import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate, NavLink } from 'react-router-dom';
+import React, { useState, useEffect, useCallback } from 'react';
+import { useParams, NavLink } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Wifi,
-  WifiOff,
-  ArrowLeft,
-  Server,
-  Clock,
-  Activity,
-  Settings,
-  FileText,
-  MessageSquare,
-  Power,
-  ChevronRight,
-  Copy,
-  CheckCircle2,
-  AlertCircle,
-  Info,
-  Tag,
-  Calendar,
-  Hash,
-  Maximize2,
-  Shield,
-  Zap,
-  Bell,
-  Trash2,
-  X
+  Wifi, WifiOff, ArrowLeft, Settings, FileText, Power,
+  Copy, CheckCircle2, AlertCircle, Info, Bell, RefreshCw
 } from 'lucide-react';
-import type { MQTTClient, ClientDetail as ClientDetailType } from '../types/mqtt';
-import { mockApi } from '../services/mockApi';
+import type { ClientSessionDetail, ClientStatus, ClientConnectionProps, ClientWillMessage } from '../types/mqtt';
+import { getClientDetail, getMe, disconnectClient } from '../api';
+
+const STATUS_META: Record<ClientStatus, { label: string; badge: string }> = {
+  ONLINE: { label: '在线', badge: 'bg-emerald-500/20 text-emerald-400' },
+  OFFLINE: { label: '离线', badge: 'bg-amber-500/20 text-amber-400' },
+  EXPIRED: { label: '过期', badge: 'bg-slate-700 text-slate-400' }
+};
+
+function formatBytes(bytes: number) {
+  if (!bytes || bytes <= 0) return '0 B';
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+}
+
+function formatDuration(seconds: number) {
+  const s = Math.max(0, Math.floor(seconds));
+  const days = Math.floor(s / 86400);
+  const hours = Math.floor((s % 86400) / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  if (days > 0) return `${days}天 ${hours}小时`;
+  if (hours > 0) return `${hours}小时 ${mins}分钟`;
+  return `${mins}分钟`;
+}
+
+function formatTime(ts?: number | null) {
+  return ts == null ? '-' : new Date(ts).toLocaleString('zh-CN');
+}
 
 export default function ClientDetail() {
   const { clientId } = useParams<{ clientId: string }>();
-  const navigate = useNavigate();
-  const [client, setClient] = useState<MQTTClient | null>(null);
-  const [clientDetail, setClientDetail] = useState<ClientDetailType | null>(null);
+  const [detail, setDetail] = useState<ClientSessionDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [activeTab, setActiveTab] = useState<'overview' | 'connection' | 'will'>('overview');
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [isSuperuser, setIsSuperuser] = useState<boolean | null>(null);
   const [showDisconnectConfirm, setShowDisconnectConfirm] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
+  const [disconnectError, setDisconnectError] = useState('');
+
+  const loadDetail = useCallback(async (id: string) => {
+    try {
+      setLoading(true);
+      setError('');
+      const data = await getClientDetail(id);
+      setDetail(data);
+    } catch (e) {
+      setDetail(null);
+      setError(e instanceof Error ? e.message : '加载客户端详情失败');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (clientId) {
-      loadClientDetail(clientId);
+      loadDetail(clientId);
     }
-  }, [clientId]);
+  }, [clientId, loadDetail]);
 
-  const loadClientDetail = async (id: string) => {
-    setLoading(true);
-    const [clientData, detailData] = await Promise.all([
-      mockApi.getClientById(id),
-      mockApi.getClientDetailById(id)
-    ]);
-    setClient(clientData);
-    setClientDetail(detailData);
-    setLoading(false);
-  };
-
-  const handleDisconnect = () => {
-    setShowDisconnectConfirm(true);
-  };
+  useEffect(() => {
+    getMe().then((me) => setIsSuperuser(!!me.superuser)).catch(() => setIsSuperuser(false));
+  }, []);
 
   const confirmDisconnect = async () => {
-    if (client) {
-      await mockApi.disconnectClient(client.id);
+    if (!detail) return;
+    try {
+      setDisconnecting(true);
+      setDisconnectError('');
+      await disconnectClient(detail.clientId);
       setShowDisconnectConfirm(false);
-      navigate('/monitor/clients');
+      // 等待服务端关闭 channel 并落库会话状态后再重新加载详情
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await loadDetail(detail.clientId);
+    } catch (e) {
+      setDisconnectError(e instanceof Error ? e.message : '断开连接失败');
+    } finally {
+      setDisconnecting(false);
     }
   };
 
@@ -73,23 +93,6 @@ export default function ClientDetail() {
     navigator.clipboard.writeText(text);
     setCopiedField(field);
     setTimeout(() => setCopiedField(null), 2000);
-  };
-
-  const formatBytes = (bytes: number) => {
-    if (bytes === 0) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
-  };
-
-  const formatDuration = (seconds: number) => {
-    const days = Math.floor(seconds / 86400);
-    const hours = Math.floor((seconds % 86400) / 3600);
-    const mins = Math.floor((seconds % 3600) / 60);
-    if (days > 0) return `${days}天 ${hours}小时`;
-    if (hours > 0) return `${hours}小时 ${mins}分钟`;
-    return `${mins}分钟`;
   };
 
   if (loading) {
@@ -100,12 +103,12 @@ export default function ClientDetail() {
     );
   }
 
-  if (!client || !clientDetail) {
+  if (!detail) {
     return (
       <div className="p-6">
         <div className="text-center py-12">
           <AlertCircle className="w-12 h-12 mx-auto mb-3 text-red-400" />
-          <p className="text-slate-400">客户端不存在或已被断开</p>
+          <p className="text-slate-400">{error || '客户端不存在或已被断开'}</p>
           <NavLink
             to="/monitor/clients"
             className="mt-4 inline-flex items-center gap-2 text-blue-400 hover:text-blue-300"
@@ -117,6 +120,16 @@ export default function ClientDetail() {
       </div>
     );
   }
+
+  const statusMeta = STATUS_META[detail.status] ?? STATUS_META.EXPIRED;
+  const isOnline = detail.status === 'ONLINE';
+  const connectionDuration = (() => {
+    if (detail.onlineTime == null) return null;
+    const end = isOnline ? Date.now() : (detail.offlineTime ?? detail.expireTime ?? Date.now());
+    return Math.max(0, (end - detail.onlineTime) / 1000);
+  })();
+  const willMessage = detail.willMessage ?? null;
+  const connectionProps = detail.connectionProps ?? null;
 
   const InfoCard = ({ title, children, className = '' }: { title: string; children: React.ReactNode; className?: string }) => (
     <motion.div
@@ -135,7 +148,7 @@ export default function ClientDetail() {
     <div className="flex items-start justify-between py-2 border-b border-slate-700/50 last:border-0">
       <span className="text-slate-400 text-sm">{label}</span>
       <div className="flex items-center gap-2">
-        <span className="text-white text-sm font-medium">{value}</span>
+        <span className="text-white text-sm font-medium break-all">{value}</span>
         {copyable && (
           <button
             onClick={() => copyToClipboard(copyValue || String(value), label)}
@@ -147,18 +160,6 @@ export default function ClientDetail() {
       </div>
     </div>
   );
-
-  const StatusBadge = ({ status }: { status: string }) => {
-    const isOnline = status === 'online';
-    return (
-      <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium ${
-        isOnline ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-700 text-slate-400'
-      }`}>
-        {isOnline ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
-        {isOnline ? '在线' : '离线'}
-      </span>
-    );
-  };
 
   return (
     <div className="p-6">
@@ -173,33 +174,51 @@ export default function ClientDetail() {
 
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-4">
-            <div className={`w-14 h-14 rounded-xl flex items-center justify-center ${
-              clientDetail.status === 'online' ? 'bg-emerald-500/20' : 'bg-slate-700'
-            }`}>
-              {clientDetail.status === 'online' ? (
-                <Wifi className="w-7 h-7 text-emerald-400" />
-              ) : (
-                <WifiOff className="w-7 h-7 text-slate-400" />
-              )}
+            <div className={`w-14 h-14 rounded-xl flex items-center justify-center ${isOnline ? 'bg-emerald-500/20' : 'bg-slate-700'}`}>
+              {isOnline ? <Wifi className="w-7 h-7 text-emerald-400" /> : <WifiOff className="w-7 h-7 text-slate-400" />}
             </div>
             <div>
-              <h1 className="text-2xl font-bold text-white">{client.clientId}</h1>
+              <h1 className="text-2xl font-bold text-white">{detail.clientId}</h1>
               <div className="flex items-center gap-3 mt-1">
-                <StatusBadge status={clientDetail.status} />
-                <span className="text-slate-400 text-sm">{client.username || '未认证'}</span>
+                <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium ${statusMeta.badge}`}>
+                  {isOnline ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
+                  {statusMeta.label}
+                </span>
+                <span className="text-slate-400 text-sm">{detail.username || '未认证'}</span>
                 <span className="text-slate-500 text-sm">|</span>
-                <span className="text-slate-400 text-sm">{client.peername}</span>
+                <span className="text-slate-400 text-sm">{detail.address || '-'}</span>
               </div>
             </div>
           </div>
 
-          <button
-            onClick={handleDisconnect}
-            className="flex items-center gap-2 px-4 py-2 bg-red-500/20 text-red-400 hover:bg-red-500/30 rounded-lg transition-colors"
-          >
-            <Power className="w-4 h-4" />
-            断开连接
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => loadDetail(detail.clientId)}
+              disabled={loading}
+              className="flex items-center gap-2 px-3 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              刷新
+            </button>
+            <button
+              onClick={() => {
+                setDisconnectError('');
+                setShowDisconnectConfirm(true);
+              }}
+              disabled={isSuperuser !== true || !isOnline || disconnecting}
+              className="flex items-center gap-2 px-4 py-2 bg-red-500/20 hover:bg-red-500/30 text-red-400 rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-red-500/20"
+              title={
+                isSuperuser !== true
+                  ? '仅超级用户可操作'
+                  : !isOnline
+                    ? '客户端不在线，无法断开'
+                    : '断开连接'
+              }
+            >
+              <Power className="w-4 h-4" />
+              断开连接
+            </button>
+          </div>
         </div>
       </div>
 
@@ -229,37 +248,24 @@ export default function ClientDetail() {
           <div className="lg:col-span-2 space-y-6">
             <InfoCard title="基本信息">
               <div className="grid grid-cols-2 gap-4">
-                <InfoItem label="所属节点" value={clientDetail.node} />
-                <InfoItem label="客户端版本" value={clientDetail.version} />
-                <InfoItem label="协议版本" value={`MQTT ${client.protocolVersion}`} />
-                <InfoItem label="Clean Start" value={clientDetail.cleanStart ? '是' : '否'} />
-                <InfoItem label="心跳周期" value={`${client.keepalive} 秒`} />
-                <InfoItem label="客户端ID" value={client.clientId} copyable />
+                <InfoItem label="所属节点" value={detail.brokerId || '-'} />
+                <InfoItem label="协议版本" value={`MQTT ${detail.protocolVersion}`} />
+                <InfoItem label="Clean Start" value={detail.cleanStart ? '是' : '否'} />
+                <InfoItem label="心跳周期" value={detail.keepalive != null ? `${detail.keepalive} 秒` : '-'} />
+                <InfoItem label="客户端ID" value={detail.clientId} copyable />
+                <InfoItem label="连接地址" value={detail.address || '-'} copyable={!!detail.address} copyValue={detail.address || ''} />
               </div>
             </InfoCard>
 
             <InfoCard title="时间信息">
               <div className="grid grid-cols-2 gap-4">
-                <InfoItem
-                  label="上线时间"
-                  value={new Date(clientDetail.connectedAt).toLocaleString('zh-CN')}
-                />
+                <InfoItem label="上线时间" value={formatTime(detail.onlineTime)} />
+                <InfoItem label="离线时间" value={formatTime(detail.offlineTime)} />
+                <InfoItem label="过期时间" value={formatTime(detail.expireTime)} />
                 <InfoItem
                   label="连接时长"
-                  value={formatDuration(clientDetail.connectionDuration)}
+                  value={connectionDuration != null ? formatDuration(connectionDuration) : '-'}
                 />
-                {clientDetail.disconnectedAt && (
-                  <InfoItem
-                    label="离线时间"
-                    value={new Date(clientDetail.disconnectedAt).toLocaleString('zh-CN')}
-                  />
-                )}
-                {clientDetail.lastSeen && (
-                  <InfoItem
-                    label="最后活跃"
-                    value={new Date(clientDetail.lastSeen).toLocaleString('zh-CN')}
-                  />
-                )}
               </div>
             </InfoCard>
 
@@ -267,22 +273,22 @@ export default function ClientDetail() {
               <div className="grid grid-cols-4 gap-4">
                 <div className="bg-slate-900/50 rounded-lg p-4">
                   <p className="text-slate-400 text-xs mb-1">接收消息</p>
-                  <p className="text-emerald-400 text-xl font-bold">{client.messagesReceived.toLocaleString()}</p>
-                  <p className="text-slate-500 text-xs">{formatBytes(client.bytesReceived)}</p>
+                  <p className="text-emerald-400 text-xl font-bold">0</p>
+                  <p className="text-slate-500 text-xs">0 B</p>
                 </div>
                 <div className="bg-slate-900/50 rounded-lg p-4">
                   <p className="text-slate-400 text-xs mb-1">发送消息</p>
-                  <p className="text-blue-400 text-xl font-bold">{client.messagesSent.toLocaleString()}</p>
-                  <p className="text-slate-500 text-xs">{formatBytes(client.bytesSent)}</p>
+                  <p className="text-blue-400 text-xl font-bold">0</p>
+                  <p className="text-slate-500 text-xs">0 B</p>
                 </div>
                 <div className="bg-slate-900/50 rounded-lg p-4">
                   <p className="text-slate-400 text-xs mb-1">订阅数</p>
-                  <p className="text-amber-400 text-xl font-bold">{client.subscriptions.length}</p>
+                  <p className="text-amber-400 text-xl font-bold">{detail.subscriptions.length}</p>
                   <p className="text-slate-500 text-xs">活跃订阅</p>
                 </div>
                 <div className="bg-slate-900/50 rounded-lg p-4">
                   <p className="text-slate-400 text-xs mb-1">消息速率</p>
-                  <p className="text-purple-400 text-xl font-bold">{clientDetail.messagesPerSecond.toFixed(1)}</p>
+                  <p className="text-purple-400 text-xl font-bold">0.0</p>
                   <p className="text-slate-500 text-xs">msg/s</p>
                 </div>
               </div>
@@ -291,15 +297,15 @@ export default function ClientDetail() {
 
           <div className="space-y-6">
             <InfoCard title="订阅列表">
-              {client.subscriptions.length > 0 ? (
+              {detail.subscriptions.length > 0 ? (
                 <div className="space-y-2">
-                  {client.subscriptions.map((sub) => (
+                  {detail.subscriptions.map((sub) => (
                     <div
-                      key={sub.id}
-                      className="flex items-center justify-between py-2 border-b border-slate-700/50 last:border-0"
+                      key={sub.topic}
+                      className="flex items-center justify-between py-2 border-b border-slate-700/50 last:border-0 gap-2"
                     >
-                      <span className="text-slate-300 text-sm font-mono">{sub.topic}</span>
-                      <span className="px-2 py-0.5 bg-blue-500/20 text-blue-400 rounded text-xs">
+                      <span className="text-slate-300 text-sm font-mono break-all">{sub.topic}</span>
+                      <span className="px-2 py-0.5 bg-blue-500/20 text-blue-400 rounded text-xs flex-shrink-0">
                         QoS {sub.qos}
                       </span>
                     </div>
@@ -313,15 +319,15 @@ export default function ClientDetail() {
             <InfoCard title="客户端属性">
               <div className="space-y-2">
                 <div className="flex items-center justify-between py-2">
-                  <span className="text-slate-400 text-sm">桥接模式</span>
-                  <span className={`text-sm ${client.isBridge ? 'text-amber-400' : 'text-slate-500'}`}>
-                    {client.isBridge ? '是' : '否'}
+                  <span className="text-slate-400 text-sm">持久会话</span>
+                  <span className={`text-sm ${!detail.cleanStart ? 'text-emerald-400' : 'text-slate-500'}`}>
+                    {!detail.cleanStart ? '是' : '否'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between py-2">
-                  <span className="text-slate-400 text-sm">持久会话</span>
-                  <span className={`text-sm ${!client.cleanSession ? 'text-emerald-400' : 'text-slate-500'}`}>
-                    {!client.cleanSession ? '是' : '否'}
+                  <span className="text-slate-400 text-sm">在线状态</span>
+                  <span className={`text-sm ${isOnline ? 'text-emerald-400' : 'text-slate-500'}`}>
+                    {statusMeta.label}
                   </span>
                 </div>
               </div>
@@ -330,222 +336,214 @@ export default function ClientDetail() {
         </div>
       )}
 
-      {activeTab === 'connection' && clientDetail.connectionProps && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <InfoCard title="会话配置">
-            <div className="space-y-2">
-              <InfoItem
-                label="Session 有效期"
-                value={clientDetail.connectionProps.sessionExpiryInterval > 0
-                  ? `${clientDetail.connectionProps.sessionExpiryInterval} 秒`
-                  : '永不过期'
-                }
-              />
-              <InfoItem
-                label="最大接收值 (Receive Maximum)"
-                value={clientDetail.connectionProps.receiveMaximum}
-              />
-              <InfoItem
-                label="最大数据包大小"
-                value={formatBytes(clientDetail.connectionProps.maximumPacketSize)}
-              />
-              <InfoItem
-                label="主题别名最大值"
-                value={clientDetail.connectionProps.topicAliasMaximum}
-              />
-            </div>
-          </InfoCard>
-
-          <InfoCard title="功能标志">
-            <div className="space-y-2">
-              <InfoItem
-                label="请求响应信息"
-                value={clientDetail.connectionProps.requestResponseInfo ? '已启用' : '未启用'}
-              />
-              <InfoItem
-                label="请求错误信息"
-                value={clientDetail.connectionProps.requestProblemInfo ? '已启用' : '未启用'}
-              />
-              <InfoItem
-                label="保留消息可用"
-                value={clientDetail.connectionProps.retainAvailable ? '是' : '否'}
-              />
-              <InfoItem
-                label="通配符订阅可用"
-                value={clientDetail.connectionProps.wildcardSubscriptionAvailable ? '是' : '否'}
-              />
-              <InfoItem
-                label="共享订阅可用"
-                value={clientDetail.connectionProps.sharedSubscriptionAvailable ? '是' : '否'}
-              />
-              <InfoItem
-                label="订阅标识符可用"
-                value={clientDetail.connectionProps.subscriptionIdentifierAvailable ? '是' : '否'}
-              />
-            </div>
-          </InfoCard>
-
-          {clientDetail.connectionProps.userProperties && clientDetail.connectionProps.userProperties.length > 0 && (
-            <InfoCard title="用户属性" className="lg:col-span-2">
-              <div className="grid grid-cols-2 gap-4">
-                {clientDetail.connectionProps.userProperties.map((prop, index) => (
-                  <div key={index} className="flex items-center justify-between py-2 border-b border-slate-700/50">
-                    <span className="text-slate-400 text-sm">{prop.key}</span>
-                    <span className="text-white text-sm font-mono">{prop.value}</span>
-                  </div>
-                ))}
-              </div>
-            </InfoCard>
-          )}
-        </div>
+      {activeTab === 'connection' && (
+        connectionProps ? (
+          <ConnectionPropsView props={connectionProps} InfoCard={InfoCard} InfoItem={InfoItem} />
+        ) : (
+          <div className="text-center py-12">
+            <Settings className="w-12 h-12 mx-auto mb-3 text-slate-500" />
+            <p className="text-slate-400">该客户端未上报 MQTT 5 连接属性</p>
+          </div>
+        )
       )}
 
-      {activeTab === 'will' && clientDetail.willMessage && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <InfoCard title="遗嘱消息基本信息">
-            <div className="space-y-2">
-              <InfoItem label="主题" value={clientDetail.willMessage.topic} copyable />
-              <InfoItem label="QoS" value={`QoS ${clientDetail.willMessage.qos}`} />
-              <InfoItem
-                label="保留标志"
-                value={clientDetail.willMessage.retain ? '是' : '否'}
-              />
-              <InfoItem
-                label="有效载荷指示器"
-                value={clientDetail.willMessage.payloadFormatIndicator ? '是' : '否'}
-              />
-            </div>
-          </InfoCard>
-
-          <InfoCard title="遗嘱消息时间配置">
-            <div className="space-y-2">
-              <InfoItem
-                label="延迟时间"
-                value={`${clientDetail.willMessage.willDelayInterval} 秒`}
-              />
-              <InfoItem
-                label="消息过期时间"
-                value={clientDetail.willMessage.messageExpiryInterval > 0
-                  ? `${clientDetail.willMessage.messageExpiryInterval} 秒`
-                  : '永不过期'
-                }
-              />
-              <InfoItem
-                label="内容类型"
-                value={clientDetail.willMessage.contentType || 'application/octet-stream'}
-              />
-              <InfoItem
-                label="响应主题"
-                value={clientDetail.willMessage.responseTopic || '-'}
-              />
-            </div>
-          </InfoCard>
-
-          <InfoCard title="遗嘱消息内容" className="lg:col-span-2">
-            <div className="bg-slate-900/50 rounded-lg p-4">
-              <div className="flex items-center justify-between mb-3">
-                <span className="text-slate-400 text-sm">消息内容</span>
-                <button
-                  onClick={() => copyToClipboard(clientDetail.willMessage!.payload, 'payload')}
-                  className="text-slate-500 hover:text-blue-400 transition-colors"
-                >
-                  {copiedField === 'payload' ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                </button>
-              </div>
-              <pre className="text-slate-300 text-sm font-mono whitespace-pre-wrap break-all">
-                {clientDetail.willMessage.payload}
-              </pre>
-            </div>
-            {clientDetail.willMessage.correlationData && (
-              <div className="mt-4 bg-slate-900/50 rounded-lg p-4">
-                <div className="flex items-center justify-between mb-3">
-                  <span className="text-slate-400 text-sm">对比数据 (Correlation Data)</span>
-                  <button
-                    onClick={() => copyToClipboard(clientDetail.willMessage!.correlationData!, 'correlation')}
-                    className="text-slate-500 hover:text-blue-400 transition-colors"
-                  >
-                    {copiedField === 'correlation' ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                  </button>
-                </div>
-                <pre className="text-slate-300 text-sm font-mono whitespace-pre-wrap break-all">
-                  {clientDetail.willMessage.correlationData}
-                </pre>
-              </div>
-            )}
-          </InfoCard>
-
-          {clientDetail.willMessage.userProperties && clientDetail.willMessage.userProperties.length > 0 && (
-            <InfoCard title="用户属性" className="lg:col-span-2">
-              <div className="grid grid-cols-2 gap-4">
-                {clientDetail.willMessage.userProperties.map((prop, index) => (
-                  <div key={index} className="flex items-center justify-between py-2 border-b border-slate-700/50">
-                    <span className="text-slate-400 text-sm">{prop.key}</span>
-                    <span className="text-white text-sm font-mono">{prop.value}</span>
-                  </div>
-                ))}
-              </div>
-            </InfoCard>
-          )}
-        </div>
-      )}
-
-      {activeTab === 'will' && !clientDetail.willMessage && (
-        <div className="text-center py-12">
-          <Bell className="w-12 h-12 mx-auto mb-3 text-slate-500" />
-          <p className="text-slate-400">此客户端未设置遗嘱消息</p>
-        </div>
+      {activeTab === 'will' && (
+        willMessage ? (
+          <WillMessageView
+            will={willMessage}
+            InfoCard={InfoCard}
+            InfoItem={InfoItem}
+            copiedField={copiedField}
+            copyToClipboard={copyToClipboard}
+          />
+        ) : (
+          <div className="text-center py-12">
+            <Bell className="w-12 h-12 mx-auto mb-3 text-slate-500" />
+            <p className="text-slate-400">此客户端未设置遗嘱消息</p>
+          </div>
+        )
       )}
 
       <AnimatePresence>
         {showDisconnectConfirm && (
-          <>
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
+            onClick={() => { if (!disconnecting) setShowDisconnectConfirm(false); }}
+          >
             <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50"
-              onClick={() => setShowDisconnectConfirm(false)}
-            />
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 20 }}
-              className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-md z-50"
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-slate-800 rounded-xl border border-slate-700 max-w-md w-full p-6"
+              onClick={(e) => e.stopPropagation()}
             >
-              <div className="bg-slate-800 rounded-2xl border border-slate-700 shadow-2xl overflow-hidden">
-                <div className="p-6">
-                  <div className="flex items-start gap-4">
-                    <div className="w-12 h-12 rounded-full bg-red-500/20 flex items-center justify-center flex-shrink-0">
-                      <Power className="w-6 h-6 text-red-400" />
-                    </div>
-                    <div className="flex-1">
-                      <h3 className="text-lg font-semibold text-white mb-2">确认断开连接</h3>
-                      <p className="text-slate-400 text-sm">
-                        确定要断开客户端 <span className="text-white font-medium">{client?.clientId}</span> 的连接吗？此操作将立即终止该客户端的会话。
-                      </p>
-                    </div>
-                  </div>
+              <div className="flex items-center gap-3 mb-4">
+                <div className="w-10 h-10 rounded-lg bg-red-500/20 flex items-center justify-center flex-shrink-0">
+                  <Power className="w-5 h-5 text-red-400" />
                 </div>
-                <div className="px-6 py-4 bg-slate-800/50 border-t border-slate-700 flex justify-end gap-3">
-                  <button
-                    onClick={() => setShowDisconnectConfirm(false)}
-                    className="px-4 py-2 text-slate-400 hover:text-white transition-colors text-sm font-medium"
-                  >
-                    取消
-                  </button>
-                  <button
-                    onClick={confirmDisconnect}
-                    className="px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-lg transition-colors text-sm font-medium flex items-center gap-2"
-                  >
-                    <Power className="w-4 h-4" />
-                    确认断开
-                  </button>
+                <div>
+                  <h3 className="text-lg font-bold text-white">断开连接</h3>
+                  <p className="text-slate-400 text-sm">
+                    确认断开客户端 <span className="text-white font-mono break-all">{detail.clientId}</span> 的连接？
+                  </p>
                 </div>
               </div>
+              <p className="text-slate-400 text-sm mb-4">
+                断开后客户端将立即下线；若该客户端设置了遗嘱消息，将按遗嘱规则发布；Clean Start=false 的持久会话在过期前仍会保留。
+              </p>
+              {disconnectError && (
+                <div className="mb-4 flex items-center gap-2 px-3 py-2 bg-red-500/10 border border-red-500/30 rounded-lg text-red-300 text-sm">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                  {disconnectError}
+                </div>
+              )}
+              <div className="flex justify-end gap-2">
+                <button
+                  onClick={() => setShowDisconnectConfirm(false)}
+                  disabled={disconnecting}
+                  className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors disabled:opacity-50"
+                >
+                  取消
+                </button>
+                <button
+                  onClick={confirmDisconnect}
+                  disabled={disconnecting}
+                  className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg text-sm transition-colors disabled:opacity-50"
+                >
+                  {disconnecting ? '断开中...' : '确认断开'}
+                </button>
+              </div>
             </motion.div>
-          </>
+          </motion.div>
         )}
       </AnimatePresence>
+    </div>
+  );
+}
+
+function ConnectionPropsView({ props, InfoCard, InfoItem }: {
+  props: ClientConnectionProps;
+  InfoCard: React.ComponentType<{ title: string; children: React.ReactNode; className?: string }>;
+  InfoItem: React.ComponentType<{ label: string; value: React.ReactNode; copyable?: boolean; copyValue?: string }>;
+}) {
+  const yesNo = (b: boolean) => (b ? '是' : '否');
+  const onOff = (b: boolean) => (b ? '已启用' : '未启用');
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <InfoCard title="会话配置">
+        <div className="space-y-2">
+          <InfoItem label="Session 有效期" value={props.sessionExpiryInterval > 0 ? `${props.sessionExpiryInterval} 秒` : '永不过期'} />
+          <InfoItem label="最大接收值 (Receive Maximum)" value={props.receiveMaximum} />
+          <InfoItem label="最大数据包大小" value={formatBytes(props.maximumPacketSize)} />
+          <InfoItem label="主题别名最大值" value={props.topicAliasMaximum} />
+        </div>
+      </InfoCard>
+
+      <InfoCard title="功能标志">
+        <div className="space-y-2">
+          <InfoItem label="请求响应信息" value={onOff(props.requestResponseInfo)} />
+          <InfoItem label="请求错误信息" value={onOff(props.requestProblemInfo)} />
+          <InfoItem label="保留消息可用" value={yesNo(props.retainAvailable)} />
+          <InfoItem label="通配符订阅可用" value={yesNo(props.wildcardSubscriptionAvailable)} />
+          <InfoItem label="共享订阅可用" value={yesNo(props.sharedSubscriptionAvailable)} />
+          <InfoItem label="订阅标识符可用" value={yesNo(props.subscriptionIdentifierAvailable)} />
+        </div>
+      </InfoCard>
+
+      {props.userProperties && props.userProperties.length > 0 && (
+        <InfoCard title="用户属性" className="lg:col-span-2">
+          <div className="grid grid-cols-2 gap-4">
+            {props.userProperties.map((prop, index) => (
+              <div key={`${prop.key}-${index}`} className="flex items-center justify-between py-2 border-b border-slate-700/50">
+                <span className="text-slate-400 text-sm">{prop.key}</span>
+                <span className="text-white text-sm font-mono">{prop.value}</span>
+              </div>
+            ))}
+          </div>
+        </InfoCard>
+      )}
+    </div>
+  );
+}
+
+function WillMessageView({ will, InfoCard, InfoItem, copiedField, copyToClipboard }: {
+  will: ClientWillMessage;
+  InfoCard: React.ComponentType<{ title: string; children: React.ReactNode; className?: string }>;
+  InfoItem: React.ComponentType<{ label: string; value: React.ReactNode; copyable?: boolean; copyValue?: string }>;
+  copiedField: string | null;
+  copyToClipboard: (text: string, field: string) => void;
+}) {
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <InfoCard title="遗嘱消息基本信息">
+        <div className="space-y-2">
+          <InfoItem label="主题" value={will.topic || '-'} copyable={!!will.topic} copyValue={will.topic || ''} />
+          <InfoItem label="QoS" value={`QoS ${will.qos}`} />
+          <InfoItem label="保留标志" value={will.retain ? '是' : '否'} />
+          <InfoItem label="有效载荷指示器" value={will.payloadFormatIndicator ? '是' : '否'} />
+        </div>
+      </InfoCard>
+
+      <InfoCard title="遗嘱消息时间配置">
+        <div className="space-y-2">
+          <InfoItem label="延迟时间" value={`${will.willDelayInterval} 秒`} />
+          <InfoItem
+            label="消息过期时间"
+            value={will.messageExpiryInterval > 0 ? `${will.messageExpiryInterval} 秒` : '永不过期'}
+          />
+          <InfoItem label="内容类型" value={will.contentType || 'application/octet-stream'} />
+          <InfoItem label="响应主题" value={will.responseTopic || '-'} />
+        </div>
+      </InfoCard>
+
+      <InfoCard title="遗嘱消息内容" className="lg:col-span-2">
+        <div className="bg-slate-900/50 rounded-lg p-4">
+          <div className="flex items-center justify-between mb-3">
+            <span className="text-slate-400 text-sm">消息内容</span>
+            <button
+              onClick={() => copyToClipboard(will.payload, 'payload')}
+              className="text-slate-500 hover:text-blue-400 transition-colors"
+            >
+              {copiedField === 'payload' ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+            </button>
+          </div>
+          <pre className="text-slate-300 text-sm font-mono whitespace-pre-wrap break-all">
+            {will.payload}
+          </pre>
+        </div>
+        {will.correlationData && (
+          <div className="mt-4 bg-slate-900/50 rounded-lg p-4">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-slate-400 text-sm">对比数据 (Correlation Data)</span>
+              <button
+                onClick={() => copyToClipboard(will.correlationData!, 'correlation')}
+                className="text-slate-500 hover:text-blue-400 transition-colors"
+              >
+                {copiedField === 'correlation' ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+              </button>
+            </div>
+            <pre className="text-slate-300 text-sm font-mono whitespace-pre-wrap break-all">
+              {will.correlationData}
+            </pre>
+          </div>
+        )}
+      </InfoCard>
+
+      {will.userProperties && will.userProperties.length > 0 && (
+        <InfoCard title="用户属性" className="lg:col-span-2">
+          <div className="grid grid-cols-2 gap-4">
+            {will.userProperties.map((prop, index) => (
+              <div key={`${prop.key}-${index}`} className="flex items-center justify-between py-2 border-b border-slate-700/50">
+                <span className="text-slate-400 text-sm">{prop.key}</span>
+                <span className="text-white text-sm font-mono">{prop.value}</span>
+              </div>
+            ))}
+          </div>
+        </InfoCard>
+      )}
     </div>
   );
 }

@@ -6,7 +6,7 @@ import {
   ChevronLeft, ChevronRight, RefreshCw, Clock, Power, Shield
 } from 'lucide-react';
 import type { ClientSession, ClientStatus } from '../types/mqtt';
-import { getClients } from '../api';
+import { getClients, getMe, disconnectClient } from '../api';
 
 const DEFAULT_PAGE_SIZE = 10;
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
@@ -31,6 +31,31 @@ function formatTime(ts?: number | null): string {
   return new Date(ts).toLocaleString();
 }
 
+/** 把剩余毫秒格式化为倒计时文本：D天 HH:mm:ss 或 HH:mm:ss */
+function formatRemaining(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const days = Math.floor(totalSec / 86400);
+  const hours = Math.floor((totalSec % 86400) / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  const seconds = totalSec % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (days > 0) return `${days}天 ${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+  return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+}
+
+/** 过期时间展示：未到期显示倒计时，到期后显示静态时间 */
+function renderExpireTime(expireTime: number | null | undefined, now: number) {
+  if (expireTime == null) return <span>-</span>;
+  if (expireTime > now) {
+    return (
+      <span className="text-amber-400 font-mono" title={`过期时间：${formatTime(expireTime)}`}>
+        {formatRemaining(expireTime - now)}
+      </span>
+    );
+  }
+  return <span>{formatTime(expireTime)}</span>;
+}
+
 const STATUS_META: Record<ClientStatus, { label: string; badge: string; dot: string }> = {
   ONLINE: { label: '在线', badge: 'bg-emerald-500/15 text-emerald-400', dot: 'bg-emerald-400' },
   OFFLINE: { label: '离线', badge: 'bg-amber-500/15 text-amber-400', dot: 'bg-amber-400' },
@@ -50,6 +75,11 @@ export default function ClientManagement() {
   const [appliedKeyword, setAppliedKeyword] = useState('');
   const [protocolVersion, setProtocolVersion] = useState('all');
   const [selectedClient, setSelectedClient] = useState<ClientSession | null>(null);
+  const [isSuperuser, setIsSuperuser] = useState<boolean | null>(null);
+  const [disconnectTarget, setDisconnectTarget] = useState<ClientSession | null>(null);
+  const [disconnecting, setDisconnecting] = useState(false);
+  const [disconnectError, setDisconnectError] = useState('');
+  const [now, setNow] = useState<number>(() => Date.now());
 
   const fetchClients = async (p: number, ps: number, kw: string, version: string) => {
     try {
@@ -74,6 +104,7 @@ export default function ClientManagement() {
       setTotal(res.total);
       setTotalPages(res.totalPages);
       setPage(res.page);
+      setNow(Date.now());
     } catch (e) {
       setError(e instanceof Error ? e.message : '加载客户端列表失败');
     } finally {
@@ -83,7 +114,37 @@ export default function ClientManagement() {
 
   useEffect(() => {
     fetchClients(1, DEFAULT_PAGE_SIZE, '', 'all');
+    getMe().then((me) => setIsSuperuser(!!me.superuser)).catch(() => {});
   }, []);
+
+  // 当前页存在未到期的过期时间时，每秒刷新时钟驱动倒计时；全部到期后自动停止
+  useEffect(() => {
+    const hasActiveCountdown = () => clients.some((c) => c.expireTime != null && c.expireTime > Date.now());
+    if (!hasActiveCountdown()) return;
+    const timer = window.setInterval(() => {
+      const nowMs = Date.now();
+      setNow(nowMs);
+      // 某行倒计时结束：前端立即把仍为 OFFLINE 且已到期的会话标记为 EXPIRED（无需等后端刷新）
+      setClients((prev) => {
+        let changed = false;
+        const next = prev.map((c) => {
+          if (c.status === 'OFFLINE' && c.expireTime != null && c.expireTime <= nowMs) {
+            changed = true;
+            return { ...c, status: 'EXPIRED' as ClientStatus };
+          }
+          return c;
+        });
+        return changed ? next : prev;
+      });
+      setSelectedClient((prev) =>
+        prev && prev.status === 'OFFLINE' && prev.expireTime != null && prev.expireTime <= nowMs
+          ? { ...prev, status: 'EXPIRED' as ClientStatus }
+          : prev
+      );
+      if (!hasActiveCountdown()) window.clearInterval(timer);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [clients]);
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -122,6 +183,28 @@ export default function ClientManagement() {
     fetchClients(page, pageSize, appliedKeyword, protocolVersion);
   };
 
+  const openDisconnect = (client: ClientSession) => {
+    setDisconnectError('');
+    setDisconnectTarget(client);
+  };
+
+  const confirmDisconnect = async () => {
+    if (!disconnectTarget) return;
+    try {
+      setDisconnecting(true);
+      setDisconnectError('');
+      await disconnectClient(disconnectTarget.clientId);
+      setDisconnectTarget(null);
+      // 等待服务端关闭 channel 并落库会话状态后再刷新列表
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await fetchClients(page, pageSize, appliedKeyword, protocolVersion);
+    } catch (e) {
+      setDisconnectError(e instanceof Error ? e.message : '断开连接失败');
+    } finally {
+      setDisconnecting(false);
+    }
+  };
+
   return (
     <div className="p-6">
       <div className="mb-6 flex items-center justify-between">
@@ -138,6 +221,13 @@ export default function ClientManagement() {
           刷新
         </button>
       </div>
+
+      {isSuperuser === false && (
+        <div className="mb-4 flex items-center gap-2 px-4 py-3 bg-amber-500/10 border border-amber-500/30 rounded-lg text-amber-300 text-sm">
+          <Shield className="w-4 h-4" />
+          当前账户不是超级用户，仅可查看客户端会话，无法断开连接。
+        </div>
+      )}
 
       {error && (
         <div className="mb-4 flex items-center gap-2 px-4 py-3 bg-red-500/10 border border-red-500/30 rounded-lg text-red-300 text-sm">
@@ -227,7 +317,7 @@ export default function ClientManagement() {
                     </td>
                     <td className="px-4 py-3 text-slate-400 text-sm whitespace-nowrap">{formatTime(client.onlineTime)}</td>
                     <td className="px-4 py-3 text-slate-400 text-sm whitespace-nowrap">{formatTime(client.offlineTime)}</td>
-                    <td className="px-4 py-3 text-slate-400 text-sm whitespace-nowrap">{formatTime(client.expireTime)}</td>
+                    <td className="px-4 py-3 text-slate-400 text-sm whitespace-nowrap">{renderExpireTime(client.expireTime, now)}</td>
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-center gap-2">
                         <button
@@ -241,9 +331,19 @@ export default function ClientManagement() {
                           <Eye className="w-4 h-4" />
                         </button>
                         <button
-                          disabled
-                          className="p-2 text-red-400/40 rounded-lg cursor-not-allowed"
-                          title="断开连接（暂未实现）"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openDisconnect(client);
+                          }}
+                          disabled={isSuperuser !== true || client.status !== 'ONLINE'}
+                          className="p-2 text-red-400 hover:bg-red-500/20 rounded-lg transition-colors disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                          title={
+                            isSuperuser !== true
+                              ? '仅超级用户可操作'
+                              : client.status !== 'ONLINE'
+                                ? '客户端不在线，无法断开'
+                                : '断开连接'
+                          }
                         >
                           <Power className="w-4 h-4" />
                         </button>
@@ -381,6 +481,63 @@ export default function ClientManagement() {
                   <DetailItem label="离线时间" value={formatTime(selectedClient.offlineTime)} />
                   <DetailItem label="过期时间" value={formatTime(selectedClient.expireTime)} />
                 </div>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {disconnectTarget && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/50 flex items-center justify-center z-[60] p-4"
+            onClick={() => { if (!disconnecting) setDisconnectTarget(null); }}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-slate-800 rounded-xl border border-slate-700 max-w-md w-full p-6"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-3 mb-4">
+                <div className="w-10 h-10 rounded-lg bg-red-500/20 flex items-center justify-center flex-shrink-0">
+                  <Power className="w-5 h-5 text-red-400" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-white">断开连接</h3>
+                  <p className="text-slate-400 text-sm">
+                    确认断开客户端 <span className="text-white font-mono break-all">{disconnectTarget.clientId}</span> 的连接？
+                  </p>
+                </div>
+              </div>
+              <p className="text-slate-400 text-sm mb-4">
+                断开后客户端将立即下线；若该客户端设置了遗嘱消息，将按遗嘱规则发布；Clean Start=false 的持久会话在过期前仍会保留。
+              </p>
+              {disconnectError && (
+                <div className="mb-4 flex items-center gap-2 px-3 py-2 bg-red-500/10 border border-red-500/30 rounded-lg text-red-300 text-sm">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                  {disconnectError}
+                </div>
+              )}
+              <div className="flex justify-end gap-2">
+                <button
+                  onClick={() => setDisconnectTarget(null)}
+                  disabled={disconnecting}
+                  className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors disabled:opacity-50"
+                >
+                  取消
+                </button>
+                <button
+                  onClick={confirmDisconnect}
+                  disabled={disconnecting}
+                  className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg text-sm transition-colors disabled:opacity-50"
+                >
+                  {disconnecting ? '断开中...' : '确认断开'}
+                </button>
               </div>
             </motion.div>
           </motion.div>

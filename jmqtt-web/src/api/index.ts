@@ -1,5 +1,5 @@
 import SparkMD5 from 'spark-md5';
-import type { MQTTUser, ClientSession } from '../types/mqtt';
+import type { MQTTUser, ClientSession, ClientSessionDetail } from '../types/mqtt';
 
 const API_BASE = '/jmqtt-api';
 
@@ -138,4 +138,14 @@ export async function getClients(params: ClientListParams = {}): Promise<PageRes
   if (params.protocolVersion) query.set('protocolVersion', params.protocolVersion);
   const qs = query.toString();
   return request<PageResult<ClientSession>>('/clients' + (qs ? `?${qs}` : ''));
+}
+
+/** 客户端会话详情 */
+export async function getClientDetail(clientId: string): Promise<ClientSessionDetail> {
+  return request<ClientSessionDetail>('/clients/' + encodeURIComponent(clientId));
+}
+
+/** 断开客户端当前连接（仅超级用户） */
+export async function disconnectClient(clientId: string): Promise<void> {
+  await request<void>('/clients/' + encodeURIComponent(clientId) + '/disconnect', { method: 'POST' });
 }

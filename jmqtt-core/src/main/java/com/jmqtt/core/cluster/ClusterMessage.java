@@ -22,6 +22,9 @@ public class ClusterMessage<T> implements Serializable {
 
         MESSAGE_DISPATCH,
 
+        /** 管理端断开客户端连接（由连接所属节点执行本地断开） */
+        CLIENT_DISCONNECT,
+
     }
 
     public static <T> ClusterMessage<T> of(EventType type, String brokerId, T payload) {
