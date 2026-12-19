@@ -2,6 +2,7 @@ package com.jmqtt.core.mqtt.store;
 
 import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.mqtt.model.Message;
+import lombok.NoArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.ignite.IgniteCache;
 import org.apache.ignite.cache.query.QueryCursor;
@@ -12,14 +13,8 @@ import java.util.Collection;
 import java.util.List;
 
 @Slf4j
+@NoArgsConstructor
 public class LocalMessageStore implements MessageStore {
-
-    public LocalMessageStore() {
-    }
-
-    public void drainAndFlushAll() {
-        log.info("LocalMessageStore drain complete (no-op, Ignite handles persistence).");
-    }
 
     @Override
     public boolean storeWillMessage(Message message) {
@@ -60,7 +55,7 @@ public class LocalMessageStore implements MessageStore {
         try {
             return cache.get(clientId);
         } catch (Exception e) {
-            log.warn("getWillMessage failed, clientId={}", clientId, e);
+            log.debug("getWillMessage failed, clientId={}", clientId, e);
             return null;
         }
     }

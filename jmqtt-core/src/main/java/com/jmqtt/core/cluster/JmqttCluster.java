@@ -7,9 +7,11 @@ import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.store.SessionState;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
 import com.jmqtt.core.mqtt.timer.ScheduleTask;
+import com.jmqtt.core.mqtt.timer.TimerUtil;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.ignite.Ignite;
+import org.apache.ignite.IgniteAtomicLong;
 import org.apache.ignite.IgniteCache;
 import org.apache.ignite.Ignition;
 import org.apache.ignite.lang.IgniteFuture;
@@ -101,6 +103,13 @@ public class JmqttCluster {
     /** 订阅变更持续查询游标，需持有引用防止查询被释放 */
     private static QueryCursor<javax.cache.Cache.Entry<String, Subscription>> subQueryCursor;
 
+    /** 定时任务变更持续查询游标，owner 宕机抢占后驱动新 owner 接管 */
+    private static QueryCursor<javax.cache.Cache.Entry<String, ScheduleTask>> scheduleTaskQueryCursor;
+
+    /** 集群级延迟消息并发计数，替代各节点独立的 JVM 静态计数 */
+    @Getter
+    private static IgniteAtomicLong delayPubCounter;
+
     private static void cleanDirIfExists(String dir) {
         try {
             Path p = Paths.get(dir);
@@ -141,8 +150,12 @@ public class JmqttCluster {
         offlineMsgCache = CLUSTER.getOrCreateCache(offlineMsgCacheConfig());
         scheduleTaskCache = CLUSTER.getOrCreateCache(scheduleTaskCacheConfig());
 
+        // 集群级延迟消息并发计数（替代 JVM 静态计数）
+        delayPubCounter = CLUSTER.atomicLong("jmqtt-delay-pub-count", 0, true);
+
         syncSubscriptionTreeFromCache();
         registerSubscriptionCacheListener();
+        registerScheduleTaskCacheListener();
 
         clusterMessageDispatcher = new ClusterMessageDispatcher(CLUSTER, localBrokerId,
                 ClusterConfig.Role.keeper.equals(config.getRole()));
@@ -166,6 +179,7 @@ public class JmqttCluster {
                 memberMap.remove(removedNodeName);
                 cleanupSessionsOfNode(removedNodeName);
                 cleanupSubscriptionsOfNode(removedNodeName);
+                reassignTasksOfNode(removedNodeName);
             }
             return true;
         }, org.apache.ignite.events.EventType.EVT_NODE_JOINED, org.apache.ignite.events.EventType.EVT_NODE_LEFT, org.apache.ignite.events.EventType.EVT_NODE_FAILED);
@@ -395,9 +409,17 @@ public class JmqttCluster {
                 try {
                     subQueryCursor.close();
                 } catch (Exception e) {
-                    log.warn("close subscription query cursor failed", e);
+                    log.debug("close subscription query cursor failed", e);
                 }
                 subQueryCursor = null;
+            }
+            if (scheduleTaskQueryCursor != null) {
+                try {
+                    scheduleTaskQueryCursor.close();
+                } catch (Exception e) {
+                    log.debug("close schedule task query cursor failed", e);
+                }
+                scheduleTaskQueryCursor = null;
             }
             try {
                 CLUSTER.close();
@@ -616,16 +638,14 @@ public class JmqttCluster {
                 javax.cache.event.EventType type = ev.getEventType();
                 if (type == javax.cache.event.EventType.CREATED || type == javax.cache.event.EventType.UPDATED) {
                     if (sub != null) {
-                        boolean subscribe = matcher.subscribe(sub);
-                        log.info("[SubSync] Subscribe from remote: key={}, topic={}, result={}", key, sub.getTopic(), subscribe);
-                        log.debug("[SubSync] Subscribe from remote: key={}, topic={}", key, sub.getTopic());
+                        boolean res = matcher.subscribe(sub);
+                        log.debug("[SubSync] Subscribe from remote: key={}, topic={}, result={}", key, sub.getTopic(), res);
                     }
                 } else if (type == javax.cache.event.EventType.REMOVED) {
                     Subscription oldSub = ev.getOldValue();
                     if (oldSub != null) {
                         boolean res = matcher.unSubscribe(oldSub.getTopic(), oldSub.getClientId());
-                        log.info("[SubSync] Unsubscribe from remote: key={}, topic={}, result={}", key, oldSub.getTopic(), res);
-                        log.debug("[SubSync] Unsubscribe from remote: key={}, topic={}", key, oldSub.getTopic());
+                        log.debug("[SubSync] Unsubscribe from remote: key={}, topic={}, result={}", key, oldSub.getTopic(), res);
                     } else if (key != null) {
                         int idx = key.indexOf(':');
                         if (idx > 0) {
@@ -637,6 +657,93 @@ public class JmqttCluster {
         });
         // 关键：必须调用 query() 注册查询，否则 localListener 永远不会被触发
         subQueryCursor = subscriptionCache.query(q);
+    }
+
+    /**
+     * 定时任务变更持续查询：
+     * - CREATED/UPDATED 且 owner 是本节点 → 本地调度（owner 宕机抢占后由 UPDATED 事件驱动新 owner 接管）；
+     * - REMOVED → 所有节点清本地 Timeout（跨节点 cancel 的关键）。
+     *
+     * localListener 内只做本地内存操作（scheduleIfOwned / cancelLocal），绝不写缓存，
+     * 否则 UPDATED → listener → save → UPDATED 无限循环。
+     */
+    private static void registerScheduleTaskCacheListener() {
+        if (scheduleTaskCache == null || CLUSTER == null) return;
+        final String selfBrokerId = localBrokerId;
+        ContinuousQuery<String, ScheduleTask> q = new ContinuousQuery<>();
+        q.setRemoteFilter((CacheEntryEventSerializableFilter<String, ScheduleTask>) event -> {
+            javax.cache.event.EventType type = event.getEventType();
+            if (type == javax.cache.event.EventType.REMOVED) {
+                return true;   // 删除事件推给所有节点，清本地 Timeout
+            }
+            ScheduleTask t = event.getValue();
+            return t != null && selfBrokerId.equals(t.getOwnerBrokerId());
+        });
+        q.setLocalListener(events -> {
+            for (CacheEntryEvent<? extends String, ? extends ScheduleTask> ev : events) {
+                String timerId = ev.getKey();
+                javax.cache.event.EventType type = ev.getEventType();
+                try {
+                    if (type == javax.cache.event.EventType.REMOVED) {
+                        TimerUtil.getScheduler().cancelLocal(timerId);
+                    } else if (type == javax.cache.event.EventType.CREATED
+                            || type == javax.cache.event.EventType.UPDATED) {
+                        TimerUtil.getScheduler().scheduleIfOwned(ev.getValue());
+                    }
+                } catch (Exception e) {
+                    log.warn("[TaskSync] local listener failed, timerId={}, type={}", timerId, type, e);
+                }
+            }
+        });
+        scheduleTaskQueryCursor = scheduleTaskCache.query(q);
+    }
+
+    /**
+     * owner 宕机时，把该节点名下所有任务 CAS 抢占过来交给本节点执行。
+     * 所有存活节点都会收到 NODE_LEFT 事件并竞争，invoke 原子性保证只有一个抢到。
+     * 抢占成功后改 owner 触发 UPDATED 事件，由 CQ 驱动新 owner 的 scheduleIfOwned 调度。
+     */
+    private static void reassignTasksOfNode(String deadBrokerId) {
+        if (scheduleTaskCache == null || deadBrokerId == null) return;
+        try (QueryCursor<javax.cache.Cache.Entry<String, ScheduleTask>> cur = scheduleTaskCache.query(
+                new ScanQuery<>((key, value) -> value != null && deadBrokerId.equals(value.getOwnerBrokerId())))) {
+            for (javax.cache.Cache.Entry<String, ScheduleTask> e : cur) {
+                try {
+                    Boolean won = scheduleTaskCache.invoke(e.getKey(), (entry, args) -> {
+                        ScheduleTask t = entry.getValue();
+                        if (t == null || !deadBrokerId.equals(t.getOwnerBrokerId())) {
+                            return false;
+                        }
+                        t.setOwnerBrokerId((String) args[0]);
+                        entry.setValue(t);
+                        return true;
+                    }, localBrokerId);
+                    if (Boolean.TRUE.equals(won)) {
+                        log.info("[TaskReassign] took over task {} from dead node {}", e.getKey(), deadBrokerId);
+                    }
+                } catch (Exception ex) {
+                    log.warn("[TaskReassign] claim task {} failed", e.getKey(), ex);
+                }
+            }
+        } catch (Throwable t) {
+            // shutdown 期间 Ignite 已关闭会抛异常，用 Throwable 兜底
+            log.warn("[TaskReassign] reassign tasks of {} failed", deadBrokerId, t);
+        }
+    }
+
+    /** 当前集群存活节点的 consistentId 集合，供孤儿任务抢占时判断 owner 是否还在线 */
+    public static Set<String> aliveBrokerIds() {
+        if (CLUSTER == null) {
+            return Collections.emptySet();
+        }
+        try {
+            return CLUSTER.cluster().nodes().stream()
+                    .map(n -> String.valueOf(n.consistentId()))
+                    .collect(Collectors.toSet());
+        } catch (Throwable t) {
+            log.warn("[TaskOwnership] read alive nodes failed", t);
+            return Collections.emptySet();
+        }
     }
 
     private static SubscriptionMatcher getLocalMatcher() {

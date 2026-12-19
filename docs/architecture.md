@@ -351,7 +351,13 @@ while (true) {
 
 - **底层**：Netty `HashedWheelTimer`（tick=150ms, wheelSize=512，线程用 Virtual Thread）
 - **持久化**：Ignite 缓存 `jmqtt-schedule-task`（REPLICATED / cold / TRANSACTIONAL），由 `LocalDBScheduleTaskStorage` 读写，key=timerId
-- **任务恢复**：Broker 启动时 `storage.loadAll()` 加载未过期任务重新入时间轮
+- **单一 owner 执行**（集群核心）：`ScheduleTask.ownerBrokerId` 标记唯一执行节点（=创建节点 consistentId）。
+  - `create()` 绑定 owner 为本节点，本地注册时间轮；
+  - `reload()` 只调度 `owner==self` 的任务，孤儿任务（owner 为空或已离线）用 `cache.invoke` CAS 抢占，只有一个节点抢到；
+  - owner 宕机时（`EVT_NODE_LEFT/FAILED`）`JmqttCluster.reassignTasksOfNode()` 把该节点任务 CAS 抢占到存活节点，改 owner 触发 UPDATED 事件，由 scheduleTaskCache 的 ContinuousQuery 驱动新 owner 接管（`scheduleIfOwned()`）；
+  - `cancel()` 先删缓存，CQ 的 REMOVED 事件让所有节点清本地 Timeout，实现跨节点取消。
+- **过期补执行**：reload 时对过期任务一律 `dispatchTask`（不再因 exec!=1 丢弃），保证遗嘱/延迟消息/会话清理不丢。
+- **幂等去重**：`dispatching` Set 防同一 timerId 并发重复执行；timerTask 到点二次确认 owner 仍是本节点，防网络分区假死窗口重复执行。
 - **同步写入**：`create()` 直接 `storage.save()` 写 Ignite 缓存 + 注册时间轮，无异步 flush 线程
 
 ### 7.2 API
@@ -380,11 +386,15 @@ TimerUtil.exists("session:expire:client123");
 
 ### 7.4 ScheduleTaskScheduler 核心流程
 
-- `create()` → 构造 ScheduleTask → `storage.save(task)`（写 Ignite `jmqtt-schedule-task`）→ `schedule()` 注册时间轮。
-- `cancel()` → 取消 Timeout + `storage.remove()`；`reschedule()` → 更新 expireAt + 重新注册。
+- `create()` → 构造 ScheduleTask（绑定 `ownerBrokerId=当前节点`）→ `storage.save(task)` → `schedule()` 注册时间轮。
+- `reload()` → 遍历 `storage.loadAll()`：owner==self 才 `scheduleFromStorage()`；孤儿任务 CAS 抢占；其他节点任务跳过。
+- `scheduleFromStorage()` → 过期任务 `dispatchTask` 补执行（非周期则删除缓存），未过期则 `schedule()`。
+- `cancel()` → 先 `storage.remove()`（CQ REMOVED 通知所有节点清本地 Timeout）→ `cancelLocal()`；`reschedule()` → 更新 expireAt + 重新注册。
+- `scheduleIfOwned()` → CQ UPDATED 事件入口，仅 owner==self 且未调度时注册。
+- `schedule()` 幂等：注册前先取消同 timerId 旧 Timeout，避免 create 与 CQ 重复注册。
 - 周期任务触发后更新 `expireAt` 并重新 schedule；一次性任务执行后从缓存删除。
 - 所有任务存在 `Map<String, Timeout> timeouts` 中，`stop()` 时 `wheelTimer.stop()` + 清空。
-- `dispatchTask()` 按 `TimerType` 查 `TaskHandler` 分发，try-catch 保证时间轮线程不崩。
+- `dispatchTask()` 按 `TimerType` 查 `TaskHandler` 分发：`dispatching` Set 去重 + try-catch 保证时间轮线程不崩。
 
 ### 7.5 延迟发布（`$delay`）
 
@@ -403,16 +413,20 @@ $delayed/{DelayInterval}/{RealTopicPath}
 | 配置 | 默认值 | 说明 |
 |------|--------|------|
 | `enableDelayPub` | `true` | 延迟发布总开关，关闭后 `$delayed/*` 作为普通 topic 正常分发 |
-| `maxDelayPubConcurrency` | `65535` | 最大并发延迟消息数（`AtomicInteger` CAS 双检查），超过直接丢弃 |
+| `maxDelayPubConcurrency` | `65535` | 集群最大并发延迟消息数，超过直接丢弃 |
 
 #### 7.5.3 并发控制
 
+计数器由 JVM 静态 `AtomicInteger` 改为 **Ignite 集群级 `IgniteAtomicLong`**（`jmqtt-delay-pub-count`），集群总并发 = max，不再是每节点 max。集群未启动时降级到本地 `AtomicInteger`。
+
 ```
-CAS 双检查模式：
-① get() 粗筛 ≥ max → 丢弃
-② incrementAndGet() 原子获取
-   - 成功 < max → 创建任务（DELAY_PUB handler 执行时 decrement 释放）
-   - 成功 ≥ max → decrement 回滚 + 丢弃
+CAS 双检查模式（集群计数）：
+① getDelayPubCount() 粗筛 ≥ max → 丢弃
+② acquireDelayPubQuota() 原子获取
+   - 成功 < max → 创建任务（owner 节点 DELAY_PUB handler 执行时释放）
+   - 成功 ≥ max → 回滚 + 丢弃
+释放：releaseDelayPubQuotaOnce(timerId) 幂等（QUOTA_RELEASED + 1h TTL 清理），
+      handler 执行 / create 失败 / 二次确认失败三条路径只 decrement 一次。
 ```
 
 #### 7.5.4 QoS 回复流程
@@ -431,17 +445,18 @@ QoS 2: PUBLISH → cache + PUBREC → PUBREL → PUBCOMP → handlePostAck → �
 
 ```java
 class ScheduleTask {
-    String timerId;     // key，唯一标识
-    String type;        // TimerType.name()
-    Long   expireAt;    // 过期时间戳（秒）
-    Long   expire;      // 过期间隔（秒），周期任务用
-    String data;        // 业务数据（JSON 或纯字符串）
-    Integer cycle;      // 0=一次性, 1=周期
-    Integer exec;       // reload 时已过期任务处理: 0=丢弃, 1=立即执行
+    String timerId;         // key，唯一标识
+    String type;            // TimerType.name()
+    Long   expireAt;        // 过期时间戳（秒）
+    Long   expire;          // 过期间隔（秒），周期任务用
+    String data;            // 业务数据（JSON 或纯字符串）
+    Integer cycle;          // 0=一次性, 1=周期
+    Integer exec;           // 历史遗留字段，现不再作为过期任务判据（保留兼容旧数据）
+    String ownerBrokerId;   // 唯一执行节点（consistentId），create 绑定、failover CAS 抢占
 }
 ```
 
-存放于 Ignite 缓存 `jmqtt-schedule-task`（REPLICATED / cold / TRANSACTIONAL），集群内所有节点共享。历史 DDL `sql/jmqtt_local.sql` 中的 `schedule_task` 表仅作参考，运行时不再使用。
+存放于 Ignite 缓存 `jmqtt-schedule-task`（REPLICATED / cold / TRANSACTIONAL），集群内所有节点共享。必须保持 POJO（不能用 record），否则 Ignite BinaryMarshaller 无法反序列化 final 字段。历史 DDL `sql/jmqtt_local.sql` 中的 `schedule_task` 表仅作参考，运行时不再使用。
 
 ---
 
@@ -598,9 +613,20 @@ cleanupSubscriptionsOfNode(brokerId):
     subscriptionBrokerIndexCache.getAndRemove(brokerId) → clientIds
     for clientId: subscriptionIndexCache.getAndRemove(clientId) → topics
     for topic: subscriptionCache.remove("clientId:topic")
+
+reassignTasksOfNode(brokerId):
+    scheduleTaskCache.query(ScanQuery(owner==brokerId)) → 该节点名下全部任务
+    for task: cache.invoke(CAS 改 owner 为本节点) → 只有一个存活节点抢到
+    改 owner 触发 UPDATED → scheduleTaskCache 的 CQ → 新 owner.scheduleIfOwned()
 ```
 
 `findNode(brokerId)` 每次从当前拓扑 `CLUSTER.cluster().nodes()` 按 `consistentId` 实时匹配，不用 `memberMap` 缓存——避免启停/事件乱序时拿到已失效的旧节点对象。
+
+**定时任务集群化**：`jmqtt-schedule-task` 是 REPLICATED 缓存但**只有一个 owner 节点执行**（`ownerBrokerId`），避免原"存储分布式、调度本地"导致的 N 节点重复执行。关键机制：
+- `reload()` 只调度 owner==self 的任务；孤儿任务（owner 为空/离线）CAS 抢占。
+- scheduleTaskCache 注册 ContinuousQuery：CREATED/UPDATED 且 owner==self → `scheduleIfOwned`；REMOVED → 所有节点 `cancelLocal`（跨节点取消）。CQ localListener 内只做本地内存操作，不写缓存（防循环触发）。
+- owner 宕机的任务重分配见上文 `reassignTasksOfNode()`。
+- 已验证（本地单节点实测）：`cache.invoke` 的 8 线程 CAS 竞争只有 1 个成功；`IgniteAtomicLong` 集群计数正确；新增 owner 字段的 POJO 序列化往返正常。
 
 ### 8.7 baseline topology 与持久化
 
@@ -680,7 +706,7 @@ if (baselineIds != onlineIds) CLUSTER.cluster().setBaselineTopology(onlineNodes)
 | 保留消息 | ❌ | `jmqtt-retain` | PARTITIONED / cold / backups=1 | PUBLISH retain=1 | 同 topic 覆盖 / 遗嘱触发 |
 | 遗嘱消息 | ❌ | `jmqtt-will` | PARTITIONED / cold / backups=1 | CONNECT 时 | DISCONNECT / 遗嘱触发 |
 | 离线消息 | ❌ | `jmqtt-offline-msg` | PARTITIONED / cold / backups=1 | PUBLISH 时对方离线 | 客户端重连上线 |
-| 定时任务 | timeouts Map | `jmqtt-schedule-task` | REPLICATED / cold / TRANSACTIONAL | TimerUtil.add | cancel / 执行完成 |
+| 定时任务 | timeouts Map（仅 owner 节点） | `jmqtt-schedule-task` | REPLICATED / cold / TRANSACTIONAL | TimerUtil.add（绑定 owner） | cancel / 执行完成 / owner 宕机重分配 |
 | SCRAM 用户 | ❌ | `jmqtt-user` | REPLICATED / warm | Web 用户管理 / seed | deleteUser |
 | 全局配置 | ❌ | `jmqtt-global-broker-config` | REPLICATED / warm | 启动 seed | — |
 | QoS 1/2 过程消息 | inbound/outbound/secCache | ❌ | ❌ | PUBLISH 发出/收到 | ACK 收到 |

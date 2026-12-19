@@ -107,4 +107,33 @@ public class LocalDBScheduleTaskStorage implements ScheduleTaskStorage {
             save(task);
         }
     }
+
+    @Override
+    public boolean claimOwner(String timerId, String expectedOwner, String newOwner) {
+        IgniteCache<String, ScheduleTask> cache = JmqttCluster.getScheduleTaskCache();
+        if (cache == null || timerId == null) {
+            return false;
+        }
+        try {
+            // invoke 在主键节点原子执行：只有一个竞争节点能读出 owner==expectedOwner 并改写。
+            // expectedOwner/newOwner 通过 args 传入，避免 lambda 捕获外部非序列化变量。
+            return Boolean.TRUE.equals(cache.invoke(timerId, (entry, args) -> {
+                ScheduleTask t = entry.getValue();
+                if (t == null) {
+                    return false;
+                }
+                String exp = (String) args[0];
+                String cur = t.getOwnerBrokerId();
+                if (exp == null ? cur != null : !exp.equals(cur)) {
+                    return false;
+                }
+                t.setOwnerBrokerId((String) args[1]);
+                entry.setValue(t);
+                return true;
+            }, expectedOwner, newOwner));
+        } catch (Exception e) {
+            log.warn("claimOwner scheduleTask failed, timerId={}", timerId, e);
+            return false;
+        }
+    }
 }

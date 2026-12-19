@@ -196,6 +196,17 @@ Ignite 缓存在集群关闭 / 节点离开期间访问会抛异常（`CacheInva
 - **订阅缓存不能放持久化区**：否则后启动节点从本地磁盘恢复 stale 分区，扫不到在线节点的真实订阅。用非持久化区 + `CacheRebalanceMode.SYNC` + 启动显式 `rebalance().get()`。
 - **必须调 `subscriptionCache.query(q)` 注册查询**，否则 localListener 永远不触发。
 
+### 🔴 P0 — 定时任务单一 owner 执行
+
+`jmqtt-schedule-task` 是 REPLICATED 缓存，但**调度必须是单节点的**（`ScheduleTask.ownerBrokerId`）。历史 bug：存储分布式 + 每节点全量 reload 调度，导致一个遗嘱/延迟消息被 N 个节点各发一次。
+
+红线：
+- `create()` 必须绑定 `ownerBrokerId = 当前节点`；`reload()` 只调度 `owner==self`，其他节点任务跳过。
+- 孤儿/宕机任务用 `cache.invoke` CAS 抢占 owner（多个存活节点竞争，只有一个成功）；**不能用 `replace(K,V,V)`**——ScheduleTask 没有 equals/hashCode，引用比较会失败。
+- scheduleTaskCache 的 CQ localListener 内**只做本地内存操作**（`scheduleIfOwned`/`cancelLocal`），绝不写缓存，否则 UPDATED → listener → save → UPDATED 无限循环。
+- `TimerUtil.start()` 必须**先 registerHandler 再 start()**，否则 reload 补执行的过期任务找不到 handler。
+- DELAY_PUB 限流用集群 `IgniteAtomicLong`，释放用 `releaseDelayPubQuotaOnce(timerId)` 幂等（handler/create 失败/二次确认失败三路径只 decrement 一次）。
+
 ### 🟡 P1 — ConcurrentHashMap 外层 entry 泄漏
 
 SessionStore 的缓存结构是 `Map<clientId, Map<msgId, Message>>`。内层 Map 会被清理，但外层 `clientId → 内层Map` 的 entry 如果不在 logout / session expiry 时 remove，会永久累积。
@@ -277,7 +288,7 @@ class TreeNode {
 | `jmqtt-retain` | PARTITIONED / cold / backups=1 | 保留消息 | PUBLISH retain / SUBSCRIBE 推送 |
 | `jmqtt-will` | PARTITIONED / cold / backups=1 | 遗嘱消息 | CONNECT 注册 / 异常离线触发 |
 | `jmqtt-offline-msg` | PARTITIONED / cold / backups=1 | 离线消息 | PUBLISH 对方离线 / CONNECT 拉取 |
-| `jmqtt-schedule-task` | REPLICATED / cold / TRANSACTIONAL | 定时任务 | TimerUtil 创建/取消/重启恢复 |
+| `jmqtt-schedule-task` | REPLICATED / cold / TRANSACTIONAL | 定时任务（owner 单节点执行，`ownerBrokerId`） | TimerUtil 创建/取消/重启恢复/owner 宕机 CAS 重分配 |
 | `jmqtt-user` | REPLICATED / warm | SCRAM 用户凭证 | 认证 / Web 用户管理 |
 | `jmqtt-global-broker-config` | REPLICATED / warm | 集群统一配置 | 启动时 seed / 监听变更 |
 
