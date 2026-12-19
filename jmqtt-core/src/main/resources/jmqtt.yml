@@ -1,5 +1,7 @@
 broker:
   anonymous: false
+  # 内置管理员账户：每次启动以此处配置强制覆盖到 userCache，且固定为超级用户。
+  # 该账户在控制台完全只读（不可编辑/改密/删除），既是 MQTT 凭据也是 Web 登录凭据。
   user: jmqtt
   password: jmqtt
 

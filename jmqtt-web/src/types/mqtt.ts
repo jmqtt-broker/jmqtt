@@ -1,13 +1,15 @@
+// 与后端 UserVO 对齐（毫秒时间戳，不含任何密码/hash 字段）
 export interface MQTTUser {
-  id: string;
   username: string;
-  password?: string;
-  isSuperuser: boolean;
-  createdAt: string;
-  updatedAt: string;
-  aclRules?: ACLRule[];
+  enabled: boolean;
+  superuser: boolean;
+  builtin: boolean;
+  remark?: string;
+  createTime: number;
+  updateTime: number;
 }
 
+// 保留类型定义供 mock 数据兼容，ACL 功能暂不使用
 export interface ACLRule {
   id: string;
   userId: string;
@@ -15,6 +17,24 @@ export interface ACLRule {
   permission: 'allow' | 'deny';
   action: 'publish' | 'subscribe' | 'pubsub';
   qos: number[];
+}
+
+// 与后端 ClientVO 对齐（时间均为毫秒时间戳）
+export type ClientStatus = 'ONLINE' | 'OFFLINE' | 'EXPIRED';
+
+export interface ClientSession {
+  clientId: string;
+  username?: string | null;
+  protocolVersion: string;
+  version?: number | null;
+  status: ClientStatus;
+  onlineTime?: number | null;
+  offlineTime?: number | null;
+  expireTime?: number | null;
+  cleanStart?: boolean | null;
+  keepalive?: number | null;
+  address?: string | null;
+  brokerId?: string | null;
 }
 
 export interface MQTTClient {

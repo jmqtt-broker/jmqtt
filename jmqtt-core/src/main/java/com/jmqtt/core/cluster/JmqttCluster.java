@@ -111,6 +111,7 @@ public class JmqttCluster {
             // 阶段 4：两套 CQ 游标关闭委托给各自 Sync 类
             SubscriptionSync.close();
             ScheduleTaskSync.close();
+            ClusterUserStore.close();
             try {
                 CLUSTER.close();
             } catch (Exception ignored) {

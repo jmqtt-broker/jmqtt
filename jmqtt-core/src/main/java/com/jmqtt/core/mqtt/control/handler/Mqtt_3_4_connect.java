@@ -110,6 +110,7 @@ public class Mqtt_3_4_connect implements ConnectHandler {
         SessionState ss = SessionState.builder()
                 .brokerId(clusterConfig.getCurrentNodeName())
                 .clientId(clientId)
+                .username(connectMessage.payload() != null ? connectMessage.payload().userName() : null)
                 .version(version)
                 .state(SessionState.StateEnum.ONLINE)
                 .address(remoteAddress)

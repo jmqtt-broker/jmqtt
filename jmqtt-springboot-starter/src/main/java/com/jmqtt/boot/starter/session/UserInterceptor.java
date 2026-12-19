@@ -3,6 +3,7 @@ package com.jmqtt.boot.starter.session;
 import cn.hutool.core.util.StrUtil;
 import com.jmqtt.boot.starter.exception.JmqttWebException;
 import com.jmqtt.boot.starter.session.store.WebSessionCache;
+import com.jmqtt.core.cluster.ClusterUserStore;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -40,6 +41,12 @@ public class UserInterceptor implements HandlerInterceptor {
             UserInfo userInfo = webSessionCache.get(token);
             if (userInfo == null) {
                 throw new JmqttWebException("token失效");
+            }
+            // 账户被禁用后，已登录会话立即失效；userCache 未就绪（cred == null）时不拦截，兼容冷启动配置账户
+            ClusterUserStore.UserCredentials cred = ClusterUserStore.get(userInfo.getUsername());
+            if (cred != null && !cred.isEnabled()) {
+                webSessionCache.remove(token);
+                throw new JmqttWebException("账户已被禁用");
             }
             CurrentUser.set(userInfo);
         }

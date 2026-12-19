@@ -20,11 +20,17 @@ public class SessionState {
 
     private String clientId;
 
+    /** CONNECT 报文携带的用户名（未携带/匿名连接为 null） */
+    private String username;
+
     private StateEnum state;
 
     private Long onlineTime;
 
     private Long offlineTime;
+
+    /** 会话过期时间（毫秒时间戳）：离线 cleanStart=false 时为 offlineTime + 会话超时；cleanStart=true 离线后即为离线时刻；在线为 null */
+    private Long expireTime;
 
     private Map<Integer, Object> propertyMap;
 

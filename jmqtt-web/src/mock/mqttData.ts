@@ -14,60 +14,7 @@ import type {
   BlacklistItem
 } from '../types/mqtt';
 
-export const mockUsers: MQTTUser[] = [
-  {
-    id: '1',
-    username: 'admin',
-    isSuperuser: true,
-    createdAt: '2024-01-15T08:00:00Z',
-    updatedAt: '2024-01-15T08:00:00Z',
-    aclRules: [
-      { id: '1', userId: '1', topic: '#', permission: 'allow', action: 'pubsub', qos: [0, 1, 2] }
-    ]
-  },
-  {
-    id: '2',
-    username: 'sensor_device',
-    isSuperuser: false,
-    createdAt: '2024-01-16T10:30:00Z',
-    updatedAt: '2024-01-16T10:30:00Z',
-    aclRules: [
-      { id: '2', userId: '2', topic: 'sensors/+/data', permission: 'allow', action: 'publish', qos: [0, 1] },
-      { id: '3', userId: '2', topic: 'sensors/+/config', permission: 'allow', action: 'subscribe', qos: [0, 1] }
-    ]
-  },
-  {
-    id: '3',
-    username: 'mobile_app',
-    isSuperuser: false,
-    createdAt: '2024-01-17T14:20:00Z',
-    updatedAt: '2024-01-17T14:20:00Z',
-    aclRules: [
-      { id: '4', userId: '3', topic: 'app/+/notifications', permission: 'allow', action: 'subscribe', qos: [0, 1, 2] },
-      { id: '5', userId: '3', topic: 'app/+/commands', permission: 'allow', action: 'publish', qos: [0, 1] }
-    ]
-  },
-  {
-    id: '4',
-    username: 'gateway_001',
-    isSuperuser: false,
-    createdAt: '2024-01-18T09:15:00Z',
-    updatedAt: '2024-01-18T09:15:00Z',
-    aclRules: [
-      { id: '6', userId: '4', topic: 'gateway/001/+', permission: 'allow', action: 'pubsub', qos: [0, 1, 2] }
-    ]
-  },
-  {
-    id: '5',
-    username: 'analytics_service',
-    isSuperuser: false,
-    createdAt: '2024-01-19T16:45:00Z',
-    updatedAt: '2024-01-19T16:45:00Z',
-    aclRules: [
-      { id: '7', userId: '5', topic: 'analytics/+', permission: 'allow', action: 'subscribe', qos: [0, 1] }
-    ]
-  }
-];
+export const mockUsers: MQTTUser[] = [];
 
 export const mockSubscriptions: Subscription[] = [
   { id: '1', topic: 'sensors/temperature/data', qos: 1, clientId: 'sensor_001' },

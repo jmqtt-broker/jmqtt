@@ -97,13 +97,23 @@ public class DefaultChannelEventListener implements ChannelEventListener {
 
     private void offlineSession(ClientSession clientSession) {
         String clientId = clientSession.getClientId();
+        long now = System.currentTimeMillis();
         if (clientSession.isCleanStart()) {
+            // cleanStart=true：断开即过期，先记录离线/过期时间，clearSession 会保留这些字段并置为 NEVER_CONNECTED
+            SessionState session = sessionStore.getSession(clientId);
+            if (session != null) {
+                session.setOfflineTime(now);
+                session.setExpireTime(now);
+                sessionStore.storeSession(session);
+            }
             sessionStore.clearSession(clientId, true);
         } else {
-            TimerUtil.add(TimerType.SESSION.name() + "_" + clientId, TimerType.SESSION, clientSession.timeoutSecond(), clientId);
+            int timeoutSec = clientSession.timeoutSecond();
+            TimerUtil.add(TimerType.SESSION.name() + "_" + clientId, TimerType.SESSION, timeoutSec, clientId);
             SessionState session = sessionStore.getSession(clientId);
             session.setState(SessionState.StateEnum.OFFLINE);
-            session.setOfflineTime(System.currentTimeMillis());
+            session.setOfflineTime(now);
+            session.setExpireTime(timeoutSec > 0 ? now + timeoutSec * 1000L : now);
             sessionStore.storeSession(session);
         }
     }

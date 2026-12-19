@@ -39,13 +39,12 @@ public class DefaultJmqttAuth implements JmqttAuth {
         String password = brokerConfig.getPassword();
 
         try {
-            ClusterUserStore.UserCredentials existing = ClusterUserStore.get(username);
-            if (existing == null) {
-                ClusterUserStore.createUser(username, password, "config-default");
-                log.debug("[UserStore] Seeded default user '{}' from BrokerConfig to Ignite cache", username);
-            }
+            // yml 默认账户每次启动强制覆盖：密码以 yml 为准，且必须是超级用户。
+            // 这样配置文件改密码后重启即生效；同时保证该账户始终是超管、不可被降级。
+            ClusterUserStore.upsertUser(username, password, "config-default", true);
+            log.info("[UserStore] Upserted default superuser '{}' from BrokerConfig", username);
         } catch (Exception e) {
-            log.warn("[UserStore] Failed to seed default user '{}': {}", username, e.getMessage());
+            log.warn("[UserStore] Failed to upsert default user '{}': {}", username, e.getMessage());
         }
     }
 

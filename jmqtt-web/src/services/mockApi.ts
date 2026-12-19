@@ -1,5 +1,4 @@
 import type {
-  MQTTUser,
   MQTTClient,
   TopicNode,
   RetainedMessage,
@@ -14,7 +13,6 @@ import type {
   BlacklistType
 } from '../types/mqtt';
 import {
-  mockUsers,
   mockClients,
   mockTopicTree,
   mockRetainedMessages,
@@ -28,7 +26,6 @@ import {
   mockBlacklist
 } from '../mock/mqttData';
 
-let users = [...mockUsers];
 let clients = [...mockClients];
 let retainedMessages = [...mockRetainedMessages];
 let offlineMessages = [...mockOfflineMessages];
@@ -42,40 +39,6 @@ export const mockApi = {
 
   getBrokerStats(): Promise<BrokerStats> {
     return Promise.resolve({ ...mockBrokerStats });
-  },
-
-  getUsers(): Promise<MQTTUser[]> {
-    return Promise.resolve([...users]);
-  },
-
-  getUserById(id: string): Promise<MQTTUser | null> {
-    const user = users.find(u => u.id === id);
-    return Promise.resolve(user ? { ...user } : null);
-  },
-
-  createUser(user: Omit<MQTTUser, 'id' | 'createdAt' | 'updatedAt'>): Promise<MQTTUser> {
-    const newUser: MQTTUser = {
-      ...user,
-      id: Math.random().toString(36).substr(2, 9),
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-    users.push(newUser);
-    return Promise.resolve({ ...newUser });
-  },
-
-  updateUser(id: string, updates: Partial<MQTTUser>): Promise<MQTTUser | null> {
-    const index = users.findIndex(u => u.id === id);
-    if (index === -1) return Promise.resolve(null);
-    users[index] = { ...users[index], ...updates, updatedAt: new Date().toISOString() };
-    return Promise.resolve({ ...users[index] });
-  },
-
-  deleteUser(id: string): Promise<boolean> {
-    const index = users.findIndex(u => u.id === id);
-    if (index === -1) return Promise.resolve(false);
-    users.splice(index, 1);
-    return Promise.resolve(true);
   },
 
   getClients(): Promise<MQTTClient[]> {

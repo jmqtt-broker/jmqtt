@@ -1,4 +1,5 @@
 import SparkMD5 from 'spark-md5';
+import type { MQTTUser, ClientSession } from '../types/mqtt';
 
 const API_BASE = '/jmqtt-api';
 
@@ -38,6 +39,7 @@ export interface UserInfo {
   username: string;
   nickname: string;
   token: string;
+  superuser: boolean;
 }
 
 export async function login(username: string, password: string): Promise<UserInfo> {
@@ -53,4 +55,87 @@ export async function getMe(): Promise<UserInfo> {
 
 export async function logout(): Promise<void> {
   await request<string>('/logout', { method: 'POST' });
+}
+
+export interface UserCreatePayload {
+  username: string;
+  password: string;
+  superuser: boolean;
+  remark?: string;
+}
+
+export interface UserUpdatePayload {
+  password?: string;
+  superuser?: boolean;
+  enabled?: boolean;
+  remark?: string;
+}
+
+/** 通用分页响应结构，与后端 PageResult 对齐 */
+export interface PageResult<T> {
+  list: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+export interface UserListParams {
+  page?: number;
+  pageSize?: number;
+  keyword?: string;
+}
+
+export async function getUsers(params: UserListParams = {}): Promise<PageResult<MQTTUser>> {
+  const query = new URLSearchParams();
+  if (params.page != null) query.set('page', String(params.page));
+  if (params.pageSize != null) query.set('pageSize', String(params.pageSize));
+  if (params.keyword) query.set('keyword', params.keyword);
+  const qs = query.toString();
+  return request<PageResult<MQTTUser>>('/users' + (qs ? `?${qs}` : ''));
+}
+
+export async function createUser(payload: UserCreatePayload): Promise<MQTTUser> {
+  return request<MQTTUser>('/users', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateUser(username: string, payload: UserUpdatePayload): Promise<MQTTUser> {
+  return request<MQTTUser>('/users/' + encodeURIComponent(username), {
+    method: 'PUT',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function deleteUser(username: string): Promise<void> {
+  await request<void>('/users/' + encodeURIComponent(username), { method: 'DELETE' });
+}
+
+/** 启用/禁用用户 */
+export async function setUserEnabled(username: string, enabled: boolean): Promise<MQTTUser> {
+  return request<MQTTUser>('/users/' + encodeURIComponent(username) + '/enabled', {
+    method: 'PATCH',
+    body: JSON.stringify({ enabled })
+  });
+}
+
+export interface ClientListParams {
+  page?: number;
+  pageSize?: number;
+  /** 客户端ID 或用户名模糊匹配 */
+  keyword?: string;
+  /** 协议版本精确匹配：3.1 / 3.1.1 / 5.0 */
+  protocolVersion?: string;
+}
+
+export async function getClients(params: ClientListParams = {}): Promise<PageResult<ClientSession>> {
+  const query = new URLSearchParams();
+  if (params.page != null) query.set('page', String(params.page));
+  if (params.pageSize != null) query.set('pageSize', String(params.pageSize));
+  if (params.keyword) query.set('keyword', params.keyword);
+  if (params.protocolVersion) query.set('protocolVersion', params.protocolVersion);
+  const qs = query.toString();
+  return request<PageResult<ClientSession>>('/clients' + (qs ? `?${qs}` : ''));
 }

@@ -1,111 +1,125 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
-import { Wifi, WifiOff, X, Power, Filter, Search, Activity, Eye, AlertCircle, Shield, ShieldOff, Clock, Infinity } from 'lucide-react';
-import type { MQTTClient } from '../types/mqtt';
-import { mockApi } from '../services/mockApi';
-import { mqttVersions } from '../mock/mqttData';
+import {
+  Wifi, WifiOff, X, Filter, Search, Eye, AlertCircle,
+  ChevronLeft, ChevronRight, RefreshCw, Clock, Power, Shield
+} from 'lucide-react';
+import type { ClientSession, ClientStatus } from '../types/mqtt';
+import { getClients } from '../api';
+
+const DEFAULT_PAGE_SIZE = 10;
+const PAGE_SIZE_OPTIONS = [10, 20, 50];
+const PROTOCOL_OPTIONS = ['3.1', '3.1.1', '5.0'];
+
+type PageItem = number | 'ellipsis-left' | 'ellipsis-right';
+
+function buildPageItems(current: number, total: number): PageItem[] {
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+  const items: PageItem[] = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) items.push('ellipsis-left');
+  for (let i = start; i <= end; i++) items.push(i);
+  if (end < total - 1) items.push('ellipsis-right');
+  items.push(total);
+  return items;
+}
+
+function formatTime(ts?: number | null): string {
+  if (ts == null) return '-';
+  return new Date(ts).toLocaleString();
+}
+
+const STATUS_META: Record<ClientStatus, { label: string; badge: string; dot: string }> = {
+  ONLINE: { label: '在线', badge: 'bg-emerald-500/15 text-emerald-400', dot: 'bg-emerald-400' },
+  OFFLINE: { label: '离线', badge: 'bg-amber-500/15 text-amber-400', dot: 'bg-amber-400' },
+  EXPIRED: { label: '过期', badge: 'bg-slate-500/15 text-slate-400', dot: 'bg-slate-500' }
+};
 
 export default function ClientManagement() {
   const navigate = useNavigate();
-  const [clients, setClients] = useState<MQTTClient[]>([]);
-  const [selectedClient, setSelectedClient] = useState<MQTTClient | null>(null);
-  const [filterVersion, setFilterVersion] = useState<string>('all');
+  const [clients, setClients] = useState<ClientSession[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(0);
   const [searchTerm, setSearchTerm] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [showDisconnectConfirm, setShowDisconnectConfirm] = useState(false);
-  const [clientToDisconnect, setClientToDisconnect] = useState<string | null>(null);
-  const [clientToDisconnectName, setClientToDisconnectName] = useState<string>('');
-  const [showBlacklistModal, setShowBlacklistModal] = useState(false);
-  const [clientToBlacklist, setClientToBlacklist] = useState<MQTTClient | null>(null);
-  const [blacklistForm, setBlacklistForm] = useState({
-    reason: '',
-    isPermanent: false,
-    duration: 1,
-    durationUnit: 'hours' as 'minutes' | 'hours' | 'days'
-  });
+  const [appliedKeyword, setAppliedKeyword] = useState('');
+  const [protocolVersion, setProtocolVersion] = useState('all');
+  const [selectedClient, setSelectedClient] = useState<ClientSession | null>(null);
+
+  const fetchClients = async (p: number, ps: number, kw: string, version: string) => {
+    try {
+      setLoading(true);
+      setError('');
+      let res = await getClients({
+        page: p,
+        pageSize: ps,
+        keyword: kw || undefined,
+        protocolVersion: version === 'all' ? undefined : version
+      });
+      // 当前页为空（如数据变化后页码越界）自动回退到最后一页
+      if (res.list.length === 0 && res.total > 0 && p > 1) {
+        res = await getClients({
+          page: Math.max(1, res.totalPages),
+          pageSize: ps,
+          keyword: kw || undefined,
+          protocolVersion: version === 'all' ? undefined : version
+        });
+      }
+      setClients(res.list);
+      setTotal(res.total);
+      setTotalPages(res.totalPages);
+      setPage(res.page);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '加载客户端列表失败');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    loadClients();
+    fetchClients(1, DEFAULT_PAGE_SIZE, '', 'all');
   }, []);
 
-  const loadClients = async () => {
-    setLoading(true);
-    const data = await mockApi.getClients();
-    setClients(data);
-    setLoading(false);
+  const handleSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    const kw = searchTerm.trim();
+    setAppliedKeyword(kw);
+    fetchClients(1, pageSize, kw, protocolVersion);
   };
 
-  const handleDisconnect = (id: string, clientId: string) => {
-    setClientToDisconnect(id);
-    setClientToDisconnectName(clientId);
-    setShowDisconnectConfirm(true);
-  };
-
-  const confirmDisconnect = async () => {
-    if (clientToDisconnect) {
-      await mockApi.disconnectClient(clientToDisconnect);
-      setClients(prev => prev.filter(c => c.id !== clientToDisconnect));
-      setSelectedClient(null);
-      setShowDisconnectConfirm(false);
-      setClientToDisconnect(null);
-      setClientToDisconnectName('');
+  const handleSearchChange = (value: string) => {
+    setSearchTerm(value);
+    if (value === '' && appliedKeyword !== '') {
+      setAppliedKeyword('');
+      fetchClients(1, pageSize, '', protocolVersion);
     }
   };
 
-  const handleAddToBlacklist = (client: MQTTClient) => {
-    setClientToBlacklist(client);
-    setShowBlacklistModal(true);
+  const handleProtocolChange = (value: string) => {
+    setProtocolVersion(value);
+    fetchClients(1, pageSize, appliedKeyword, value);
   };
 
-  const confirmAddToBlacklist = async () => {
-    if (clientToBlacklist) {
-      let durationInSeconds = 0;
-      if (!blacklistForm.isPermanent) {
-        const multipliers = { minutes: 60, hours: 3600, days: 86400 };
-        durationInSeconds = blacklistForm.duration * multipliers[blacklistForm.durationUnit];
-      }
-
-      await mockApi.addToBlacklist({
-        type: 'clientId',
-        value: clientToBlacklist.clientId,
-        reason: blacklistForm.reason,
-        isPermanent: blacklistForm.isPermanent,
-        duration: durationInSeconds
-      });
-
-      setClients(prev => prev.filter(c => c.id !== clientToBlacklist.id));
-      setSelectedClient(null);
-      setShowBlacklistModal(false);
-      setClientToBlacklist(null);
-      setBlacklistForm({
-        reason: '',
-        isPermanent: false,
-        duration: 1,
-        durationUnit: 'hours'
-      });
-    }
+  const goPage = (target: number) => {
+    if (loading) return;
+    const maxPage = Math.max(1, totalPages);
+    const next = Math.min(Math.max(1, target), maxPage);
+    if (next === page) return;
+    fetchClients(next, pageSize, appliedKeyword, protocolVersion);
   };
 
-  const filteredClients = clients.filter(client => {
-    const matchesVersion = filterVersion === 'all' || client.protocolVersion === filterVersion;
-    const matchesSearch = client.clientId.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                         (client.username?.toLowerCase().includes(searchTerm.toLowerCase()) ?? false);
-    return matchesVersion && matchesSearch;
-  });
-
-  const formatBytes = (bytes: number) => {
-    if (bytes === 0) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+  const changePageSize = (size: number) => {
+    setPageSize(size);
+    fetchClients(1, size, appliedKeyword, protocolVersion);
   };
 
-  const formatDuration = (seconds: number) => {
-    const hours = Math.floor(seconds / 3600);
-    const mins = Math.floor((seconds % 3600) / 60);
-    return `${hours}h ${mins}m`;
+  const refresh = () => {
+    fetchClients(page, pageSize, appliedKeyword, protocolVersion);
   };
 
   return (
@@ -113,138 +127,205 @@ export default function ClientManagement() {
       <div className="mb-6 flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold text-white">客户端管理</h1>
-          <p className="text-slate-400 mt-1">管理MQTT Broker在线客户端连接</p>
+          <p className="text-slate-400 mt-1">查看 MQTT 客户端会话状态，默认按上线时间倒序</p>
         </div>
-        <div className="flex items-center gap-4">
-          <div className="flex items-center gap-2 text-emerald-400">
-            <Wifi className="w-5 h-5" />
-            <span className="font-medium">{clients.length} 在线</span>
-          </div>
-        </div>
+        <button
+          onClick={refresh}
+          disabled={loading}
+          className="flex items-center gap-2 px-3 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors disabled:opacity-50"
+        >
+          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          刷新
+        </button>
       </div>
 
-      <div className="mb-6 flex gap-4">
-        <div className="flex-1 relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400" />
+      {error && (
+        <div className="mb-4 flex items-center gap-2 px-4 py-3 bg-red-500/10 border border-red-500/30 rounded-lg text-red-300 text-sm">
+          <AlertCircle className="w-4 h-4" />
+          {error}
+          <button className="ml-auto hover:text-white" onClick={() => setError('')}><X className="w-4 h-4" /></button>
+        </div>
+      )}
+
+      <form onSubmit={handleSearch} className="mb-4 flex flex-wrap items-center gap-2">
+        <div className="relative">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
           <input
             type="text"
-            placeholder="搜索客户端ID或用户名..."
+            placeholder="按客户端ID或用户名模糊搜索，回车确认"
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 bg-slate-800 border border-slate-700 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+            onChange={(e) => handleSearchChange(e.target.value)}
+            className="w-80 pl-9 pr-4 py-2 bg-slate-800 border border-slate-700 rounded-lg text-white placeholder-slate-400 focus:outline-none focus:border-blue-500"
           />
         </div>
         <div className="relative">
-          <Filter className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400" />
+          <Filter className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
           <select
-            value={filterVersion}
-            onChange={(e) => setFilterVersion(e.target.value)}
-            className="pl-10 pr-8 py-2 bg-slate-800 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-blue-500 appearance-none cursor-pointer"
+            value={protocolVersion}
+            onChange={(e) => handleProtocolChange(e.target.value)}
+            disabled={loading}
+            className="pl-9 pr-8 py-2 bg-slate-800 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-blue-500 appearance-none cursor-pointer"
           >
-            <option value="all">所有版本</option>
-            {mqttVersions.map(v => (
+            <option value="all">所有协议版本</option>
+            {PROTOCOL_OPTIONS.map(v => (
               <option key={v} value={v}>MQTT {v}</option>
             ))}
           </select>
         </div>
-      </div>
+        <button
+          type="submit"
+          className="flex items-center gap-1 px-3 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors"
+        >
+          <Search className="w-4 h-4" />
+          搜索
+        </button>
+      </form>
 
-      {loading ? (
-        <div className="flex items-center justify-center h-64">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div>
-        </div>
-      ) : (
-        <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden">
+      <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden">
+        <div className="overflow-x-auto">
           <table className="w-full">
             <thead className="bg-slate-900/50">
               <tr>
                 <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">客户端ID</th>
                 <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">用户名</th>
                 <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">协议版本</th>
-                <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">连接时间</th>
-                <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">Keepalive</th>
-                <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">消息(收/发)</th>
-                <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">操作</th>
+                <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">状态</th>
+                <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">上线时间</th>
+                <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">离线时间</th>
+                <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">过期时间</th>
+                <th className="px-4 py-3 text-center text-sm font-medium text-slate-400">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-700">
-              {filteredClients.map((client) => (
-                <motion.tr
-                  key={client.id}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  className="hover:bg-slate-700/50 cursor-pointer"
-                  onClick={() => setSelectedClient(client)}
-                >
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-2">
-                      {client.isBridge ? (
-                        <Activity className="w-4 h-4 text-amber-400" />
-                      ) : (
-                        <Wifi className="w-4 h-4 text-emerald-400" />
-                      )}
-                      <span className="text-white font-medium">{client.clientId}</span>
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-slate-300">{client.username || '-'}</td>
-                  <td className="px-4 py-3">
-                    <span className="px-2 py-1 bg-blue-500/20 text-blue-400 rounded text-xs">
-                      {client.protocolVersion}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-slate-400 text-sm">
-                    {new Date(client.connectedAt).toLocaleString()}
-                  </td>
-                  <td className="px-4 py-3 text-slate-400 text-sm">{client.keepalive}s</td>
-                  <td className="px-4 py-3 text-slate-300 text-sm">
-                    {client.messagesReceived.toLocaleString()} / {client.messagesSent.toLocaleString()}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          navigate(`/monitor/clients/${client.id}`);
-                        }}
-                        className="p-2 text-blue-400 hover:bg-blue-500/20 rounded-lg transition-colors"
-                        title="查看详情"
-                      >
-                        <Eye className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDisconnect(client.id, client.clientId);
-                        }}
-                        className="p-2 text-red-400 hover:bg-red-500/20 rounded-lg transition-colors"
-                        title="断开连接"
-                      >
-                        <Power className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleAddToBlacklist(client);
-                        }}
-                        className="p-2 text-amber-400 hover:bg-amber-500/20 rounded-lg transition-colors"
-                        title="加入黑名单"
-                      >
-                        <Shield className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </td>
-                </motion.tr>
-              ))}
+              {!loading && clients.map((client) => {
+                const meta = STATUS_META[client.status] ?? STATUS_META.EXPIRED;
+                return (
+                  <tr
+                    key={client.clientId}
+                    className="hover:bg-slate-700/50 cursor-pointer"
+                    onClick={() => setSelectedClient(client)}
+                  >
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-2">
+                        {client.status === 'ONLINE'
+                          ? <Wifi className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+                          : <WifiOff className="w-4 h-4 text-slate-500 flex-shrink-0" />}
+                        <span className="text-white font-medium">{client.clientId}</span>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-slate-300">{client.username || '-'}</td>
+                    <td className="px-4 py-3">
+                      <span className="px-2 py-1 bg-blue-500/20 text-blue-400 rounded text-xs">
+                        {client.protocolVersion}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs ${meta.badge}`}>
+                        <span className={`w-1.5 h-1.5 rounded-full ${meta.dot}`} />
+                        {meta.label}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-slate-400 text-sm whitespace-nowrap">{formatTime(client.onlineTime)}</td>
+                    <td className="px-4 py-3 text-slate-400 text-sm whitespace-nowrap">{formatTime(client.offlineTime)}</td>
+                    <td className="px-4 py-3 text-slate-400 text-sm whitespace-nowrap">{formatTime(client.expireTime)}</td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center justify-center gap-2">
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            navigate(`/monitor/clients/${encodeURIComponent(client.clientId)}`);
+                          }}
+                          className="p-2 text-blue-400 hover:bg-blue-500/20 rounded-lg transition-colors"
+                          title="查看详情"
+                        >
+                          <Eye className="w-4 h-4" />
+                        </button>
+                        <button
+                          disabled
+                          className="p-2 text-red-400/40 rounded-lg cursor-not-allowed"
+                          title="断开连接（暂未实现）"
+                        >
+                          <Power className="w-4 h-4" />
+                        </button>
+                        <button
+                          disabled
+                          className="p-2 text-amber-400/40 rounded-lg cursor-not-allowed"
+                          title="加入黑名单（暂未实现）"
+                        >
+                          <Shield className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
-          {filteredClients.length === 0 && (
-            <div className="text-center py-12 text-slate-500">
-              <WifiOff className="w-12 h-12 mx-auto mb-3 opacity-50" />
-              <p>暂无匹配的客户端</p>
-            </div>
-          )}
         </div>
-      )}
+
+        {loading && (
+          <div className="text-center py-12 text-slate-500">加载中...</div>
+        )}
+        {!loading && clients.length === 0 && (
+          <div className="text-center py-12 text-slate-500">
+            <WifiOff className="w-12 h-12 mx-auto mb-3 opacity-50" />
+            <p>{appliedKeyword || protocolVersion !== 'all' ? '暂无匹配的客户端' : '暂无客户端会话'}</p>
+          </div>
+        )}
+
+        <div className="flex items-center justify-between px-4 py-3 border-t border-slate-700">
+          <span className="text-slate-400 text-sm">
+            共 {total} 条，第 {Math.max(1, page)}/{Math.max(1, totalPages)} 页
+          </span>
+          <div className="flex items-center gap-3">
+            <select
+              value={pageSize}
+              onChange={(e) => changePageSize(Number(e.target.value))}
+              disabled={loading}
+              className="bg-slate-800 border border-slate-700 rounded-lg text-slate-300 text-sm px-2 py-1.5 focus:outline-none focus:border-blue-500"
+            >
+              {PAGE_SIZE_OPTIONS.map(size => (
+                <option key={size} value={size}>{size} 条/页</option>
+              ))}
+            </select>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => goPage(page - 1)}
+                disabled={loading || page <= 1}
+                className="p-2 text-slate-400 hover:text-white hover:bg-slate-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                title="上一页"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              {buildPageItems(Math.max(1, page), Math.max(1, totalPages)).map((item, idx) =>
+                typeof item === 'number' ? (
+                  <button
+                    key={`page-${item}`}
+                    onClick={() => goPage(item)}
+                    disabled={loading}
+                    className={`min-w-[32px] h-8 px-2 text-sm rounded-lg transition-colors disabled:cursor-not-allowed ${
+                      item === page ? 'bg-blue-600 text-white' : 'text-slate-300 hover:bg-slate-700'
+                    }`}
+                    title={`第 ${item} 页`}
+                  >
+                    {item}
+                  </button>
+                ) : (
+                  <span key={`ellipsis-${idx}`} className="px-1 text-slate-500 select-none">…</span>
+                )
+              )}
+              <button
+                onClick={() => goPage(page + 1)}
+                disabled={loading || page >= Math.max(1, totalPages)}
+                className="p-2 text-slate-400 hover:text-white hover:bg-slate-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                title="下一页"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
 
       <AnimatePresence>
         {selectedClient && (
@@ -264,12 +345,19 @@ export default function ClientManagement() {
             >
               <div className="p-6 border-b border-slate-700 flex items-center justify-between">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 bg-emerald-500/20 rounded-lg flex items-center justify-center">
-                    <Wifi className="w-5 h-5 text-emerald-400" />
+                  <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
+                    selectedClient.status === 'ONLINE' ? 'bg-emerald-500/20' : 'bg-slate-700'
+                  }`}>
+                    {selectedClient.status === 'ONLINE'
+                      ? <Wifi className="w-5 h-5 text-emerald-400" />
+                      : <WifiOff className="w-5 h-5 text-slate-400" />}
                   </div>
                   <div>
                     <h2 className="text-xl font-bold text-white">{selectedClient.clientId}</h2>
-                    <p className="text-slate-400 text-sm">{selectedClient.peername}</p>
+                    <p className="text-slate-400 text-sm flex items-center gap-1">
+                      <Clock className="w-3 h-3" />
+                      {STATUS_META[selectedClient.status]?.label ?? selectedClient.status}
+                    </p>
                   </div>
                 </div>
                 <button
@@ -280,252 +368,33 @@ export default function ClientManagement() {
                 </button>
               </div>
 
-              <div className="p-6 space-y-6">
+              <div className="p-6">
                 <div className="grid grid-cols-2 gap-4">
-                  <div className="bg-slate-900/50 rounded-lg p-4">
-                    <p className="text-slate-400 text-sm mb-1">协议版本</p>
-                    <p className="text-white font-medium">MQTT {selectedClient.protocolVersion}</p>
-                  </div>
-                  <div className="bg-slate-900/50 rounded-lg p-4">
-                    <p className="text-slate-400 text-sm mb-1">Clean Session</p>
-                    <p className="text-white font-medium">{selectedClient.cleanSession ? '是' : '否'}</p>
-                  </div>
-                  <div className="bg-slate-900/50 rounded-lg p-4">
-                    <p className="text-slate-400 text-sm mb-1">Keepalive</p>
-                    <p className="text-white font-medium">{selectedClient.keepalive} 秒</p>
-                  </div>
-                  <div className="bg-slate-900/50 rounded-lg p-4">
-                    <p className="text-slate-400 text-sm mb-1">桥接模式</p>
-                    <p className="text-white font-medium">{selectedClient.isBridge ? '是' : '否'}</p>
-                  </div>
-                </div>
-
-                <div className="bg-slate-900/50 rounded-lg p-4">
-                  <h3 className="text-white font-medium mb-3">流量统计</h3>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div>
-                      <p className="text-slate-400 text-sm">接收消息</p>
-                      <p className="text-emerald-400 font-medium">{selectedClient.messagesReceived.toLocaleString()}</p>
-                      <p className="text-slate-500 text-xs">{formatBytes(selectedClient.bytesReceived)}</p>
-                    </div>
-                    <div>
-                      <p className="text-slate-400 text-sm">发送消息</p>
-                      <p className="text-blue-400 font-medium">{selectedClient.messagesSent.toLocaleString()}</p>
-                      <p className="text-slate-500 text-xs">{formatBytes(selectedClient.bytesSent)}</p>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="bg-slate-900/50 rounded-lg p-4">
-                  <h3 className="text-white font-medium mb-3">订阅主题</h3>
-                  {selectedClient.subscriptions.length > 0 ? (
-                    <div className="space-y-2">
-                      {selectedClient.subscriptions.map((sub) => (
-                        <div key={sub.id} className="flex items-center justify-between py-2 border-b border-slate-700 last:border-0">
-                          <span className="text-slate-300 font-mono text-sm">{sub.topic}</span>
-                          <span className="px-2 py-1 bg-blue-500/20 text-blue-400 rounded text-xs">QoS {sub.qos}</span>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-slate-500">暂无订阅</p>
-                  )}
-                </div>
-
-                <div className="flex gap-3">
-                  <button
-                    onClick={() => handleDisconnect(selectedClient.id, selectedClient.clientId)}
-                    className="flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-red-500/20 text-red-400 hover:bg-red-500/30 rounded-lg transition-colors"
-                  >
-                    <Power className="w-4 h-4" />
-                    断开连接
-                  </button>
-                  <button
-                    onClick={() => handleAddToBlacklist(selectedClient)}
-                    className="flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 rounded-lg transition-colors"
-                  >
-                    <Shield className="w-4 h-4" />
-                    加入黑名单
-                  </button>
+                  <DetailItem label="用户名" value={selectedClient.username || '-'} />
+                  <DetailItem label="协议版本" value={`MQTT ${selectedClient.protocolVersion}`} />
+                  <DetailItem label="状态" value={STATUS_META[selectedClient.status]?.label ?? selectedClient.status} />
+                  <DetailItem label="Clean Start" value={selectedClient.cleanStart ? '是' : '否'} />
+                  <DetailItem label="Keepalive" value={selectedClient.keepalive != null ? `${selectedClient.keepalive} 秒` : '-'} />
+                  <DetailItem label="连接地址" value={selectedClient.address || '-'} />
+                  <DetailItem label="所属节点" value={selectedClient.brokerId || '-'} />
+                  <DetailItem label="上线时间" value={formatTime(selectedClient.onlineTime)} />
+                  <DetailItem label="离线时间" value={formatTime(selectedClient.offlineTime)} />
+                  <DetailItem label="过期时间" value={formatTime(selectedClient.expireTime)} />
                 </div>
               </div>
             </motion.div>
           </motion.div>
         )}
       </AnimatePresence>
+    </div>
+  );
+}
 
-      <AnimatePresence>
-        {showDisconnectConfirm && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
-          >
-            <motion.div
-              initial={{ scale: 0.95 }}
-              animate={{ scale: 1 }}
-              exit={{ scale: 0.95 }}
-              className="bg-slate-800 rounded-xl border border-slate-700 w-full max-w-md p-6"
-            >
-              <div className="flex items-center gap-3 mb-4">
-                <AlertCircle className="w-6 h-6 text-red-400" />
-                <h3 className="text-lg font-semibold text-white">确认断开连接</h3>
-              </div>
-              <p className="text-slate-300 mb-6">确定要断开客户端 <span className="text-cyan-400 font-mono">{clientToDisconnectName}</span> 的连接吗？</p>
-              <div className="flex justify-end gap-3">
-                <button
-                  onClick={() => { setShowDisconnectConfirm(false); setClientToDisconnect(null); setClientToDisconnectName(''); }}
-                  className="px-4 py-2 text-slate-300 hover:text-white transition-colors"
-                >
-                  取消
-                </button>
-                <button
-                  onClick={confirmDisconnect}
-                  className="px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-lg transition-colors"
-                >
-                  断开连接
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      <AnimatePresence>
-        {showBlacklistModal && clientToBlacklist && (
-          <>
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50"
-              onClick={() => setShowBlacklistModal(false)}
-            />
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-none">
-              <motion.div
-                initial={{ opacity: 0, scale: 0.95, y: 20 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95, y: 20 }}
-                className="w-full max-w-lg pointer-events-auto"
-                onClick={(e) => e.stopPropagation()}
-              >
-              <div className="bg-slate-800 rounded-2xl border border-slate-700 shadow-2xl overflow-hidden">
-                <div className="p-6 border-b border-slate-700 flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-full bg-amber-500/20 flex items-center justify-center">
-                      <Shield className="w-5 h-5 text-amber-400" />
-                    </div>
-                    <h3 className="text-lg font-semibold text-white">加入黑名单</h3>
-                  </div>
-                  <button
-                    onClick={() => setShowBlacklistModal(false)}
-                    className="p-2 text-slate-400 hover:text-white hover:bg-slate-700 rounded-lg transition-colors"
-                  >
-                    <X className="w-5 h-5" />
-                  </button>
-                </div>
-
-                <div className="p-6 space-y-4">
-                  <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-4">
-                    <div className="flex items-start gap-3">
-                      <AlertCircle className="w-5 h-5 text-amber-400 flex-shrink-0 mt-0.5" />
-                      <div>
-                        <p className="text-amber-300 text-sm font-medium mb-1">警告</p>
-                        <p className="text-amber-200/80 text-sm">
-                          加入黑名单后会立即踢出客户端连接，确认操作？
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-medium text-slate-300 mb-2">客户端ID</label>
-                    <div className="px-4 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white font-mono">
-                      {clientToBlacklist.clientId}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-medium text-slate-300 mb-2">原因（可选）</label>
-                    <input
-                      type="text"
-                      value={blacklistForm.reason}
-                      onChange={(e) => setBlacklistForm({ ...blacklistForm, reason: e.target.value })}
-                      placeholder="请输入拉黑原因"
-                      className="w-full px-4 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-medium text-slate-300 mb-2">有效期</label>
-                    <div className="flex gap-3 mb-3">
-                      <button
-                        onClick={() => setBlacklistForm({ ...blacklistForm, isPermanent: false })}
-                        className={`flex-1 px-4 py-2 rounded-lg border transition-all ${
-                          !blacklistForm.isPermanent
-                            ? 'bg-blue-500/20 border-blue-500/50 text-blue-400'
-                            : 'bg-slate-700/50 border-slate-600 text-slate-400 hover:bg-slate-700'
-                        }`}
-                      >
-                        限时禁用
-                      </button>
-                      <button
-                        onClick={() => setBlacklistForm({ ...blacklistForm, isPermanent: true })}
-                        className={`flex-1 px-4 py-2 rounded-lg border transition-all ${
-                          blacklistForm.isPermanent
-                            ? 'bg-red-500/20 border-red-500/50 text-red-400'
-                            : 'bg-slate-700/50 border-slate-600 text-slate-400 hover:bg-slate-700'
-                        }`}
-                      >
-                        永久禁用
-                      </button>
-                    </div>
-
-                    {!blacklistForm.isPermanent && (
-                      <div className="flex gap-2">
-                        <input
-                          type="number"
-                          min={1}
-                          value={blacklistForm.duration}
-                          onChange={(e) => setBlacklistForm({ ...blacklistForm, duration: parseInt(e.target.value) || 1 })}
-                          className="flex-1 px-4 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                        />
-                        <select
-                          value={blacklistForm.durationUnit}
-                          onChange={(e) => setBlacklistForm({ ...blacklistForm, durationUnit: e.target.value as 'minutes' | 'hours' | 'days' })}
-                          className="px-4 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                        >
-                          <option value="minutes">分钟</option>
-                          <option value="hours">小时</option>
-                          <option value="days">天</option>
-                        </select>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div className="px-6 py-4 bg-slate-800/50 border-t border-slate-700 flex justify-end gap-3">
-                  <button
-                    onClick={() => setShowBlacklistModal(false)}
-                    className="px-4 py-2 text-slate-400 hover:text-white transition-colors text-sm font-medium"
-                  >
-                    取消
-                  </button>
-                  <button
-                    onClick={confirmAddToBlacklist}
-                    className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-lg transition-colors text-sm font-medium flex items-center gap-2"
-                  >
-                    <Shield className="w-4 h-4" />
-                    确认加入
-                  </button>
-                </div>
-              </div>
-              </motion.div>
-            </div>
-          </>
-        )}
-      </AnimatePresence>
+function DetailItem({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="bg-slate-900/50 rounded-lg p-4">
+      <p className="text-slate-400 text-sm mb-1">{label}</p>
+      <p className="text-white font-medium break-all">{value}</p>
     </div>
   );
 }

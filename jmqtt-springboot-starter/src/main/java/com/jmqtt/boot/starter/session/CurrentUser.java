@@ -33,4 +33,8 @@ public class CurrentUser {
         return get().getToken();
     }
 
+    public static boolean isSuperuser() {
+        return get().isSuperuser();
+    }
+
 }

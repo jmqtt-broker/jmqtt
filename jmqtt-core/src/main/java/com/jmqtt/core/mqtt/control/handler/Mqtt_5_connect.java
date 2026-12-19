@@ -63,6 +63,7 @@ public class Mqtt_5_connect extends Mqtt_3_4_connect {
         SessionState ss = SessionState.builder()
                 .brokerId(clusterConfig.getCurrentNodeName())
                 .clientId(clientId)
+                .username(connectMessage.payload() != null ? connectMessage.payload().userName() : null)
                 .version(version)
                 .state(SessionState.StateEnum.ONLINE)
                 .address(remoteAddress)
