@@ -63,7 +63,7 @@ public final class ClusterCacheRegistry {
         CacheConfiguration<String, SessionState> c = new CacheConfiguration<>(SESSION_CACHE);
         c.setCacheMode(CacheMode.REPLICATED);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
-        c.setDataRegionName("jmqtt-hot");
+        c.setDataRegionName(PersistRegion.HOT.getName());
         return c;
     }
 
@@ -71,11 +71,7 @@ public final class ClusterCacheRegistry {
         CacheConfiguration<String, Subscription> c = new CacheConfiguration<>(SUBSCRIPTION_CACHE);
         c.setCacheMode(CacheMode.REPLICATED);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
-        // 订阅是会话级瞬态数据，放持久化区（jmqtt-cold）：
-        // 1) 客户端断开/节点宕机后订阅应随之失效，跨重启持久化只会留下 stale 订阅；
-        // 2) 持久化区（jmqtt-cold）的 REPLICATED 缓存启动时优先从节点本地磁盘恢复旧分区，
-        //    后启动节点扫到的是过期数据而非当前在线节点的真实订阅，导致路由错乱。
-        c.setDataRegionName("jmqtt-cold");
+        c.setDataRegionName(PersistRegion.WARM.getName());
         // SYNC：后启动节点加入时同步完成 rebalance，getOrCreateCache 返回时本地副本已就位，
         // 紧随其后的 syncSubscriptionTreeFromCache() 全量扫描才不会读到空副本。
         c.setRebalanceMode(CacheRebalanceMode.SYNC);
@@ -86,7 +82,7 @@ public final class ClusterCacheRegistry {
         CacheConfiguration<String, Set<String>> c = new CacheConfiguration<>(SUBSCRIPTION_INDEX_CACHE);
         c.setCacheMode(CacheMode.REPLICATED);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
-        c.setDataRegionName("jmqtt-cold");
+        c.setDataRegionName(PersistRegion.WARM.getName());
         c.setRebalanceMode(CacheRebalanceMode.SYNC);
         return c;
     }
@@ -95,7 +91,7 @@ public final class ClusterCacheRegistry {
         CacheConfiguration<String, Set<String>> c = new CacheConfiguration<>(SUBSCRIPTION_BROKER_INDEX_CACHE);
         c.setCacheMode(CacheMode.REPLICATED);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
-        c.setDataRegionName("jmqtt-cold");
+        c.setDataRegionName(PersistRegion.WARM.getName());
         c.setRebalanceMode(CacheRebalanceMode.SYNC);
         return c;
     }
@@ -104,7 +100,7 @@ public final class ClusterCacheRegistry {
         CacheConfiguration<String, Message> c = new CacheConfiguration<>(RETAIN_CACHE);
         c.setCacheMode(CacheMode.PARTITIONED);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
-        c.setDataRegionName("jmqtt-cold");
+        c.setDataRegionName(PersistRegion.COLD.getName());
         c.setBackups(1);
         return c;
     }
@@ -113,7 +109,7 @@ public final class ClusterCacheRegistry {
         CacheConfiguration<String, Message> c = new CacheConfiguration<>(WILL_CACHE);
         c.setCacheMode(CacheMode.PARTITIONED);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
-        c.setDataRegionName("jmqtt-cold");
+        c.setDataRegionName(PersistRegion.COLD.getName());
         c.setBackups(1);
         return c;
     }
@@ -122,7 +118,7 @@ public final class ClusterCacheRegistry {
         CacheConfiguration<String, List<Message>> c = new CacheConfiguration<>(OFFLINE_MSG_CACHE);
         c.setCacheMode(CacheMode.PARTITIONED);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
-        c.setDataRegionName("jmqtt-cold");
+        c.setDataRegionName(PersistRegion.COLD.getName());
         c.setBackups(1);
         return c;
     }
@@ -131,7 +127,7 @@ public final class ClusterCacheRegistry {
         CacheConfiguration<String, ScheduleTask> c = new CacheConfiguration<>(SCHEDULE_TASK_CACHE);
         c.setCacheMode(CacheMode.REPLICATED);
         c.setAtomicityMode(CacheAtomicityMode.TRANSACTIONAL);
-        c.setDataRegionName("jmqtt-cold");
+        c.setDataRegionName(PersistRegion.COLD.getName());
         return c;
     }
 }

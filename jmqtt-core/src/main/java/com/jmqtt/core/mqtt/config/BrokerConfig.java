@@ -1,5 +1,6 @@
 package com.jmqtt.core.mqtt.config;
 
+import com.jmqtt.core.cluster.PersistRegion;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -62,14 +63,14 @@ public class BrokerConfig {
     @Setter
     @NoArgsConstructor
     public static class IgniteRegionConfig {
-        /** 热数据区：在线 session、subscription（默认 16GB，不持久化，由 MaxDirectMemorySize 兜底上限） */
-        private RegionDef hot = RegionDef.of("jmqtt-hot", 16L * 1024 * 1024 * 1024L, "LRU", false, "LOG_ONLY");
-        /** 温数据区：userStore、configSync（默认 512MB，持久化） */
-        private RegionDef warm = RegionDef.of("jmqtt-warm", 512L * 1024 * 1024L, "LRU", true, "FSYNC");
-        /** 冷数据区：retain、will、offlineMsg、webSession、scheduleTask（默认 512MB，持久化） */
-        private RegionDef cold = RegionDef.of("jmqtt-cold", 512L * 1024 * 1024L, "LRU", true, "FSYNC");
-        /** 易失区：clusterMsg 点对点临时消息（默认 512MB，不持久化） */
-        private RegionDef volatile_ = RegionDef.of("jmqtt-volatile", 512L * 1024 * 1024L, "LRU", false, "LOG_ONLY");
+        /** 热数据区：在线 session、subscription（默认 4GB，持久化，由 MaxDirectMemorySize 兜底上限） */
+        private RegionDef hot = RegionDef.of(PersistRegion.HOT.getName(), 4L * 1024 * 1024 * 1024L, "LRU", true, "LOG_ONLY");
+        /** 温数据区：userStore、configSync（默认 256MB，持久化） */
+        private RegionDef warm = RegionDef.of(PersistRegion.WARM.getName(), 256L * 1024 * 1024L, "LRU", true, "FSYNC");
+        /** 冷数据区：retain、will、offlineMsg、webSession、scheduleTask（默认 128MB，持久化） */
+        private RegionDef cold = RegionDef.of(PersistRegion.COLD.getName(), 128L * 1024 * 1024L, "LRU", true, "FSYNC");
+        /** 易失区：clusterMsg 点对点临时消息（默认 16MB，不持久化） */
+        private RegionDef volatile_ = RegionDef.of(PersistRegion.VOLATILE.getName(), 16L * 1024 * 1024L, "LRU", false, "LOG_ONLY");
 
         @Getter
         @Setter
