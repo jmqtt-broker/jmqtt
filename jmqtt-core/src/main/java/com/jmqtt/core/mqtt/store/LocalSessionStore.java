@@ -285,18 +285,24 @@ public class LocalSessionStore implements SessionStore {
         if (cache == null) {
             return Collections.emptyList();
         }
-        List<Message> all;
         try {
-            all = cache.get(clientId);
+            // 真分页：EntryProcessor 在缓存主键节点上切片，只把当前页传回调用方，
+            // 不再每次都把整条 List 反序列化拉到本地再 subList（offset/limit 走 args 避免 lambda 捕获）。
+            List<Message> page = cache.invoke(clientId, (entry, args) -> {
+                List<Message> all = entry.getValue();
+                int off = (Integer) args[0];
+                int lim = (Integer) args[1];
+                if (all == null || all.isEmpty() || off >= all.size()) {
+                    return Collections.emptyList();
+                }
+                int end = Math.min(off + lim, all.size());
+                return new ArrayList<>(all.subList(off, end));
+            }, offset, limit);
+            return page == null ? Collections.emptyList() : page;
         } catch (Exception e) {
             log.warn("getOfflineBatch failed, clientId={}", clientId, e);
             return Collections.emptyList();
         }
-        if (all == null || all.isEmpty() || offset >= all.size()) {
-            return Collections.emptyList();
-        }
-        int end = Math.min(offset + limit, all.size());
-        return new ArrayList<>(all.subList(offset, end));
     }
 
     @Override

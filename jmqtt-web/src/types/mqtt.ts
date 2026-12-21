@@ -119,13 +119,16 @@ export interface TopicNode {
 }
 
 export interface RetainedMessage {
-  id: string;
+  /** topic 即保留消息的唯一键 */
   topic: string;
+  /** 消息载荷，后端统一以 Base64 传输 */
   payload: string;
   qos: number;
-  timestamp: string;
+  /** 存储时间，毫秒时间戳 */
+  timestamp: number;
   encoding: 'plain' | 'base64' | 'hex';
   retain: boolean;
+  clientId?: string;
   payloadFormatIndicator?: boolean;
   messageExpiryInterval?: number;
   contentType?: string;
@@ -135,14 +138,22 @@ export interface RetainedMessage {
 }
 
 export interface OfflineMessage {
-  id: string;
+  /** 归属客户端（订阅者）clientId */
   clientId: string;
+  /** 发布者 clientId */
+  publisherClientId?: string;
+  /** 在归属客户端离线消息列表中的下标，用于单条删除 */
+  index: number;
   topic: string;
+  /** Base64 编码的消息载荷 */
   payload: string;
+  encoding: 'plain' | 'base64' | 'hex';
   qos: number;
-  timestamp: string;
-  expiryTime?: string;
-  retain?: boolean;
+  retain: boolean;
+  /** 存储时间，毫秒时间戳 */
+  timestamp: number;
+  /** 过期时间 = 存储时间 + 有效期，无有效期时为 null */
+  expiryTime?: number | null;
   payloadFormatIndicator?: boolean;
   messageExpiryInterval?: number;
   contentType?: string;

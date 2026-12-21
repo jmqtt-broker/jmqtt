@@ -166,7 +166,7 @@ public class MessageDispatcher implements Control {
                     if (message.alive() > 0) {
                         write(clientSession, subscription, message, isRetain);
                     } else {
-                        log.warn("message expired. {}", JSONUtil.toJsonStr(message));
+                        log.warn("message expired. {}", message);
                         if (qos > 0) {
                             ReceiveMaximumManager.releaseOutbound(subClientId);
                             sessionStore.releaseOutboundMsg(subClientId, message.getMsgId());

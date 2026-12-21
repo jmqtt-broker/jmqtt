@@ -3,7 +3,6 @@ import type {
   MQTTClient,
   TopicNode,
   RetainedMessage,
-  OfflineMessage,
   BrokerStats,
   DashboardStats,
   Subscription,
@@ -302,87 +301,6 @@ export const mockRetainedMessages: RetainedMessage[] = [
     encoding: 'hex',
     retain: true,
     payloadFormatIndicator: false
-  }
-];
-
-export const mockOfflineMessages: OfflineMessage[] = [
-  {
-    id: '1',
-    clientId: 'mobile_client_001',
-    topic: 'app/user123/notifications',
-    payload: '{"type": "alert", "message": "Temperature threshold exceeded"}',
-    qos: 2,
-    timestamp: '2024-01-20T09:30:00Z',
-    expiryTime: '2024-01-21T09:30:00Z',
-    retain: false,
-    payloadFormatIndicator: true,
-    messageExpiryInterval: 86400,
-    contentType: 'application/json',
-    userProperties: [{ key: 'priority', value: 'high' }]
-  },
-  {
-    id: '2',
-    clientId: 'mobile_client_001',
-    topic: 'app/user123/notifications',
-    payload: '{"type": "info", "message": "Device connected"}',
-    qos: 1,
-    timestamp: '2024-01-20T09:25:00Z',
-    expiryTime: '2024-01-21T09:25:00Z',
-    retain: false,
-    payloadFormatIndicator: true,
-    contentType: 'application/json'
-  },
-  {
-    id: '3',
-    clientId: 'config_client',
-    topic: 'config/updates',
-    payload: '{"version": "1.2.4", "changes": ["bug fixes"]}',
-    qos: 2,
-    timestamp: '2024-01-20T08:00:00Z',
-    expiryTime: '2024-01-22T08:00:00Z',
-    retain: true,
-    payloadFormatIndicator: true,
-    messageExpiryInterval: 172800,
-    contentType: 'application/json',
-    responseTopic: 'config/response',
-    correlationData: 'config_update_001'
-  },
-  {
-    id: '4',
-    clientId: 'mobile_client_001',
-    topic: 'app/user123/notifications',
-    payload: '{"type": "warning", "message": "Low battery"}',
-    qos: 1,
-    timestamp: '2024-01-20T07:45:00Z',
-    expiryTime: '2024-01-21T07:45:00Z',
-    retain: false,
-    payloadFormatIndicator: true,
-    contentType: 'application/json'
-  },
-  {
-    id: '5',
-    clientId: 'analytics_001',
-    topic: 'analytics/events',
-    payload: '{"event": "user_login", "user_id": "12345"}',
-    qos: 1,
-    timestamp: '2024-01-20T06:30:00Z',
-    expiryTime: '2024-01-21T06:30:00Z',
-    retain: false,
-    payloadFormatIndicator: true,
-    contentType: 'application/json',
-    userProperties: [{ key: 'event_type', value: 'user_activity' }]
-  },
-  {
-    id: '6',
-    clientId: 'mobile_client_001',
-    topic: 'app/user123/notifications',
-    payload: '{"type": "success", "message": "Update completed"}',
-    qos: 2,
-    timestamp: '2024-01-20T05:00:00Z',
-    expiryTime: '2024-01-21T05:00:00Z',
-    retain: false,
-    payloadFormatIndicator: true,
-    contentType: 'application/json'
   }
 ];
 

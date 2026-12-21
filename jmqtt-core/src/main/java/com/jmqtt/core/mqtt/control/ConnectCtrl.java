@@ -49,15 +49,17 @@ public class ConnectCtrl extends BaseCtrl {
                        MessageStore messageStore, SubscriptionMatcher subscriptionMatcher,
                        MessageDispatcher messageDispatcher) {
         super(jmqttAuth, brokerConfig, clusterConfig, sessionStore, messageStore, subscriptionMatcher, messageDispatcher);
+        this.reSendMessageService = new ReSendDispatcher(sessionStore, messageStore);
         this.scramConfig = scramConfig != null ? scramConfig : new ScramConfig();
-        Mqtt_3_4_connect mqtt_3_4_connect = new Mqtt_3_4_connect(jmqttAuth, brokerConfig, clusterConfig, sessionStore, messageStore, subscriptionMatcher);
-        Mqtt_5_connect mqtt_5_connect = new Mqtt_5_connect(jmqttAuth, brokerConfig, clusterConfig, sessionStore, messageStore, subscriptionMatcher);
+        Mqtt_3_4_connect mqtt_3_4_connect = new Mqtt_3_4_connect(jmqttAuth, brokerConfig, clusterConfig,
+                sessionStore, messageStore, subscriptionMatcher, reSendMessageService);
+        Mqtt_5_connect mqtt_5_connect = new Mqtt_5_connect(jmqttAuth, brokerConfig, clusterConfig, sessionStore,
+                messageStore, subscriptionMatcher, reSendMessageService);
         this.connectHandlerMap = Map.of(
                 MqttVersion.MQTT_3_1.protocolLevel(), mqtt_3_4_connect,
                 MqttVersion.MQTT_3_1_1.protocolLevel(), mqtt_3_4_connect,
                 MqttVersion.MQTT_5.protocolLevel(), mqtt_5_connect
         );
-        this.reSendMessageService = new ReSendDispatcher(sessionStore, messageStore);
         int permits = brokerConfig.getConnectConcurrency() != null ? brokerConfig.getConnectConcurrency() : 2000;
         this.connectSemaphore = new Semaphore(permits);
     }
@@ -109,7 +111,6 @@ public class ConnectCtrl extends BaseCtrl {
                     .authentication(clientId, userName, password, brokerConfig.getUser(), brokerConfig.getPassword(), brokerConfig.getAnonymous())
                     .keepAliveVerify(clientId, ctx, variableHeader.keepAliveTimeSeconds())
                     .verifySuccess(ctx, clientId, cleanStart, remoteAddress, connectMessage);
-            reconnectAndSendUnConfirmMessage(clientId);
         } catch (ConnectException e) {
             log.warn("connect failure, remoteAddress = {}, clientId = {}, returnCode = {}, reasonString = {}", remoteAddress, clientId, e.getReasonCode(), e.getReasonString());
             MqttConnAckMessage ackMessage = MessageUtil.getConnectAckMessage(e.getReasonCode(), sessionPresent, null);
@@ -227,7 +228,4 @@ public class ConnectCtrl extends BaseCtrl {
         return prop != null ? prop.value() : null;
     }
 
-    private void reconnectAndSendUnConfirmMessage(String clientId) {
-        this.reSendMessageService.put(clientId);
-    }
 }

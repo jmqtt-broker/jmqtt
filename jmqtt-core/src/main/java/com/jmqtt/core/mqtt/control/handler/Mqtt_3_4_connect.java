@@ -5,6 +5,7 @@ import com.jmqtt.core.cluster.ClusterConfig;
 import com.jmqtt.core.exception.ConnectException;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
+import com.jmqtt.core.mqtt.control.dispatcher.ReSendDispatcher;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.helper.Reason;
 import com.jmqtt.core.mqtt.model.Message;
@@ -40,14 +41,17 @@ public class Mqtt_3_4_connect implements ConnectHandler {
 
     protected final SubscriptionMatcher subscriptionMatcher;
 
+    protected final ReSendDispatcher reSendMessageService;
+
     public Mqtt_3_4_connect(JmqttAuth jmqttAuth, BrokerConfig brokerConfig, ClusterConfig clusterConfig, SessionStore sessionStore,
-                            MessageStore messageStore, SubscriptionMatcher subscriptionMatcher) {
+                            MessageStore messageStore, SubscriptionMatcher subscriptionMatcher, ReSendDispatcher reSendMessageService) {
         this.jmqttAuth = jmqttAuth;
         this.brokerConfig = brokerConfig;
         this.clusterConfig = clusterConfig;
         this.sessionStore = sessionStore;
         this.messageStore = messageStore;
         this.subscriptionMatcher = subscriptionMatcher;
+        this.reSendMessageService = reSendMessageService;
     }
 
     public ConnectHandler versionVerify(int mqttVersion) {
@@ -122,6 +126,7 @@ public class Mqtt_3_4_connect implements ConnectHandler {
         connectAck(ctx, sessionPresent, null).addListener(future -> {
             if (future.isSuccess()) {
                 log.debug("[CONNECT success: {}] -> {} connect to this mqtt server", remoteAddress, clientId);
+                reSendMessageService.put(clientId);
             }
         });
     }

@@ -1,5 +1,6 @@
 package com.jmqtt.core.mqtt.model;
 
+import cn.hutool.json.JSONUtil;
 import io.netty.handler.codec.mqtt.MqttProperties;
 import lombok.*;
 
@@ -85,5 +86,10 @@ public class Message {
         clone.setPayload(payload);
         clone.setStoreTime(storeTime);
         return clone;
+    }
+
+    @Override
+    public String toString() {
+        return JSONUtil.toJsonStr(this);
     }
 }

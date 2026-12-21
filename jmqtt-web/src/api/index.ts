@@ -1,5 +1,5 @@
 import SparkMD5 from 'spark-md5';
-import type { MQTTUser, ClientSession, ClientSessionDetail } from '../types/mqtt';
+import type { MQTTUser, ClientSession, ClientSessionDetail, RetainedMessage, OfflineMessage } from '../types/mqtt';
 
 const API_BASE = '/jmqtt-api';
 
@@ -148,4 +148,75 @@ export async function getClientDetail(clientId: string): Promise<ClientSessionDe
 /** 断开客户端当前连接（仅超级用户） */
 export async function disconnectClient(clientId: string): Promise<void> {
   await request<void>('/clients/' + encodeURIComponent(clientId) + '/disconnect', { method: 'POST' });
+}
+
+export interface RetainedMessageListParams {
+  page?: number;
+  pageSize?: number;
+  /** Topic 模糊匹配 */
+  topic?: string;
+  /** 发布者 clientId 模糊匹配 */
+  clientId?: string;
+}
+
+export interface RetainedMessagePayload {
+  topic: string;
+  /** Base64 编码后的消息载荷 */
+  payload: string;
+  encoding: 'plain' | 'base64' | 'hex';
+  qos: number;
+}
+
+/** 保留消息列表（所有登录用户可查看） */
+export async function getRetainedMessages(params: RetainedMessageListParams = {}): Promise<PageResult<RetainedMessage>> {
+  const query = new URLSearchParams();
+  if (params.page != null) query.set('page', String(params.page));
+  if (params.pageSize != null) query.set('pageSize', String(params.pageSize));
+  if (params.topic) query.set('topic', params.topic);
+  if (params.clientId) query.set('clientId', params.clientId);
+  const qs = query.toString();
+  return request<PageResult<RetainedMessage>>('/retained-messages' + (qs ? `?${qs}` : ''));
+}
+
+/** 发布保留消息（仅超级用户） */
+export async function publishRetainedMessage(payload: RetainedMessagePayload): Promise<void> {
+  await request<void>('/retained-messages', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+/** 删除保留消息（仅超级用户） */
+export async function deleteRetainedMessage(topic: string): Promise<void> {
+  await request<void>('/retained-messages?topic=' + encodeURIComponent(topic), { method: 'DELETE' });
+}
+
+export interface OfflineMessageListParams {
+  page?: number;
+  pageSize?: number;
+  /** 归属客户端 clientId 模糊匹配 */
+  clientId?: string;
+  /** Topic 模糊匹配 */
+  topic?: string;
+}
+
+/** 离线消息列表（所有登录用户可查看） */
+export async function getOfflineMessages(params: OfflineMessageListParams = {}): Promise<PageResult<OfflineMessage>> {
+  const query = new URLSearchParams();
+  if (params.page != null) query.set('page', String(params.page));
+  if (params.pageSize != null) query.set('pageSize', String(params.pageSize));
+  if (params.clientId) query.set('clientId', params.clientId);
+  if (params.topic) query.set('topic', params.topic);
+  const qs = query.toString();
+  return request<PageResult<OfflineMessage>>('/offline-messages' + (qs ? `?${qs}` : ''));
+}
+
+/** 删除单条离线消息（仅超级用户） */
+export async function deleteOfflineMessage(clientId: string, index: number): Promise<void> {
+  await request<void>('/offline-messages?clientId=' + encodeURIComponent(clientId) + '&index=' + index, { method: 'DELETE' });
+}
+
+/** 清空某个客户端的全部离线消息（仅超级用户） */
+export async function clearOfflineMessages(clientId: string): Promise<void> {
+  await request<void>('/offline-messages?clientId=' + encodeURIComponent(clientId), { method: 'DELETE' });
 }

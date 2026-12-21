@@ -23,7 +23,7 @@ public class LocalDBScheduleTaskStorage implements ScheduleTaskStorage {
         try {
             cache.put(task.getTimerId(), task);
         } catch (Exception e) {
-            log.warn("save scheduleTask failed, timerId={}", task.getTimerId(), e);
+            log.debug("save scheduleTask failed, timerId={}", task.getTimerId(), e);
         }
     }
 

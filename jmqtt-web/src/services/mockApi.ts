@@ -2,7 +2,6 @@ import type {
   MQTTClient,
   TopicNode,
   RetainedMessage,
-  OfflineMessage,
   BrokerStats,
   DashboardStats,
   ClusterNode,
@@ -16,7 +15,6 @@ import {
   mockClients,
   mockTopicTree,
   mockRetainedMessages,
-  mockOfflineMessages,
   mockBrokerStats,
   mockDashboardStats,
   mockClusterNodes,
@@ -28,7 +26,6 @@ import {
 
 let clients = [...mockClients];
 let retainedMessages = [...mockRetainedMessages];
-let offlineMessages = [...mockOfflineMessages];
 let delayedMessages = [...mockDelayedMessages];
 let blacklist = [...mockBlacklist];
 
@@ -90,27 +87,6 @@ export const mockApi = {
       retainedMessages.push(newMessage);
     }
     return Promise.resolve({ ...newMessage });
-  },
-
-  getOfflineMessages(): Promise<OfflineMessage[]> {
-    return Promise.resolve([...offlineMessages]);
-  },
-
-  getOfflineMessagesByClientId(clientId: string): Promise<OfflineMessage[]> {
-    return Promise.resolve(offlineMessages.filter(m => m.clientId === clientId));
-  },
-
-  deleteOfflineMessage(id: string): Promise<boolean> {
-    const index = offlineMessages.findIndex(m => m.id === id);
-    if (index === -1) return Promise.resolve(false);
-    offlineMessages.splice(index, 1);
-    return Promise.resolve(true);
-  },
-
-  clearOfflineMessages(clientId: string): Promise<number> {
-    const initialLength = offlineMessages.length;
-    offlineMessages = offlineMessages.filter(m => m.clientId !== clientId);
-    return Promise.resolve(initialLength - offlineMessages.length);
   },
 
   getClusterNodes(): Promise<ClusterNode[]> {

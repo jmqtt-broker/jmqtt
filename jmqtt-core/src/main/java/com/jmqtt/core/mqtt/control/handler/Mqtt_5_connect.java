@@ -5,6 +5,7 @@ import com.jmqtt.core.cluster.ClusterConfig;
 import com.jmqtt.core.exception.ConnectException;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
+import com.jmqtt.core.mqtt.control.dispatcher.ReSendDispatcher;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.helper.ReceiveMaximumManager;
 import com.jmqtt.core.mqtt.store.MessageStore;
@@ -22,8 +23,8 @@ import lombok.extern.slf4j.Slf4j;
 public class Mqtt_5_connect extends Mqtt_3_4_connect {
 
     public Mqtt_5_connect(JmqttAuth jmqttAuth, BrokerConfig brokerConfig, ClusterConfig clusterConfig, SessionStore sessionStore,
-                          MessageStore messageStore, SubscriptionMatcher subscriptionMatcher) {
-        super(jmqttAuth, brokerConfig, clusterConfig, sessionStore, messageStore, subscriptionMatcher);
+                          MessageStore messageStore, SubscriptionMatcher subscriptionMatcher, ReSendDispatcher reSendMessageService) {
+        super(jmqttAuth, brokerConfig, clusterConfig, sessionStore, messageStore, subscriptionMatcher, reSendMessageService);
     }
 
     public ConnectHandler clientIdVerify(String clientId) {
@@ -75,6 +76,7 @@ public class Mqtt_5_connect extends Mqtt_3_4_connect {
         sessionStore.storeSession(ss);
         connectAck(ctx, sessionPresent, responseProperties);
         log.debug("[CONNECT success: {}] -> {} connect to this mqtt server", remoteAddress, clientId);
+        this.reSendMessageService.put(clientId);
     }
 
     private void serverOptional(MqttProperties properties) {
