@@ -10,6 +10,7 @@ import com.jmqtt.core.mqtt.helper.Reason;
 import com.jmqtt.core.mqtt.helper.ReceiveMaximumManager;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.MessageHeader;
+import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
@@ -20,6 +21,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 @Slf4j
 public class Mqtt_3_4_message implements MessageHandler {
@@ -95,6 +97,7 @@ public class Mqtt_3_4_message implements MessageHandler {
 
     @Override
     public void handleMessage(ClientSession clientSession, Message message, MqttQoS qos) {
+        preMatchSubscriptions(message);
         switch (qos) {
             case MqttQoS.AT_MOST_ONCE:
                 dispatcherMessage(message);
@@ -110,9 +113,34 @@ public class Mqtt_3_4_message implements MessageHandler {
         }
     }
 
+    /**
+     * 发布时预匹配订阅者，结果暂存到消息 header，供 ACK 反馈与后续派发复用，避免二次匹配。
+     * 延迟主题的实际派发发生在延迟到期之后，届时订阅关系可能已变化，故跳过预匹配。
+     */
+    protected void preMatchSubscriptions(Message message) {
+        String topic = (String) message.getHeader(MessageHeader.TOPIC);
+        if (brokerConfig.isEnableDelayPub() && TimerUtil.isDelayTopic(topic)) {
+            return;
+        }
+        Set<Subscription> subscriptions = subscriptionMatcher.match(topic, message.getClientId());
+        subscriptionMatcher.filterEffectiveSubscriptions(subscriptions, message.getClientId());
+        message.putHeader(MessageHeader.MATCHED_SUBSCRIPTIONS, subscriptions);
+    }
+
+    /**
+     * 是否有有效订阅者。header 不存在（延迟主题/重发等未预匹配场景）时按有订阅者处理，不改 ACK。
+     */
+    protected boolean hasMatchedSubscribers(Message message) {
+        Object value = message.getHeader(MessageHeader.MATCHED_SUBSCRIPTIONS);
+        return !(value instanceof Set<?> set) || !set.isEmpty();
+    }
+
     protected void handleQos1(ClientSession clientSession, Message message) {
+        byte reasonCode = hasMatchedSubscribers(message)
+                ? Reason.SUCCESS.getReasonCode()
+                : Reason.NO_MATCHING_SUBSCRIBERS.getReasonCode();
         MqttMessage pubAckMessage = MessageUtil.getPubReplyMessage(message.getMsgId(),
-                MqttMessageType.PUBACK, Reason.SUCCESS.getReasonCode(), null, false);
+                MqttMessageType.PUBACK, reasonCode, null, false);
         clientSession.getCtx().writeAndFlush(pubAckMessage);
         dispatcherMessage(message);
         ReceiveMaximumManager.releaseInbound(clientSession.getClientId());
@@ -120,16 +148,19 @@ public class Mqtt_3_4_message implements MessageHandler {
 
     protected void handleQos2(ClientSession clientSession, Message message) {
         String clientId = clientSession.getClientId();
+        byte reasonCode = hasMatchedSubscribers(message)
+                ? Reason.SUCCESS.getReasonCode()
+                : Reason.NO_MATCHING_SUBSCRIBERS.getReasonCode();
         if (!sessionStore.existInboundMsg(clientId, message.getMsgId())) {
             sessionStore.cacheInboundMsg(message.getClientId(), message);
             MqttMessage pubRecMessage = MessageUtil.getPubReplyMessage(message.getMsgId(),
-                    MqttMessageType.PUBREC, Reason.SUCCESS.getReasonCode(), null, false);
+                    MqttMessageType.PUBREC, reasonCode, null, false);
             clientSession.getCtx().writeAndFlush(pubRecMessage);
         } else {
             // 客户端重发的消息，直接返回pubRec, 不释放配额
             log.warn("publish message {} exist, clientId: {}.", message.getMsgId(), clientId);
             MqttMessage pubRecMessage = MessageUtil.getPubReplyMessage(message.getMsgId(),
-                    MqttMessageType.PUBREC, Reason.SUCCESS.getReasonCode(), null, true);
+                    MqttMessageType.PUBREC, reasonCode, null, true);
             clientSession.getCtx().writeAndFlush(pubRecMessage);
         }
     }
@@ -140,7 +171,13 @@ public class Mqtt_3_4_message implements MessageHandler {
         if (brokerConfig.isEnableDelayPub() && TimerUtil.isDelayTopic(topic)) {
             TimerUtil.createDelayPubTask(message);
         } else {
+            // retain 消息会写入 Ignite 缓存，先摘除仅用于本次派发的临时订阅集合，避免污染持久化数据；
+            // 存完放回，供入队后 handleRoute 复用。
+            Object matchedSubscriptions = message.removeHeader(MessageHeader.MATCHED_SUBSCRIPTIONS);
             messageStore.retainHandle(message);
+            if (matchedSubscriptions != null) {
+                message.putHeader(MessageHeader.MATCHED_SUBSCRIPTIONS, matchedSubscriptions);
+            }
             messageDispatcher.accept(message);
         }
     }

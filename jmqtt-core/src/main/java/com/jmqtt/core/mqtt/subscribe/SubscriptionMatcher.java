@@ -1,6 +1,7 @@
 package com.jmqtt.core.mqtt.subscribe;
 
 import com.jmqtt.core.mqtt.model.Subscription;
+import com.jmqtt.core.mqtt.model.SubscriptionOption;
 
 import java.util.Set;
 
@@ -34,6 +35,21 @@ public interface SubscriptionMatcher {
      * @return  return
      */
     Set<Subscription> shareSubscription(String topic, String clientId);
+
+    /**
+     * 过滤掉对本次发布无效的订阅：noLocal=true 且订阅者就是发布者自己。
+     * 预匹配与派发阶段共用，确保 ACK 判断与实际派发基于同一份有效订阅集合。
+     */
+    default void filterEffectiveSubscriptions(Set<Subscription> subscriptions, String pubClientId) {
+        if (subscriptions == null || subscriptions.isEmpty()) {
+            return;
+        }
+        subscriptions.removeIf(subscription -> {
+            SubscriptionOption option = subscription.getOption();
+            return option != null && Boolean.TRUE.equals(option.getNoLocal())
+                    && subscription.getClientId().equals(pubClientId);
+        });
+    }
 
     /**
      * 发布消息的Topic与订阅的topic是否匹配

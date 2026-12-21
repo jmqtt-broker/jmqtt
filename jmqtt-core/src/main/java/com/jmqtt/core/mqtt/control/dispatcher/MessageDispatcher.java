@@ -11,7 +11,6 @@ import com.jmqtt.core.mqtt.helper.ReceiveMaximumManager;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.MessageHeader;
 import com.jmqtt.core.mqtt.model.Subscription;
-import com.jmqtt.core.mqtt.model.SubscriptionOption;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.model.SessionState;
 import com.jmqtt.core.mqtt.store.SessionStore;
@@ -114,14 +113,22 @@ public class MessageDispatcher implements Control {
         try {
             String pubClientId = message.getClientId();
             String topic = (String) message.getHeader(MessageHeader.TOPIC);
-            Set<Subscription> subscriptions = subscriptionMatcher.match(topic, pubClientId);
+            // 优先复用发布时预匹配的有效订阅集合；取后立即摘除，避免随消息进入本地缓存或跨节点序列化。
+            Object matched = message.removeHeader(MessageHeader.MATCHED_SUBSCRIPTIONS);
+            Set<Subscription> subscriptions;
+            if (matched instanceof Set<?> set) {
+                subscriptions = (Set<Subscription>) set;
+            } else {
+                // 回退路径（重发、跨节点、延迟任务等未预匹配的场景）：现场匹配并过滤 noLocal
+                subscriptions = subscriptionMatcher.match(topic, pubClientId);
+                subscriptionMatcher.filterEffectiveSubscriptions(subscriptions, pubClientId);
+            }
+            // 无有效订阅者：直接丢弃，不再分发
+            if (subscriptions.isEmpty()) {
+                return;
+            }
             int size = subscriptions.size();
             for (Subscription subscription : subscriptions) {
-                SubscriptionOption option = subscription.getOption();
-                if (option != null && Boolean.TRUE.equals(option.getNoLocal())
-                        && subscription.getClientId().equals(pubClientId)) {
-                    continue;
-                }
                 String targetBrokerId = subscription.getBrokerId();
                 if (JmqttContext.currentNodeName().equals(targetBrokerId)) {
                     if (size > 1) {
