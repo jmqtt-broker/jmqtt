@@ -657,9 +657,9 @@ if (baselineIds != onlineIds) CLUSTER.cluster().setBaselineTopology(onlineNodes)
 
 - 缓存 `jmqtt-global-broker-config`（REPLICATED / warm）为空时，把本地 `JmqttConfig` 展平（flatten）后 seed 进去；
 - 非空时 `applyCacheToConfig()` 反向覆盖本地配置，保证全集群配置一致；
-- 注册 ContinuousQuery 监听配置变更，实时下发到各节点。
+- 注册 ContinuousQuery + Ignite Messaging（`jmqtt-global-config-changes`）双通道监听配置变更，实时下发到各节点；`refreshLocalConfig()` 在控制台读取前对齐集群真相源。
 
-标记 `@LocalConfig` 的字段（如 cluster 相关）不参与全局同步，保持节点本地独立。
+标记 `@LocalConfig` 的类或字段（如 `ClusterConfig` 全类、`NettyConfig` 中的端口/启用开关/Epoll/监听队列/QUIC 传输参数/TLS）不参与全局同步，保持节点本地独立。`NettyConfig` 的 5 个 TCP 连接级选项（`noDelay`、`soKeepAlive`、`tcpSndBuf`、`tcpRcvBuf`、`pooledByteBufAllocatorEnable`）走全局同步，由 `NettyServer` 在 `ChannelInitializer.initChannel` 动态读取，**仅对新建立的连接生效**。
 
 ---
 

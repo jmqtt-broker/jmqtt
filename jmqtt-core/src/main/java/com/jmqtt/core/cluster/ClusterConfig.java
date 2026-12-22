@@ -21,8 +21,6 @@ import java.util.Map;
 @LocalConfig
 public class ClusterConfig {
 
-    private String clusterName = "JMQTT-CLUSTER";
-
     private String currentNodeName;
 
     private Role role = Role.worker;

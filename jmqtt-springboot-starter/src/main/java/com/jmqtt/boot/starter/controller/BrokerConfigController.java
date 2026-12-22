@@ -69,6 +69,11 @@ public class BrokerConfigController {
         putInt(updates, "maxDelayPubConcurrency", form.getMaxDelayPubConcurrency(), 1, 65535, "延迟发布最大并发数");
         putMechanisms(updates, form.getScramSupportedMechanisms());
         putIntPath(updates, PREFIX + "scram.authTimeoutSec", form.getScramAuthTimeoutSec(), 1, 3600, "SCRAM 认证超时时间");
+        putBoolPath(updates, "netty.noDelay", form.getNettyNoDelay());
+        putBoolPath(updates, "netty.soKeepAlive", form.getNettySoKeepAlive());
+        putIntPath(updates, "netty.tcpSndBuf", form.getNettyTcpSndBuf(), 1024, 16 * 1024 * 1024, "TCP 发送缓冲");
+        putIntPath(updates, "netty.tcpRcvBuf", form.getNettyTcpRcvBuf(), 1024, 16 * 1024 * 1024, "TCP 接收缓冲");
+        putBoolPath(updates, "netty.pooledByteBufAllocatorEnable", form.getNettyPooledByteBufAllocatorEnable());
 
         if (!updates.isEmpty()) {
             ConfigSync.updateGlobalConfig(updates);
@@ -105,8 +110,12 @@ public class BrokerConfigController {
     }
 
     private static void putBool(Map<String, Object> updates, String key, Boolean value) {
+        putBoolPath(updates, PREFIX + key, value);
+    }
+
+    private static void putBoolPath(Map<String, Object> updates, String path, Boolean value) {
         if (value != null) {
-            updates.put(PREFIX + key, value);
+            updates.put(path, value);
         }
     }
 

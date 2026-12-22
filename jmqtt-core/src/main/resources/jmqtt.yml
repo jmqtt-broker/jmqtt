@@ -20,8 +20,6 @@ netty:
   # quicMaxStreamData: 1048576
 
 cluster:
-  # 集群名称，所有节点必须相同，非必填，默认值为JMQTT-CLUSTER
-  clusterName: "JMQTT-CLUSTER"
   # 当前节点名称，集群中唯一，否则会脑裂。非必填，默认值为节点IP和集群通讯端口
 #  currentNodeName: "JMQTT-CLUSTER-NODE-LOCAL"
   # 集群发现端口（节点发现/加入/故障检测），非必填，默认值为5701

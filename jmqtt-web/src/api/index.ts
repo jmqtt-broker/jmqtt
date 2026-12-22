@@ -315,11 +315,55 @@ export interface BrokerConfigVO {
   maxDelayPubConcurrency: number;
   scramSupportedMechanisms: string[];
   scramAuthTimeoutSec: number;
+  /** Netty 动态连接参数（集群同步，对新连接立即生效） */
+  nettyNoDelay: boolean;
+  nettySoKeepAlive: boolean;
+  nettyTcpSndBuf: number;
+  nettyTcpRcvBuf: number;
+  nettyPooledByteBufAllocatorEnable: boolean;
+  /** Netty 端口与启动期参数（节点级只读） */
+  nettyStartupConfig: BrokerNettyStartupConfig;
   startupConfig: BrokerStartupConfig;
+  /** 集群节点级启动参数（只读） */
+  clusterConfig: BrokerClusterInfo;
+}
+
+export interface BrokerClusterInfo {
+  currentNodeName: string;
+  role: string;
+  localAddress: string;
+  port: number;
+  communicationPort: number;
+  localPortRange: number;
+  communicationPortRange: number;
+  advertisedAddress: string | null;
+  advertisedPort: number;
+  advertisedCommunicationPort: number;
+  seedNodes: string[];
+  nodeStoragePath: string;
+  igniteLogEnabled: boolean;
+  cleanStorageOnStart: boolean;
+}
+
+export interface BrokerNettyStartupConfig {
+  enableTcp: boolean;
+  tcpPort: number;
+  enableWebsocket: boolean;
+  websocketPort: number;
+  enableSslTcp: boolean;
+  sslTcpPort: number;
+  enableSslWebsocket: boolean;
+  sslWebsocketPort: number;
+  enableQuic: boolean;
+  quicPort: number;
+  quicMaxStreams: number;
+  quicMaxStreamData: number;
+  tcpBackLog: number;
+  useEpoll: boolean;
 }
 
 /** 仅提交变更字段，null/undefined 表示不修改 */
-export type BrokerConfigForm = Partial<Omit<BrokerConfigVO, 'startupConfig'>>;
+export type BrokerConfigForm = Partial<Omit<BrokerConfigVO, 'startupConfig' | 'nettyStartupConfig' | 'clusterConfig'>>;
 
 /** 获取当前集群生效的 MQTT 配置（所有登录用户可查看） */
 export async function getBrokerConfig(): Promise<BrokerConfigVO> {

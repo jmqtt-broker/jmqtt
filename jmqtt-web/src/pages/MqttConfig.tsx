@@ -1,9 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Radio,
   Save,
-  RotateCcw,
   AlertCircle,
   CheckCircle2,
   MessageSquare,
@@ -15,7 +14,10 @@ import {
   Filter,
   Send,
   Play,
-  RefreshCw
+  RefreshCw,
+  Network,
+  Server,
+  Waypoints
 } from 'lucide-react';
 import {
   getBrokerConfig,
@@ -67,9 +69,50 @@ const qosOptions = [
   { value: 2, label: 'QoS 2 - 恰好一次', description: '消息保证送达' }
 ];
 
+const KB = 1024;
 const MB = 1024 * 1024;
 const HOUR = 3600;
 const SCRAM_MECHANISMS = ['SCRAM-SHA-1', 'SCRAM-SHA-256', 'SCRAM-SHA-512'];
+
+type EditableKey = Exclude<keyof BrokerConfigVO, 'startupConfig'>;
+type SwitchKey =
+  | 'enableDelayPub'
+  | 'useServerKeepalive'
+  | 'enableDownTopicAlias'
+  | 'wildcardSubscriptionAvailable'
+  | 'subscriptionIdentifierAvailable'
+  | 'sharedSubscriptionAvailable'
+  | 'retainAvailable'
+  | 'anonymous'
+  | 'nettyNoDelay'
+  | 'nettySoKeepAlive'
+  | 'nettyPooledByteBufAllocatorEnable';
+
+const SWITCH_LABELS: Record<SwitchKey, string> = {
+  enableDelayPub: '启用延迟发布',
+  useServerKeepalive: '使用服务端默认心跳周期',
+  enableDownTopicAlias: '下行主题别名映射',
+  wildcardSubscriptionAvailable: '通配符订阅',
+  subscriptionIdentifierAvailable: '订阅标识符',
+  sharedSubscriptionAvailable: '共享订阅',
+  retainAvailable: '保留消息',
+  anonymous: '允许匿名连接',
+  nettyNoDelay: 'TCP_NODELAY',
+  nettySoKeepAlive: 'TCP 保活',
+  nettyPooledByteBufAllocatorEnable: '池化 ByteBuf 分配器'
+};
+
+/** 各配置区域需点击「保存」的字段（switch 类型均即时提交，不在此列） */
+const SECTION_FIELDS: Record<'message' | 'connection' | 'features' | 'security' | 'netty', EditableKey[]> = {
+  message: [
+    'maximumQos', 'maximumPacketSize', 'receiveMaximum', 'topicAliasMaximum',
+    'maxDelayPubConcurrency', 'maxOfflineMsgNum'
+  ],
+  connection: ['defaultSessionTimeout', 'defaultKeepalive', 'connectConcurrency', 'clientIdPrefix'],
+  features: [],
+  security: ['scramSupportedMechanisms', 'scramAuthTimeoutSec'],
+  netty: ['nettyTcpSndBuf', 'nettyTcpRcvBuf']
+};
 
 const inputClass =
   'w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500 disabled:opacity-50 disabled:cursor-not-allowed';
@@ -77,18 +120,40 @@ const inputClass =
 const ConfigSection: React.FC<{
   title: string;
   icon: React.ElementType;
+  onSave?: () => void;
+  saving?: boolean;
+  dirty?: boolean;
+  readonly?: boolean;
+  headerExtra?: React.ReactNode;
   children: React.ReactNode;
-}> = ({ title, icon: Icon, children }) => (
+}> = ({ title, icon: Icon, onSave, saving, dirty, readonly, headerExtra, children }) => (
   <motion.div
     initial={{ opacity: 0, y: 20 }}
     animate={{ opacity: 1, y: 0 }}
     className="bg-slate-800/50 border border-slate-700/50 rounded-xl p-6"
   >
-    <div className="flex items-center gap-3 mb-6">
-      <div className="p-2 bg-blue-500/20 rounded-lg">
-        <Icon className="w-5 h-5 text-blue-400" />
+    <div className="flex items-center justify-between gap-3 mb-6">
+      <div className="flex items-center gap-3">
+        <div className="p-2 bg-blue-500/20 rounded-lg">
+          <Icon className="w-5 h-5 text-blue-400" />
+        </div>
+        <h3 className="text-lg font-semibold text-white">{title}</h3>
       </div>
-      <h3 className="text-lg font-semibold text-white">{title}</h3>
+      <div className="flex items-center gap-3">
+        {headerExtra}
+        {onSave && (
+          <button
+            type="button"
+            onClick={onSave}
+            disabled={readonly || saving || !dirty}
+            title={readonly ? '仅超级用户可修改' : '保存本区域修改并同步到全部节点'}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-sm bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <Save className="w-4 h-4" />
+            {saving ? '保存中...' : '保存'}
+          </button>
+        )}
+      </div>
     </div>
     <div className="space-y-5">
       {children}
@@ -119,18 +184,22 @@ const ToggleItem: React.FC<{
   description?: string;
   checked: boolean;
   disabled?: boolean;
+  saving?: boolean;
   onChange: (checked: boolean) => void;
-}> = ({ label, description, checked, disabled, onChange }) => (
-  <div className="flex items-center justify-between gap-4">
+}> = ({ label, description, checked, disabled, saving, onChange }) => (
+  <div className="flex items-center justify-between gap-4" title="开关切换后立即生效并同步到全部节点">
     <div className="flex-1">
-      <label className="text-slate-200 font-medium">{label}</label>
+      <label className="text-slate-200 font-medium inline-flex items-center gap-2">
+        {label}
+        {saving && <RefreshCw className="w-3.5 h-3.5 text-blue-400 animate-spin" />}
+      </label>
       {description && (
         <p className="text-slate-500 text-sm mt-1">{description}</p>
       )}
     </div>
     <button
       type="button"
-      disabled={disabled}
+      disabled={disabled || saving}
       onClick={() => onChange(!checked)}
       className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
         checked ? 'bg-blue-500' : 'bg-slate-600'
@@ -145,6 +214,17 @@ const ToggleItem: React.FC<{
   </div>
 );
 
+const ReadonlyRows: React.FC<{ items: { label: string; value: React.ReactNode }[] }> = ({ items }) => (
+  <div className="bg-slate-900/50 rounded-lg p-4 space-y-3 text-sm">
+    {items.map(item => (
+      <div key={item.label} className="flex items-start justify-between gap-4">
+        <span className="text-slate-400 shrink-0">{item.label}</span>
+        <span className="text-slate-200 font-mono text-right break-all">{item.value}</span>
+      </div>
+    ))}
+  </div>
+);
+
 export default function MqttConfig() {
   const [config, setConfig] = useState<BrokerConfigVO | null>(null);
   const [form, setForm] = useState<BrokerConfigVO | null>(null);
@@ -152,11 +232,21 @@ export default function MqttConfig() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [savingSection, setSavingSection] = useState<string | null>(null);
+  const [savingSwitch, setSavingSwitch] = useState<Partial<Record<SwitchKey, boolean>>>({});
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isSuperuser, setIsSuperuser] = useState<boolean | null>(null);
   const [activeTab, setActiveTab] = useState<'mqtt' | 'webhook'>('mqtt');
   const [testResult, setTestResult] = useState<{hook: string; success: boolean; message: string} | null>(null);
+  const savedTimer = useRef<number | undefined>(undefined);
+
+  const flashSaved = useCallback(() => {
+    setSaved(true);
+    window.clearTimeout(savedTimer.current);
+    savedTimer.current = window.setTimeout(() => setSaved(false), 3000);
+  }, []);
+
+  useEffect(() => () => window.clearTimeout(savedTimer.current), []);
 
   const loadConfig = useCallback(async () => {
     setLoading(true);
@@ -183,43 +273,71 @@ export default function MqttConfig() {
     setForm(prev => (prev ? { ...prev, [key]: value } : prev));
   };
 
-  const handleSave = async () => {
-    if (!form || !config || readonly) return;
+  const buildDiff = (fields: EditableKey[], from: BrokerConfigVO, base: BrokerConfigVO): BrokerConfigForm => {
     const diff: BrokerConfigForm = {};
-    (Object.keys(form) as (keyof BrokerConfigVO)[]).forEach(key => {
-      if (key === 'startupConfig') return;
-      const cur = form[key];
-      const base = config[key];
-      const changed = Array.isArray(cur) || Array.isArray(base)
-        ? JSON.stringify(cur) !== JSON.stringify(base)
-        : cur !== base;
+    for (const key of fields) {
+      const cur = from[key];
+      const prev = base[key];
+      const changed = Array.isArray(cur) || Array.isArray(prev)
+        ? JSON.stringify(cur) !== JSON.stringify(prev)
+        : cur !== prev;
       if (changed) {
         (diff as Record<string, unknown>)[key] = cur;
       }
-    });
-    if (Object.keys(diff).length === 0) {
-      setSaved(true);
-      setTimeout(() => setSaved(false), 3000);
-      return;
     }
-    setSaving(true);
+    return diff;
+  };
+
+  const sectionDirty = (section: keyof typeof SECTION_FIELDS) =>
+    !!form && !!config && Object.keys(buildDiff(SECTION_FIELDS[section], form, config)).length > 0;
+
+  /** 只把本次提交的字段回写到本地真相源，避免覆盖其它区域尚未保存的编辑 */
+  const applyServerConfig = (updated: BrokerConfigVO, keys: (keyof BrokerConfigVO)[]) => {
+    setConfig(updated);
+    setForm(prev => {
+      if (!prev) return updated;
+      const next = { ...prev };
+      for (const key of keys) {
+        (next as Record<string, unknown>)[key] = updated[key];
+      }
+      return next;
+    });
+  };
+
+  const submitSection = async (section: keyof typeof SECTION_FIELDS) => {
+    if (!form || !config || readonly || savingSection) return;
+    const diff = buildDiff(SECTION_FIELDS[section], form, config);
+    if (Object.keys(diff).length === 0) return;
+    setSavingSection(section);
     setSaveError(null);
     try {
       const updated = await updateBrokerConfig(diff);
-      setConfig(updated);
-      setForm(updated);
-      setSaved(true);
-      setTimeout(() => setSaved(false), 3000);
+      applyServerConfig(updated, Object.keys(diff) as EditableKey[]);
+      flashSaved();
     } catch (e: any) {
       setSaveError(e?.message || '保存 MQTT 配置失败');
     } finally {
-      setSaving(false);
+      setSavingSection(null);
     }
   };
 
-  const handleReset = () => {
-    setForm(config);
+  /** switch 类型开关切换后立即提交并同步到集群全部节点 */
+  const handleSwitchChange = async (key: SwitchKey, checked: boolean) => {
+    if (!form || !config || readonly || savingSwitch[key]) return;
+    const previous = config[key];
+    updateConfig(key, checked);
+    setSavingSwitch(prev => ({ ...prev, [key]: true }));
     setSaveError(null);
+    try {
+      const updated = await updateBrokerConfig({ [key]: checked } as BrokerConfigForm);
+      applyServerConfig(updated, [key]);
+      flashSaved();
+    } catch (e: any) {
+      setForm(prev => (prev ? { ...prev, [key]: previous } : prev));
+      setSaveError(e?.message || `${SWITCH_LABELS[key]} 更新失败，已恢复原值`);
+    } finally {
+      setSavingSwitch(prev => ({ ...prev, [key]: false }));
+    }
   };
 
   const toggleMechanism = (mechanism: string) => {
@@ -336,24 +454,6 @@ export default function MqttConfig() {
               <RefreshCw className="w-4 h-4" />
               刷新
             </button>
-            <button
-              type="button"
-              onClick={handleReset}
-              disabled={readonly || !form}
-              className="flex items-center gap-2 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <RotateCcw className="w-4 h-4" />
-              重置
-            </button>
-            <button
-              type="button"
-              onClick={handleSave}
-              disabled={readonly || saving || !form}
-              className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Save className="w-4 h-4" />
-              {saving ? '保存中...' : '保存配置'}
-            </button>
           </div>
         )}
       </div>
@@ -425,7 +525,14 @@ export default function MqttConfig() {
               </div>
             )}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <ConfigSection title="消息配置" icon={MessageSquare}>
+              <ConfigSection
+                title="消息配置"
+                icon={MessageSquare}
+                onSave={() => submitSection('message')}
+                saving={savingSection === 'message'}
+                dirty={sectionDirty('message')}
+                readonly={readonly}
+              >
                 <ConfigItem label="最大 QoS" description="允许的最大服务质量等级">
                   <select
                     value={form.maximumQos}
@@ -497,7 +604,8 @@ export default function MqttConfig() {
                   description="支持 $delayed/{seconds}/{topic} 延迟投递"
                   checked={form.enableDelayPub}
                   disabled={readonly}
-                  onChange={(checked) => updateConfig('enableDelayPub', checked)}
+                  saving={!!savingSwitch.enableDelayPub}
+                  onChange={(checked) => handleSwitchChange('enableDelayPub', checked)}
                 />
 
                 <ConfigItem label="单客户端最大离线消息数" description="每个离线客户端缓存的消息条数上限，超出丢弃最旧消息">
@@ -513,7 +621,14 @@ export default function MqttConfig() {
                 </ConfigItem>
               </ConfigSection>
 
-              <ConfigSection title="连接配置" icon={Users}>
+              <ConfigSection
+                title="连接配置"
+                icon={Users}
+                onSave={() => submitSection('connection')}
+                saving={savingSection === 'connection'}
+                dirty={sectionDirty('connection')}
+                readonly={readonly}
+              >
                 <ConfigItem label="会话过期间隔" description="客户端默认会话超时时间（0 ~ 8760 小时）">
                   <div className="flex items-center gap-2">
                     <input
@@ -534,7 +649,8 @@ export default function MqttConfig() {
                   description="忽略客户端 CONNECT 中声明的 Keep Alive"
                   checked={form.useServerKeepalive}
                   disabled={readonly}
-                  onChange={(checked) => updateConfig('useServerKeepalive', checked)}
+                  saving={!!savingSwitch.useServerKeepalive}
+                  onChange={(checked) => handleSwitchChange('useServerKeepalive', checked)}
                 />
 
                 <ConfigItem label="默认心跳周期" description="服务端默认 Keep Alive 时间">
@@ -581,48 +697,65 @@ export default function MqttConfig() {
                   description="向订阅者下发消息时使用 MQTT 5.0 Topic Alias 压缩主题"
                   checked={form.enableDownTopicAlias}
                   disabled={readonly}
-                  onChange={(checked) => updateConfig('enableDownTopicAlias', checked)}
+                  saving={!!savingSwitch.enableDownTopicAlias}
+                  onChange={(checked) => handleSwitchChange('enableDownTopicAlias', checked)}
                 />
               </ConfigSection>
 
-              <ConfigSection title="功能开关" icon={Layers}>
+              <ConfigSection
+                title="功能开关"
+                icon={Layers}
+                headerExtra={<span className="text-xs text-slate-400">开关即时生效</span>}
+              >
                 <ToggleItem
                   label="通配符订阅"
                   description="允许使用 + 和 # 通配符进行订阅"
                   checked={form.wildcardSubscriptionAvailable}
                   disabled={readonly}
-                  onChange={(checked) => updateConfig('wildcardSubscriptionAvailable', checked)}
+                  saving={!!savingSwitch.wildcardSubscriptionAvailable}
+                  onChange={(checked) => handleSwitchChange('wildcardSubscriptionAvailable', checked)}
                 />
                 <ToggleItem
                   label="订阅标识符"
                   description="MQTT 5.0 订阅标识符能力（Subscription Identifier Available）"
                   checked={form.subscriptionIdentifierAvailable}
                   disabled={readonly}
-                  onChange={(checked) => updateConfig('subscriptionIdentifierAvailable', checked)}
+                  saving={!!savingSwitch.subscriptionIdentifierAvailable}
+                  onChange={(checked) => handleSwitchChange('subscriptionIdentifierAvailable', checked)}
                 />
                 <ToggleItem
                   label="共享订阅"
                   description="允许多个客户端共享同一个订阅"
                   checked={form.sharedSubscriptionAvailable}
                   disabled={readonly}
-                  onChange={(checked) => updateConfig('sharedSubscriptionAvailable', checked)}
+                  saving={!!savingSwitch.sharedSubscriptionAvailable}
+                  onChange={(checked) => handleSwitchChange('sharedSubscriptionAvailable', checked)}
                 />
                 <ToggleItem
                   label="保留消息"
                   description="允许发布和接收保留消息"
                   checked={form.retainAvailable}
                   disabled={readonly}
-                  onChange={(checked) => updateConfig('retainAvailable', checked)}
+                  saving={!!savingSwitch.retainAvailable}
+                  onChange={(checked) => handleSwitchChange('retainAvailable', checked)}
                 />
               </ConfigSection>
 
-              <ConfigSection title="认证与安全" icon={Shield}>
+              <ConfigSection
+                title="认证与安全"
+                icon={Shield}
+                onSave={() => submitSection('security')}
+                saving={savingSection === 'security'}
+                dirty={sectionDirty('security')}
+                readonly={readonly}
+              >
                 <ToggleItem
                   label="允许匿名连接"
                   description="允许不携带用户名密码的 MQTT 客户端接入（生产环境建议关闭）"
                   checked={form.anonymous}
                   disabled={readonly}
-                  onChange={(checked) => updateConfig('anonymous', checked)}
+                  saving={!!savingSwitch.anonymous}
+                  onChange={(checked) => handleSwitchChange('anonymous', checked)}
                 />
 
                 <div className="flex items-start justify-between gap-4">
@@ -660,6 +793,119 @@ export default function MqttConfig() {
                     <span className="text-slate-400 text-sm">秒</span>
                   </div>
                 </ConfigItem>
+              </ConfigSection>
+
+              <ConfigSection
+                title="Netty 连接参数"
+                icon={Network}
+                onSave={() => submitSection('netty')}
+                saving={savingSection === 'netty'}
+                dirty={sectionDirty('netty')}
+                readonly={readonly}
+                headerExtra={<span className="text-xs text-slate-400">新连接生效</span>}
+              >
+                <ToggleItem
+                  label="TCP_NODELAY"
+                  description="新连接禁用 Nagle 算法，降低小报文延迟"
+                  checked={form.nettyNoDelay}
+                  disabled={readonly}
+                  saving={!!savingSwitch.nettyNoDelay}
+                  onChange={(checked) => handleSwitchChange('nettyNoDelay', checked)}
+                />
+                <ToggleItem
+                  label="TCP 保活"
+                  description="新连接开启 SO_KEEPALIVE，探测半开连接"
+                  checked={form.nettySoKeepAlive}
+                  disabled={readonly}
+                  saving={!!savingSwitch.nettySoKeepAlive}
+                  onChange={(checked) => handleSwitchChange('nettySoKeepAlive', checked)}
+                />
+                <ToggleItem
+                  label="池化 ByteBuf 分配器"
+                  description="新连接使用 PooledByteBufAllocator，减少内存分配与 GC 压力"
+                  checked={form.nettyPooledByteBufAllocatorEnable}
+                  disabled={readonly}
+                  saving={!!savingSwitch.nettyPooledByteBufAllocatorEnable}
+                  onChange={(checked) => handleSwitchChange('nettyPooledByteBufAllocatorEnable', checked)}
+                />
+
+                <ConfigItem label="TCP 发送缓冲" description="新连接的 SO_SNDBUF（1 ~ 16384 KB）">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      value={Math.round(form.nettyTcpSndBuf / KB)}
+                      disabled={readonly}
+                      onChange={(e) => updateConfig('nettyTcpSndBuf', (parseInt(e.target.value, 10) || 0) * KB)}
+                      className={inputClass}
+                      min={1}
+                      max={16384}
+                    />
+                    <span className="text-slate-400 text-sm">KB</span>
+                  </div>
+                </ConfigItem>
+
+                <ConfigItem label="TCP 接收缓冲" description="新连接的 SO_RCVBUF（1 ~ 16384 KB）">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      value={Math.round(form.nettyTcpRcvBuf / KB)}
+                      disabled={readonly}
+                      onChange={(e) => updateConfig('nettyTcpRcvBuf', (parseInt(e.target.value, 10) || 0) * KB)}
+                      className={inputClass}
+                      min={1}
+                      max={16384}
+                    />
+                    <span className="text-slate-400 text-sm">KB</span>
+                  </div>
+                </ConfigItem>
+              </ConfigSection>
+
+              <ConfigSection title="Netty 端口与启动期参数（只读）" icon={Server}>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead>
+                      <tr className="text-slate-400 border-b border-slate-700">
+                        <th className="py-2 pr-3 font-medium">传输方式</th>
+                        <th className="py-2 pr-3 font-medium">状态</th>
+                        <th className="py-2 pr-3 font-medium">端口</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[
+                        { name: 'TCP', enabled: form.nettyStartupConfig.enableTcp, port: form.nettyStartupConfig.tcpPort },
+                        { name: 'WebSocket', enabled: form.nettyStartupConfig.enableWebsocket, port: form.nettyStartupConfig.websocketPort },
+                        { name: 'SSL / TCP', enabled: form.nettyStartupConfig.enableSslTcp, port: form.nettyStartupConfig.sslTcpPort },
+                        { name: 'SSL / WebSocket', enabled: form.nettyStartupConfig.enableSslWebsocket, port: form.nettyStartupConfig.sslWebsocketPort },
+                        { name: 'QUIC', enabled: form.nettyStartupConfig.enableQuic, port: form.nettyStartupConfig.quicPort }
+                      ].map(item => (
+                        <tr key={item.name} className="border-b border-slate-800/60 text-slate-300">
+                          <td className="py-2 pr-3 font-mono">{item.name}</td>
+                          <td className="py-2 pr-3">
+                            <span className={item.enabled ? 'text-emerald-400' : 'text-slate-500'}>
+                              {item.enabled ? '开启' : '关闭'}
+                            </span>
+                          </td>
+                          <td className="py-2 pr-3 font-mono">{item.port}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="bg-slate-900/50 rounded-lg p-4 space-y-2 text-sm">
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-slate-400">监听队列 / Epoll</span>
+                    <span className="text-slate-200 font-mono">
+                      {form.nettyStartupConfig.tcpBackLog} / {form.nettyStartupConfig.useEpoll ? '开启' : '关闭'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-slate-400">QUIC 最大双向 stream / 单 stream 缓冲</span>
+                    <span className="text-slate-200 font-mono">
+                      {form.nettyStartupConfig.quicMaxStreams} / {form.nettyStartupConfig.quicMaxStreamData} B
+                    </span>
+                  </div>
+                </div>
+                <p className="text-slate-500 text-xs">以上为节点级启动参数，各节点独立，修改 jmqtt.yml 并重启生效；端口相关配置不参与集群同步。</p>
               </ConfigSection>
 
               <ConfigSection title="启动期配置（只读）" icon={Lock}>
@@ -704,6 +950,28 @@ export default function MqttConfig() {
                 <p className="text-slate-500 text-xs">以上参数及内置账户、Netty 端口、TLS、集群配置在启动时读取，需修改 jmqtt.yml 并重启生效。</p>
               </ConfigSection>
 
+              <ConfigSection title="集群配置（只读）" icon={Waypoints}>
+                <ReadonlyRows
+                  items={[
+                    { label: '当前节点名称', value: form.clusterConfig.currentNodeName },
+                    { label: '节点角色', value: form.clusterConfig.role },
+                    { label: '本机地址', value: form.clusterConfig.localAddress },
+                    { label: '发现端口 / 通信端口', value: `${form.clusterConfig.port} / ${form.clusterConfig.communicationPort}` },
+                    { label: '发现 / 通信端口探测范围', value: `${form.clusterConfig.localPortRange} / ${form.clusterConfig.communicationPortRange}` },
+                    {
+                      label: '对外宣告地址',
+                      value: form.clusterConfig.advertisedAddress
+                        ? `${form.clusterConfig.advertisedAddress}（发现 ${form.clusterConfig.advertisedPort} / 通信 ${form.clusterConfig.advertisedCommunicationPort}）`
+                        : '未配置'
+                    },
+                    { label: 'Ignite 日志 / 启动清理持久化', value: `${form.clusterConfig.igniteLogEnabled ? '开启' : '关闭'} / ${form.clusterConfig.cleanStorageOnStart ? '开启' : '关闭'}` },
+                    { label: '种子节点', value: form.clusterConfig.seedNodes.join(', ') },
+                    { label: '节点数据目录', value: form.clusterConfig.nodeStoragePath }
+                  ]}
+                />
+                <p className="text-slate-500 text-xs">以上为节点级启动配置，各节点独立，不参与集群同步；需修改 jmqtt.yml 并重启生效。</p>
+              </ConfigSection>
+
               <ConfigSection title="配置说明" icon={AlertCircle}>
                 <div className="bg-slate-900/50 rounded-lg p-4 space-y-3">
                   <div className="flex items-start gap-3">
@@ -716,15 +984,16 @@ export default function MqttConfig() {
                   <div className="flex items-start gap-3">
                     <CheckCircle2 className="w-5 h-5 text-emerald-400 mt-0.5" />
                     <div>
-                      <p className="text-slate-200 font-medium">默认值恢复</p>
-                      <p className="text-slate-500 text-sm">点击「重置」可放弃未保存修改，还原为当前集群生效的配置。</p>
+                      <p className="text-slate-200 font-medium">保存方式</p>
+                      <p className="text-slate-500 text-sm">数值与文本配置点击所在区域右上角的「保存」生效；switch 开关切换后立即提交，无需保存。点击右上角「刷新」可重新加载集群当前配置。</p>
+                      <p className="text-slate-500 text-sm mt-1">Netty 连接参数修改后同步到全部节点，但仅作用于之后建立的新连接；已建立连接保持原 socket 选项。</p>
                     </div>
                   </div>
                   <div className="flex items-start gap-3">
                     <AlertCircle className="w-5 h-5 text-amber-400 mt-0.5" />
                     <div>
                       <p className="text-slate-200 font-medium">生效范围</p>
-                      <p className="text-slate-500 text-sm">QoS、报文大小、功能开关等对新连接/新报文立即生效；已建立连接沿用原配额。端口、TLS、集群发现与 Ignite 数据区等启动期参数需修改 jmqtt.yml 并重启。</p>
+                      <p className="text-slate-500 text-sm">QoS、报文大小、功能开关等对新连接/新报文立即生效；已建立连接沿用原配额。Netty 端口、启用开关、TLS、集群发现与 Ignite 数据区等启动期参数为节点级配置，需修改 jmqtt.yml 并重启。</p>
                     </div>
                   </div>
                 </div>

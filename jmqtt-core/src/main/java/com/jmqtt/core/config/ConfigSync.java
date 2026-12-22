@@ -166,7 +166,7 @@ public class ConfigSync {
         }
         String name = parts[parts.length - 1];
         Field f = findField(current.getClass(), name);
-        if (f == null) return false;
+        if (f == null || f.isAnnotationPresent(LocalConfig.class)) return false;
         try {
             f.setAccessible(true);
             f.set(current, Convert.convert(f.getType(), value));
@@ -322,7 +322,8 @@ public class ConfigSync {
             }
         }
         Field f = findField(current.getClass(), parts[parts.length - 1]);
-        return f != null && !Modifier.isStatic(f.getModifiers());
+        return f != null && !Modifier.isStatic(f.getModifiers())
+                && !f.isAnnotationPresent(LocalConfig.class);
     }
 
     private static void handleChange(String key, Object value, JmqttConfig config) {

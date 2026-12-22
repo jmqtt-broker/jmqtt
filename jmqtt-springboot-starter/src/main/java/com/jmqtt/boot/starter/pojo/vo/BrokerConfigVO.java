@@ -1,6 +1,9 @@
 package com.jmqtt.boot.starter.pojo.vo;
 
+import com.jmqtt.core.cluster.ClusterConfig;
+import com.jmqtt.core.mqtt.JmqttContext;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
+import com.jmqtt.core.netty.config.NettyConfig;
 import lombok.Data;
 
 import java.util.ArrayList;
@@ -51,8 +54,25 @@ public class BrokerConfigVO {
     /** SCRAM 认证状态超时时间（秒） */
     private Integer scramAuthTimeoutSec;
 
+    /** Netty 动态连接参数：新连接禁用 Nagle 算法 */
+    private Boolean nettyNoDelay;
+    /** Netty 动态连接参数：新连接开启 TCP 保活 */
+    private Boolean nettySoKeepAlive;
+    /** Netty 动态连接参数：新连接发送缓冲（字节） */
+    private Integer nettyTcpSndBuf;
+    /** Netty 动态连接参数：新连接接收缓冲（字节） */
+    private Integer nettyTcpRcvBuf;
+    /** Netty 动态连接参数：新连接使用池化 ByteBuf 分配器 */
+    private Boolean nettyPooledByteBufAllocatorEnable;
+
+    /** Netty 端口及启动期参数（节点级只读展示，需修改 jmqtt.yml 并重启） */
+    private NettyStartupConfig nettyStartupConfig;
+
     /** 启动期配置（只读展示，需修改 jmqtt.yml 并重启） */
     private StartupConfig startupConfig;
+
+    /** 集群配置（节点级只读展示，需修改 jmqtt.yml 并重启） */
+    private ClusterInfo clusterConfig;
 
     public static BrokerConfigVO of(BrokerConfig b) {
         BrokerConfigVO vo = new BrokerConfigVO();
@@ -91,6 +111,56 @@ public class BrokerConfigVO {
                 toRegion(regions.getVolatile_())
         ));
         vo.setStartupConfig(startup);
+
+        NettyConfig netty = JmqttContext.getJmqttConfig() == null ? null
+                : JmqttContext.getJmqttConfig().getNetty();
+        if (netty == null) {
+            netty = new NettyConfig();
+        }
+        vo.setNettyNoDelay(netty.getNoDelay());
+        vo.setNettySoKeepAlive(netty.getSoKeepAlive());
+        vo.setNettyTcpSndBuf(netty.getTcpSndBuf());
+        vo.setNettyTcpRcvBuf(netty.getTcpRcvBuf());
+        vo.setNettyPooledByteBufAllocatorEnable(netty.getPooledByteBufAllocatorEnable());
+
+        NettyStartupConfig ns = new NettyStartupConfig();
+        ns.setEnableTcp(netty.getEnableTcp());
+        ns.setTcpPort(netty.getTcpPort());
+        ns.setEnableWebsocket(netty.getEnableWebsocket());
+        ns.setWebsocketPort(netty.getWebsocketPort());
+        ns.setEnableSslTcp(netty.getEnableSslTcp());
+        ns.setSslTcpPort(netty.getSslTcpPort());
+        ns.setEnableSslWebsocket(netty.getEnableSslWebsocket());
+        ns.setSslWebsocketPort(netty.getSslWebsocketPort());
+        ns.setEnableQuic(netty.getEnableQuic());
+        ns.setQuicPort(netty.getQuicPort());
+        ns.setQuicMaxStreams(netty.getQuicMaxStreams());
+        ns.setQuicMaxStreamData(netty.getQuicMaxStreamData());
+        ns.setTcpBackLog(netty.getTcpBackLog());
+        ns.setUseEpoll(netty.getUseEpoll());
+        vo.setNettyStartupConfig(ns);
+
+        ClusterConfig cluster = JmqttContext.getJmqttConfig() == null ? null
+                : JmqttContext.getJmqttConfig().getCluster();
+        if (cluster == null) {
+            cluster = new ClusterConfig();
+        }
+        ClusterInfo ci = new ClusterInfo();
+        ci.setCurrentNodeName(cluster.getCurrentNodeName());
+        ci.setRole(cluster.getRole() == null ? null : String.valueOf(cluster.getRole()));
+        ci.setLocalAddress(cluster.getLocalAddress());
+        ci.setPort(cluster.getPort());
+        ci.setCommunicationPort(cluster.getCommunicationPort());
+        ci.setLocalPortRange(cluster.getLocalPortRange());
+        ci.setCommunicationPortRange(cluster.getCommunicationPortRange());
+        ci.setAdvertisedAddress(cluster.getAdvertisedAddress());
+        ci.setAdvertisedPort(cluster.getAdvertisedPort());
+        ci.setAdvertisedCommunicationPort(cluster.getAdvertisedCommunicationPort());
+        ci.setSeedNodes(cluster.getSeedNodes());
+        ci.setNodeStoragePath(cluster.getNodeStoragePath());
+        ci.setIgniteLogEnabled(cluster.getIgniteLogEnabled());
+        ci.setCleanStorageOnStart(cluster.getCleanStorageOnStart());
+        vo.setClusterConfig(ci);
         return vo;
     }
 
@@ -123,5 +193,43 @@ public class BrokerConfigVO {
         private Boolean persistenceEnabled;
         private String evictionMode;
         private String walMode;
+    }
+
+    /** Netty 端口及启动期参数，仅只读展示 */
+    @Data
+    public static class NettyStartupConfig {
+        private Boolean enableTcp;
+        private Integer tcpPort;
+        private Boolean enableWebsocket;
+        private Integer websocketPort;
+        private Boolean enableSslTcp;
+        private Integer sslTcpPort;
+        private Boolean enableSslWebsocket;
+        private Integer sslWebsocketPort;
+        private Boolean enableQuic;
+        private Integer quicPort;
+        private Long quicMaxStreams;
+        private Long quicMaxStreamData;
+        private Integer tcpBackLog;
+        private Boolean useEpoll;
+    }
+
+    /** 集群节点级启动参数，仅只读展示 */
+    @Data
+    public static class ClusterInfo {
+        private String currentNodeName;
+        private String role;
+        private String localAddress;
+        private Integer port;
+        private Integer communicationPort;
+        private Integer localPortRange;
+        private Integer communicationPortRange;
+        private String advertisedAddress;
+        private Integer advertisedPort;
+        private Integer advertisedCommunicationPort;
+        private List<String> seedNodes;
+        private String nodeStoragePath;
+        private Boolean igniteLogEnabled;
+        private Boolean cleanStorageOnStart;
     }
 }

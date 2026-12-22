@@ -13,6 +13,7 @@ import com.jmqtt.core.netty.event.ChannelEventListener;
 import com.jmqtt.core.netty.helper.ChannelUtil;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.PooledByteBufAllocator;
+import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.channel.*;
 import io.netty.channel.epoll.EpollEventLoopGroup;
 import io.netty.channel.epoll.EpollServerSocketChannel;
@@ -119,6 +120,7 @@ public class NettyServer implements Control {
                 .childHandler(new ChannelInitializer<SocketChannel>() {
                     @Override
                     protected void initChannel(SocketChannel socketChannel) {
+                        applyDynamicChannelOptions(socketChannel);
                         ChannelPipeline pipeline = socketChannel.pipeline();
                         if (useSsl) {
                             pipeline.addLast("ssl", nettyConfig.getTls().getSslHandler(socketChannel));
@@ -160,6 +162,7 @@ public class NettyServer implements Control {
                 .childHandler(new ChannelInitializer<SocketChannel>() {
                     @Override
                     protected void initChannel(SocketChannel socketChannel) {
+                        applyDynamicChannelOptions(socketChannel);
                         ChannelPipeline pipeline = socketChannel.pipeline();
                         if (useSsl) {
                             pipeline.addLast("ssl", nettyConfig.getTls().getSslHandler(socketChannel));
@@ -183,6 +186,25 @@ public class NettyServer implements Control {
         }
     }
 
+
+    /**
+     * 动态读取 NettyConfig，把 TCP socket 选项应用到新接入连接。
+     * 控制台修改后的值由 ConfigSync 更新到同一个 NettyConfig 实例，无需重启即可对新连接生效。
+     */
+    private void applyDynamicChannelOptions(SocketChannel channel) {
+        try {
+            ChannelConfig cfg = channel.config();
+            cfg.setOption(ChannelOption.TCP_NODELAY, nettyConfig.getNoDelay());
+            cfg.setOption(ChannelOption.SO_KEEPALIVE, nettyConfig.getSoKeepAlive());
+            cfg.setOption(ChannelOption.SO_SNDBUF, nettyConfig.getTcpSndBuf());
+            cfg.setOption(ChannelOption.SO_RCVBUF, nettyConfig.getTcpRcvBuf());
+            cfg.setOption(ChannelOption.ALLOCATOR,
+                    Boolean.TRUE.equals(nettyConfig.getPooledByteBufAllocatorEnable())
+                            ? PooledByteBufAllocator.DEFAULT : UnpooledByteBufAllocator.DEFAULT);
+        } catch (Exception e) {
+            log.warn("Apply dynamic netty channel options failed, remote={}", channel.remoteAddress(), e);
+        }
+    }
 
     @Override
     public void stop() {

@@ -28,4 +28,11 @@ public class BrokerConfigForm {
     private Integer maxDelayPubConcurrency;
     private List<String> scramSupportedMechanisms;
     private Integer scramAuthTimeoutSec;
+
+    /** Netty 动态连接参数（对应全局配置路径 netty.*） */
+    private Boolean nettyNoDelay;
+    private Boolean nettySoKeepAlive;
+    private Integer nettyTcpSndBuf;
+    private Integer nettyTcpRcvBuf;
+    private Boolean nettyPooledByteBufAllocatorEnable;
 }
