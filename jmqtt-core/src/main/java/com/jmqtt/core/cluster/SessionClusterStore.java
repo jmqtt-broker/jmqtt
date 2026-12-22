@@ -70,7 +70,7 @@ public final class SessionClusterStore {
             }
             log.info("Cleaned up {} sessions for departed node: {}", toRemove.size(), brokerId);
         } catch (Exception e) {
-            log.warn("Failed to cleanup sessions for departed node: {}", brokerId, e);
+            log.debug("Failed to cleanup sessions for departed node: {}", brokerId, e);
         }
     }
 }

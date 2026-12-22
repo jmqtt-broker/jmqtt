@@ -216,6 +216,22 @@ export interface SubscriptionDetail {
   subscribedAt: string;
 }
 
+/** 与后端 SubscriptionVO 对齐（subscriptionCache 中的真实订阅，无订阅时间字段） */
+export interface SubscriptionVO {
+  /** 唯一键 clientId:topic */
+  id: string;
+  clientId: string;
+  topic: string;
+  qos: number;
+  /** 持有该订阅连接的集群节点 */
+  brokerId?: string;
+  noLocal?: boolean;
+  retainAsPublished?: boolean;
+  retainHandling?: number;
+  subscriptionIdentifier?: number;
+  userProperties?: Record<string, string>;
+}
+
 export interface ClientDetail {
   id: string;
   clientId: string;

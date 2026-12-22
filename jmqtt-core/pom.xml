@@ -43,6 +43,11 @@
             <groupId>org.apache.ignite</groupId>
             <artifactId>ignite-core</artifactId>
         </dependency>
+        <!-- Ignite SQL 索引引擎：userCache 的 QueryEntity + SQL 分页依赖，所有节点类路径均需包含 -->
+        <dependency>
+            <groupId>org.apache.ignite</groupId>
+            <artifactId>ignite-indexing</artifactId>
+        </dependency>
         <!-- yaml解析 -->
         <dependency>
             <groupId>org.yaml</groupId>

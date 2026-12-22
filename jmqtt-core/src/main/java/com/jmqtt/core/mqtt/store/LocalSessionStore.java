@@ -315,7 +315,7 @@ public class LocalSessionStore implements SessionStore {
             cache.remove(clientId);
             return true;
         } catch (Exception e) {
-            log.warn("clearOfflineMsg failed, clientId={}", clientId, e);
+            log.debug("clearOfflineMsg failed, clientId={}", clientId, e);
             return false;
         }
     }

@@ -139,10 +139,10 @@ java -cp jmqtt-core/target/jmqtt-core-1.0.0.jar \
 | `jmqtt-subscription` 及两张索引 | PARTITIONED (backups=1) | 订阅关系 + 正/反向索引 |
 | `jmqtt-retain` / `jmqtt-will` / `jmqtt-offline-msg` | PARTITIONED (backups=1) | 保留 / 遗嘱 / 离线消息 |
 | `jmqtt-schedule-task` | PARTITIONED (backups=1) | 定时任务 |
-| `jmqtt-user` | REPLICATED | SCRAM 用户凭证 |
+| `jmqtt-user` | PARTITIONED (backups=1) | SCRAM 用户凭证（QueryEntity SQL 索引 `JMQTT_USER`，控制台分页查询） |
 | `jmqtt-global-broker-config` | REPLICATED | 集群统一配置 |
 
-持久化区（`jmqtt-cold`）与内存区（`jmqtt-hot` / `jmqtt-warm`）在 `BrokerConfig.ignite` 中配置；订阅相关缓存放 `jmqtt-warm` 区，PARTITIONED + backups=1 + SYNC rebalance，本地订阅树通过 `ScanQuery` 全量装载与 CQ 增量同步。`resources/sql/jmqtt_local.sql` 保留作为历史 DDL，当前运行时不再依赖。
+持久化区（`jmqtt-cold`）与内存区（`jmqtt-hot` / `jmqtt-warm`）在 `BrokerConfig.ignite` 中配置；订阅相关缓存放 `jmqtt-warm` 区，PARTITIONED + backups=1 + SYNC rebalance，本地订阅树通过 `ScanQuery` 全量装载与 CQ 增量同步。`jmqtt-user` 的 SQL 索引依赖 `ignite-indexing` 模块（所有节点类路径均需包含），旧持久化数据未建该索引或仍为 REPLICATED 时需清理后重启。`resources/sql/jmqtt_local.sql` 保留作为历史 DDL，当前运行时不再依赖。
 
 ## 常见报错
 

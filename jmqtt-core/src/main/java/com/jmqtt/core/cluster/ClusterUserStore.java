@@ -11,9 +11,12 @@ import org.apache.ignite.cache.CacheAtomicityMode;
 import org.apache.ignite.cache.CacheEntryEventSerializableFilter;
 import org.apache.ignite.cache.CacheMode;
 import org.apache.ignite.cache.CacheRebalanceMode;
+import org.apache.ignite.cache.QueryEntity;
+import org.apache.ignite.cache.QueryIndex;
 import org.apache.ignite.cache.query.ContinuousQuery;
 import org.apache.ignite.cache.query.QueryCursor;
 import org.apache.ignite.cache.query.ScanQuery;
+import org.apache.ignite.cache.query.SqlFieldsQuery;
 import org.apache.ignite.configuration.CacheConfiguration;
 
 import javax.cache.event.CacheEntryEvent;
@@ -22,18 +25,28 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentSkipListSet;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 @Slf4j
 public class ClusterUserStore {
 
     public static final String USER_CACHE_NAME = "jmqtt-user";
+
+    /** userCache 的 SQL 表名（由 QueryEntity 显式指定，避免默认按 valueType 生成为 USERCREDENTIALS） */
+    private static final String USER_SQL_TABLE = "JMQTT_USER";
+    private static final String SQL_PAGE = "SELECT username FROM " + USER_SQL_TABLE
+            + " ORDER BY username LIMIT ? OFFSET ?";
+    private static final String SQL_PAGE_LIKE = "SELECT username FROM " + USER_SQL_TABLE
+            + " WHERE LOWER(username) LIKE ? ORDER BY username LIMIT ? OFFSET ?";
+    private static final String SQL_COUNT = "SELECT COUNT(*) FROM " + USER_SQL_TABLE;
+    private static final String SQL_COUNT_LIKE = "SELECT COUNT(*) FROM " + USER_SQL_TABLE
+            + " WHERE LOWER(username) LIKE ?";
 
     public static final int DEFAULT_SALT_LEN = 16;
     public static final int DEFAULT_ITERATIONS = 4096;
@@ -96,14 +109,8 @@ public class ClusterUserStore {
     /** 持有 CQ 游标引用，防止查询被 GC 释放导致监听失效 */
     private static volatile QueryCursor<javax.cache.Cache.Entry<String, UserCredentials>> userQueryCursor;
 
-    /**
-     * 有序用户名索引（username 升序，与 findAll 排序一致）。
-     * userCache 是 REPLICATED，每个节点都有全量副本；维护一份仅含 key 的有序集合后，
-     * 分页只需在索引上迭代跳过 offset（只处理字符串），再按 username 取当前页的完整对象，
-     * 避免每次列表查询都全量扫描 + 反序列化 + 排序全部 UserCredentials。
-     * 初始由 rebuildUsernameIndex() 全量装载，后续由 userCache CQ 事件和本地 CRUD 同步维护。
-     */
-    private static final ConcurrentSkipListSet<String> usernameIndex = new ConcurrentSkipListSet<>();
+    /** SQL 分页降级告警只打一次，避免旧持久化数据未建表时每次列表请求刷屏 */
+    private static final AtomicBoolean SQL_FALLBACK_WARNED = new AtomicBoolean(false);
 
     public static void init(Ignite ignite) {
         if (!INITIALIZED.compareAndSet(false, true)) {
@@ -111,19 +118,31 @@ public class ClusterUserStore {
         }
         userCache = ignite.getOrCreateCache(userCacheConfig());
         registerUserCacheListener();
-        rebuildUsernameIndex();
-        log.info("[ClusterUserStore] initialized, users in cache: {}", userCache.size());
+        log.info("[ClusterUserStore] initialized, users in cache: {}", countUsers());
     }
 
     private static CacheConfiguration<String, UserCredentials> userCacheConfig() {
         CacheConfiguration<String, UserCredentials> c = new CacheConfiguration<>(USER_CACHE_NAME);
-        c.setCacheMode(CacheMode.REPLICATED);
+        // PARTITIONED + backups=1：避免用户凭证随节点数线性放大内存与写放大。
+        // 认证/CRUD 为 username 主键读写；CQ 是集群级订阅，与缓存模式无关；
+        // 控制台分页由 QueryEntity SQL 分布式执行，setLocal 不可开启。
+        c.setCacheMode(CacheMode.PARTITIONED);
+        c.setBackups(1);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
         c.setDataRegionName("jmqtt-warm");
-        // SYNC：后加入节点 getOrCreateCache 返回时本地副本已同步完成，
-        // 紧随其后的 rebuildUsernameIndex() 才能扫到全量用户，避免索引缺数据
-        // （rebalance 补进来的存量数据不会触发 CQ 事件）。与订阅缓存保持一致。
         c.setRebalanceMode(CacheRebalanceMode.SYNC);
+
+        // 只把主键 username 映射为 SQL 列并建索引：byte[] 密码哈希字段不进 SQL，
+        // 分页由 Ignite 服务端 ORDER BY + LIMIT/OFFSET 完成，索引随缓存数据原子维护，
+        // 无需再维护进程内 usernameIndex 或双写索引缓存。
+        LinkedHashMap<String, String> fields = new LinkedHashMap<>();
+        fields.put("username", String.class.getName());
+        QueryEntity qe = new QueryEntity(String.class.getName(), UserCredentials.class.getName());
+        qe.setKeyFieldName("username");
+        qe.setTableName(USER_SQL_TABLE);
+        qe.setFields(fields);
+        qe.setIndexes(Collections.singletonList(new QueryIndex("username")));
+        c.setQueryEntities(Collections.singletonList(qe));
         return c;
     }
 
@@ -131,7 +150,7 @@ public class ClusterUserStore {
      * 用 Ignite ContinuousQuery 订阅 userCache 变更，替代原先只在本地 CRUD 方法里触发的 listener。
      * 每个节点都注册自己的 CQ，因此任意节点的用户变更都会投递到全部节点，
      * 解决"跨节点改密码后旧节点的 SCRAM 缓存不失效"的问题。
-     * localListener 只做本地内存操作（清空 SCRAM 缓存、维护有序用户名索引），绝不写缓存，避免事件循环。
+     * localListener 只做本地内存操作（清空 SCRAM 缓存），绝不写缓存，避免事件循环。
      */
     private static void registerUserCacheListener() {
         ContinuousQuery<String, UserCredentials> q = new ContinuousQuery<>();
@@ -144,16 +163,6 @@ public class ClusterUserStore {
         q.setLocalListener((Iterable<CacheEntryEvent<? extends String, ? extends UserCredentials>> events) -> {
             int count = 0;
             for (CacheEntryEvent<? extends String, ? extends UserCredentials> ev : events) {
-                String key = ev.getKey();
-                if (key != null) {
-                    javax.cache.event.EventType type = ev.getEventType();
-                    if (type == javax.cache.event.EventType.REMOVED) {
-                        usernameIndex.remove(key);
-                    } else if (type == javax.cache.event.EventType.CREATED
-                            || type == javax.cache.event.EventType.UPDATED) {
-                        usernameIndex.add(key);
-                    }
-                }
                 count++;
             }
             if (count > 0) {
@@ -165,24 +174,6 @@ public class ClusterUserStore {
             userQueryCursor = userCache.query(q);
         } catch (Throwable t) {
             log.warn("[ClusterUserStore] register user cache CQ failed", t);
-        }
-    }
-
-    /** 启动时从缓存全量装载用户名索引；对每个 key 校验 containsKey，抵消 CQ 并发删除事件造成的 stale key */
-    private static void rebuildUsernameIndex() {
-        if (userCache == null) {
-            return;
-        }
-        try (QueryCursor<javax.cache.Cache.Entry<String, UserCredentials>> cur = userCache.query(new ScanQuery<>())) {
-            for (javax.cache.Cache.Entry<String, UserCredentials> e : cur) {
-                String key = e.getKey();
-                if (key != null && userCache.containsKey(key)) {
-                    usernameIndex.add(key);
-                }
-            }
-            log.info("[ClusterUserStore] username index built, size={}", usernameIndex.size());
-        } catch (Throwable t) {
-            log.warn("[ClusterUserStore] rebuild username index failed", t);
         }
     }
 
@@ -293,8 +284,6 @@ public class ClusterUserStore {
         if (userCache.containsKey(username)) return false;
         UserCredentials cred = buildCredentials(username, password, remark, superuser, null);
         userCache.put(username, cred);
-        // 本地同步索引，消除 CQ 事件异步投递的短暂窗口；CQ 事件会再幂等 add 一次
-        usernameIndex.add(username);
         return true;
     }
 
@@ -308,7 +297,6 @@ public class ClusterUserStore {
         Long createTime = existing != null ? existing.getCreateTime() : null;
         UserCredentials cred = buildCredentials(username, password, remark, superuser, createTime);
         userCache.put(username, cred);
-        usernameIndex.add(username);
         return true;
     }
 
@@ -388,21 +376,23 @@ public class ClusterUserStore {
 
     public static boolean deleteUser(String username) {
         if (userCache == null || username == null) return false;
-        boolean removed = userCache.remove(username);
-        if (removed) {
-            usernameIndex.remove(username);
-        }
-        return removed;
+        return userCache.remove(username);
     }
 
     public static int countUsers() {
-        return userCache == null ? 0 : userCache.size();
+        if (userCache == null) return 0;
+        try {
+            return queryCount(SQL_COUNT);
+        } catch (Throwable t) {
+            log.debug("[ClusterUserStore] countUsers via SQL failed, fallback to size()", t);
+            return userCache.size();
+        }
     }
 
     /**
      * 页码分页查询用户，按 username 升序（username 是缓存主键，排序稳定）。
-     * 基于 usernameIndex 有序索引分页：迭代只处理字符串，仅对当前页的 username 取完整对象，
-     * 不再调用 findAll() 全量扫描/反序列化/排序全部 UserCredentials。
+     * 基于 userCache 的 QueryEntity SQL 索引在服务端完成 ORDER BY / LIKE / LIMIT / OFFSET，
+     * 只把当前页的 username 取回，再按主键读取完整对象；索引由 Ignite 随缓存数据原子维护。
      *
      * @param page     页码，从 1 开始
      * @param pageSize 每页条数
@@ -417,46 +407,95 @@ public class ClusterUserStore {
         }
         String kw = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
         int offset = (safePage - 1) * safeSize;
-        List<String> pageNames = new ArrayList<>(Math.min(safeSize, 64));
+        String pattern = kw.isEmpty() ? null : "%" + escapeLike(kw) + "%";
+        List<String> pageNames;
         int total;
-        if (kw.isEmpty()) {
-            total = usernameIndex.size();
-            int idx = 0;
-            for (String username : usernameIndex) {
-                if (idx >= offset && pageNames.size() < safeSize) {
-                    pageNames.add(username);
-                }
-                idx++;
-                if (pageNames.size() >= safeSize) {
-                    break;
-                }
+        try {
+            // userCache 为 PARTITIONED，SQL 需跨分区分布式执行（不能 setLocal(true)）
+            if (pattern == null) {
+                pageNames = queryNames(SQL_PAGE, safeSize, offset);
+                total = queryCount(SQL_COUNT);
+            } else {
+                pageNames = queryNames(SQL_PAGE_LIKE, pattern, safeSize, offset);
+                total = queryCount(SQL_COUNT_LIKE, pattern);
             }
-        } else {
-            int matched = 0;
-            for (String username : usernameIndex) {
-                if (username == null || !username.toLowerCase(Locale.ROOT).contains(kw)) {
-                    continue;
-                }
-                if (matched >= offset && pageNames.size() < safeSize) {
-                    pageNames.add(username);
-                }
-                matched++;
+        } catch (Throwable t) {
+            // 旧持久化 jmqtt-user 缓存未带 QueryEntity 时 SQL 表不存在，降级为 ScanQuery 扫描兜底
+            if (SQL_FALLBACK_WARNED.compareAndSet(false, true)) {
+                log.warn("[ClusterUserStore] SQL findPage failed, fallback to key scan; "
+                        + "clear old Ignite persistence data to enable SQL index", t);
+            } else {
+                log.debug("[ClusterUserStore] SQL findPage failed, fallback to key scan", t);
             }
-            total = matched;
+            return findPageByScan(safePage, safeSize, kw);
         }
-        List<UserCredentials> items;
-        if (pageNames.isEmpty()) {
-            items = Collections.emptyList();
-        } else {
-            items = new ArrayList<>(pageNames.size());
-            for (String username : pageNames) {
-                UserCredentials cred = get(username);
-                if (cred != null) {
-                    items.add(cred);
-                }
+        List<UserCredentials> items = new ArrayList<>(pageNames.size());
+        for (String username : pageNames) {
+            UserCredentials cred = get(username);
+            if (cred != null) {
+                items.add(cred);
             }
         }
         return new PageSlice(items, total, safePage, safeSize);
+    }
+
+    /** H2 LIKE 默认以反斜杠转义，Ignite SQL 解析器不支持 ESCAPE 子句，故此处手工转义通配符 */
+    private static String escapeLike(String kw) {
+        return kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+    }
+
+    private static List<String> queryNames(String sql, Object... args) {
+        List<String> names = new ArrayList<>();
+        SqlFieldsQuery q = new SqlFieldsQuery(sql).setArgs(args);
+        try (QueryCursor<List<?>> cursor = userCache.query(q)) {
+            for (List<?> row : cursor) {
+                if (!row.isEmpty() && row.get(0) instanceof String) {
+                    names.add((String) row.get(0));
+                }
+            }
+        }
+        return names;
+    }
+
+    private static int queryCount(String sql, Object... args) {
+        SqlFieldsQuery q = new SqlFieldsQuery(sql).setArgs(args);
+        try (QueryCursor<List<?>> cursor = userCache.query(q)) {
+            Iterator<List<?>> it = cursor.iterator();
+            if (it.hasNext()) {
+                Object value = it.next().get(0);
+                return value instanceof Number ? ((Number) value).intValue() : 0;
+            }
+        }
+        return 0;
+    }
+
+    /** SQL 不可用时的兜底分页：只取 key 排序，不反序列化完整 UserCredentials */
+    private static PageSlice findPageByScan(int page, int pageSize, String kw) {
+        int offset = (page - 1) * pageSize;
+        List<String> names = new ArrayList<>();
+        try (QueryCursor<javax.cache.Cache.Entry<String, UserCredentials>> cur = userCache.query(new ScanQuery<>())) {
+            for (javax.cache.Cache.Entry<String, UserCredentials> e : cur) {
+                String name = e.getKey();
+                if (name != null && (kw.isEmpty() || name.toLowerCase(Locale.ROOT).contains(kw))) {
+                    names.add(name);
+                }
+            }
+        } catch (Throwable t) {
+            log.warn("[ClusterUserStore] fallback key scan failed", t);
+            return new PageSlice(Collections.emptyList(), 0, page, pageSize);
+        }
+        Collections.sort(names);
+        int total = names.size();
+        int from = Math.min(offset, total);
+        int to = Math.min(from + pageSize, total);
+        List<UserCredentials> items = new ArrayList<>();
+        for (String name : names.subList(from, to)) {
+            UserCredentials cred = get(name);
+            if (cred != null) {
+                items.add(cred);
+            }
+        }
+        return new PageSlice(items, total, page, pageSize);
     }
 
     /** 分页结果：当前页数据 + 过滤后总数，供控制台 Controller 组装分页响应 */

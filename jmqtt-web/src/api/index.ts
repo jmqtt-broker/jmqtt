@@ -1,5 +1,5 @@
 import SparkMD5 from 'spark-md5';
-import type { MQTTUser, ClientSession, ClientSessionDetail, RetainedMessage, OfflineMessage, DelayedMessage } from '../types/mqtt';
+import type { MQTTUser, ClientSession, ClientSessionDetail, RetainedMessage, OfflineMessage, DelayedMessage, SubscriptionVO } from '../types/mqtt';
 
 const API_BASE = '/jmqtt-api';
 
@@ -244,4 +244,27 @@ export async function getDelayedMessages(params: DelayedMessageListParams = {}):
 /** 删除（取消）一条延时消息（仅超级用户） */
 export async function deleteDelayedMessage(timerId: string): Promise<void> {
   await request<void>('/delayed-messages?timerId=' + encodeURIComponent(timerId), { method: 'DELETE' });
+}
+
+export interface SubscriptionListParams {
+  page?: number;
+  pageSize?: number;
+  /** 客户端ID 模糊匹配 */
+  clientId?: string;
+  /** Topic 模糊匹配 */
+  topic?: string;
+  /** QoS 精确匹配 */
+  qos?: number;
+}
+
+/** 订阅列表（所有登录用户可查看） */
+export async function getSubscriptions(params: SubscriptionListParams = {}): Promise<PageResult<SubscriptionVO>> {
+  const query = new URLSearchParams();
+  if (params.page != null) query.set('page', String(params.page));
+  if (params.pageSize != null) query.set('pageSize', String(params.pageSize));
+  if (params.clientId) query.set('clientId', params.clientId);
+  if (params.topic) query.set('topic', params.topic);
+  if (params.qos != null) query.set('qos', String(params.qos));
+  const qs = query.toString();
+  return request<PageResult<SubscriptionVO>>('/subscriptions' + (qs ? `?${qs}` : ''));
 }

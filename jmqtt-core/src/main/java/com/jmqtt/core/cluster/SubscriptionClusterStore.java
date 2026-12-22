@@ -222,7 +222,7 @@ public final class SubscriptionClusterStore {
                 log.info("Cleaned up subscriptions for departed node (brokerIndexMap disabled): {}", brokerId);
             }
         } catch (Exception e) {
-            log.warn("Failed to cleanup subscriptions for departed node: {}", brokerId, e);
+            log.debug("Failed to cleanup subscriptions for departed node: {}", brokerId, e);
         }
     }
 }

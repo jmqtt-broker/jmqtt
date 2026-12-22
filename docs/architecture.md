@@ -707,7 +707,7 @@ if (baselineIds != onlineIds) CLUSTER.cluster().setBaselineTopology(onlineNodes)
 | 遗嘱消息 | ❌ | `jmqtt-will` | PARTITIONED / cold / backups=1 | CONNECT 时 | DISCONNECT / 遗嘱触发 |
 | 离线消息 | ❌ | `jmqtt-offline-msg` | PARTITIONED / cold / backups=1 | PUBLISH 时对方离线 | 客户端重连上线 |
 | 定时任务 | timeouts Map（仅 owner 节点） | `jmqtt-schedule-task` | PARTITIONED / cold / backups=1 / TRANSACTIONAL | TimerUtil.add（绑定 owner） | cancel / 执行完成 / owner 宕机重分配 |
-| SCRAM 用户 | ❌ | `jmqtt-user` | REPLICATED / warm | Web 用户管理 / seed | deleteUser |
+| SCRAM 用户 | ❌ | `jmqtt-user` | PARTITIONED / warm / backups=1 + SYNC + QueryEntity SQL 索引（表 `JMQTT_USER`） | Web 用户管理 / seed | deleteUser |
 | 全局配置 | ❌ | `jmqtt-global-broker-config` | REPLICATED / warm | 启动 seed | — |
 | QoS 1/2 过程消息 | inbound/outbound/secCache | ❌ | ❌ | PUBLISH 发出/收到 | ACK 收到 |
 
