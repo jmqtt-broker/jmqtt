@@ -187,11 +187,6 @@ export default function Login({ onLogin }: LoginProps) {
             </motion.button>
           </form>
 
-          <div className="mt-6 text-center">
-            <p className="text-slate-500 text-sm">
-              默认账号: admin / 密码: admin
-            </p>
-          </div>
         </div>
 
         <motion.p

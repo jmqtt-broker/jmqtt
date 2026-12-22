@@ -793,6 +793,16 @@ export default function MqttConfig() {
                     <span className="text-slate-400 text-sm">秒</span>
                   </div>
                 </ConfigItem>
+
+                <div className="pt-2 border-t border-slate-700/60 space-y-3">
+                  <ReadonlyRows
+                    items={[
+                      { label: 'SCRAM 迭代次数', value: form.scramIterations },
+                      { label: 'SCRAM 盐长度', value: `${form.scramSaltLength} 字节` },
+                      { label: 'SCRAM 最大尝试次数', value: form.scramMaxAttempts }
+                    ]}
+                  />
+                </div>
               </ConfigSection>
 
               <ConfigSection
@@ -917,12 +927,6 @@ export default function MqttConfig() {
                   <div className="flex items-center justify-between gap-4">
                     <span className="text-slate-400">内置账户密码</span>
                     <span className="text-slate-200">{form.startupConfig.builtinPasswordConfigured ? '已配置（不展示明文）' : '未配置'}</span>
-                  </div>
-                  <div className="flex items-center justify-between gap-4">
-                    <span className="text-slate-400">SCRAM 迭代次数 / 盐长度 / 最大尝试</span>
-                    <span className="text-slate-200 font-mono">
-                      {form.startupConfig.scramIterations} / {form.startupConfig.scramSaltLength} / {form.startupConfig.scramMaxAttempts}
-                    </span>
                   </div>
                 </div>
                 <div className="overflow-x-auto">

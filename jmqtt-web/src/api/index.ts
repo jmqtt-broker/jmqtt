@@ -279,9 +279,6 @@ export async function getSubscriptionTreeChildren(path?: string): Promise<TopicN
 export interface BrokerStartupConfig {
   builtinUser: string;
   builtinPasswordConfigured: boolean;
-  scramIterations: number;
-  scramSaltLength: number;
-  scramMaxAttempts: number;
   regions: {
     name: string;
     maxSizeMb: number;
@@ -315,6 +312,10 @@ export interface BrokerConfigVO {
   maxDelayPubConcurrency: number;
   scramSupportedMechanisms: string[];
   scramAuthTimeoutSec: number;
+  /** SCRAM 预留参数（只读展示，当前认证逻辑未读取） */
+  scramIterations: number;
+  scramSaltLength: number;
+  scramMaxAttempts: number;
   /** Netty 动态连接参数（集群同步，对新连接立即生效） */
   nettyNoDelay: boolean;
   nettySoKeepAlive: boolean;
@@ -363,7 +364,8 @@ export interface BrokerNettyStartupConfig {
 }
 
 /** 仅提交变更字段，null/undefined 表示不修改 */
-export type BrokerConfigForm = Partial<Omit<BrokerConfigVO, 'startupConfig' | 'nettyStartupConfig' | 'clusterConfig'>>;
+export type BrokerConfigForm = Partial<Omit<BrokerConfigVO,
+  'startupConfig' | 'nettyStartupConfig' | 'clusterConfig' | 'scramIterations' | 'scramSaltLength' | 'scramMaxAttempts'>>;
 
 /** 获取当前集群生效的 MQTT 配置（所有登录用户可查看） */
 export async function getBrokerConfig(): Promise<BrokerConfigVO> {

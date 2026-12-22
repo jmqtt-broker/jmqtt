@@ -53,6 +53,12 @@ public class BrokerConfigVO {
     private List<String> scramSupportedMechanisms;
     /** SCRAM 认证状态超时时间（秒） */
     private Integer scramAuthTimeoutSec;
+    /** SCRAM 迭代次数（预留参数） */
+    private Integer scramIterations;
+    /** SCRAM 盐长度（字节，预留参数） */
+    private Integer scramSaltLength;
+    /** SCRAM 认证最大尝试次数（预留参数） */
+    private Integer scramMaxAttempts;
 
     /** Netty 动态连接参数：新连接禁用 Nagle 算法 */
     private Boolean nettyNoDelay;
@@ -96,13 +102,13 @@ public class BrokerConfigVO {
         vo.setMaxDelayPubConcurrency(b.getMaxDelayPubConcurrency());
         vo.setScramSupportedMechanisms(new ArrayList<>(b.getScram().getSupportedMechanisms()));
         vo.setScramAuthTimeoutSec(b.getScram().getAuthTimeoutSec());
+        vo.setScramIterations(b.getScram().getIterations());
+        vo.setScramSaltLength(b.getScram().getSaltLength());
+        vo.setScramMaxAttempts(b.getScram().getMaxAttempts());
 
         StartupConfig startup = new StartupConfig();
         startup.setBuiltinUser(b.getUser());
         startup.setBuiltinPasswordConfigured(b.getPassword() != null && !b.getPassword().isEmpty());
-        startup.setScramIterations(b.getScram().getIterations());
-        startup.setScramSaltLength(b.getScram().getSaltLength());
-        startup.setScramMaxAttempts(b.getScram().getMaxAttempts());
         BrokerConfig.IgniteRegionConfig regions = b.getIgnite();
         startup.setRegions(List.of(
                 toRegion(regions.getHot()),
@@ -180,9 +186,6 @@ public class BrokerConfigVO {
     public static class StartupConfig {
         private String builtinUser;
         private Boolean builtinPasswordConfigured;
-        private Integer scramIterations;
-        private Integer scramSaltLength;
-        private Integer scramMaxAttempts;
         private List<RegionDefVO> regions;
     }
 
