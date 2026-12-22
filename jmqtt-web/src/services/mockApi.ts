@@ -7,7 +7,6 @@ import type {
   ClusterNode,
   SubscriptionDetail,
   ClientDetail,
-  DelayedMessage,
   BlacklistItem,
   BlacklistType
 } from '../types/mqtt';
@@ -20,13 +19,11 @@ import {
   mockClusterNodes,
   mockSubscriptionDetails,
   mockClientDetails,
-  mockDelayedMessages,
   mockBlacklist
 } from '../mock/mqttData';
 
 let clients = [...mockClients];
 let retainedMessages = [...mockRetainedMessages];
-let delayedMessages = [...mockDelayedMessages];
 let blacklist = [...mockBlacklist];
 
 export const mockApi = {
@@ -109,22 +106,6 @@ export const mockApi = {
   getClientDetailById(id: string): Promise<ClientDetail | null> {
     const detail = mockClientDetails.find(c => c.id === id);
     return Promise.resolve(detail ? { ...detail } : null);
-  },
-
-  getDelayedMessages(): Promise<DelayedMessage[]> {
-    return Promise.resolve([...delayedMessages]);
-  },
-
-  getDelayedMessageById(id: string): Promise<DelayedMessage | null> {
-    const msg = delayedMessages.find(m => m.id === id);
-    return Promise.resolve(msg ? { ...msg } : null);
-  },
-
-  deleteDelayedMessage(id: string): Promise<boolean> {
-    const index = delayedMessages.findIndex(m => m.id === id);
-    if (index === -1) return Promise.resolve(false);
-    delayedMessages.splice(index, 1);
-    return Promise.resolve(true);
   },
 
   getBlacklist(): Promise<BlacklistItem[]> {

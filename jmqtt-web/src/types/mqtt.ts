@@ -291,17 +291,27 @@ export interface BridgeStatus {
   lastConnectedAt?: string;
 }
 
+// 与后端 DelayedMessageVO 对齐（时间均为毫秒时间戳，payload 为 Base64）
 export interface DelayedMessage {
-  id: string;
+  /** 定时任务唯一键，删除时使用 */
+  timerId: string;
+  /** 发布者 clientId */
   clientId: string;
+  /** 真实投递 Topic */
   topic: string;
+  /** Base64 编码的消息载荷 */
   payload: string;
-  qos: number;
-  publishTime: string;
-  delaySeconds: number;
-  scheduledTime: string;
   encoding: 'plain' | 'base64' | 'hex';
-  retain?: boolean;
+  qos: number;
+  retain: boolean;
+  /** 发布时间，毫秒时间戳 */
+  publishTime: number;
+  /** 延时秒数 */
+  delaySeconds: number;
+  /** 计划发送时间，毫秒时间戳 */
+  scheduledTime: number;
+  /** 负责执行该任务的集群节点 */
+  ownerBrokerId?: string;
   payloadFormatIndicator?: boolean;
   messageExpiryInterval?: number;
   contentType?: string;

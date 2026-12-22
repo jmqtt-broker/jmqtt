@@ -281,21 +281,21 @@ class TreeNode {
 
 | 缓存 | 模式 / region | 说明 | 何时读写 |
 |------|--------------|------|---------|
-| `jmqtt-session` | REPLICATED / hot | SessionState 分布式真相源 | CONNECT / DISCONNECT / 查询 |
-| `jmqtt-subscription` | REPLICATED / cold + SYNC | 订阅关系（key=`clientId:topic`） | SUBSCRIBE / UNSUBSCRIBE / CONNECT 恢复 |
-| `jmqtt-subscription-index` | REPLICATED / cold | 正向索引 key=clientId → Set\<topic\> | 订阅增删时双写 |
-| `jmqtt-subscription-broker-index` | REPLICATED / cold | 反向索引 key=brokerId → Set\<clientId\> | 节点离开时 O(1) 清理 |
+| `jmqtt-session` | PARTITIONED / hot / backups=1 | SessionState 分布式真相源 | CONNECT / DISCONNECT / 查询 |
+| `jmqtt-subscription` | PARTITIONED / warm / backups=1 + SYNC | 订阅关系（key=`clientId:topic`） | SUBSCRIBE / UNSUBSCRIBE / CONNECT 恢复 |
+| `jmqtt-subscription-index` | PARTITIONED / warm / backups=1 + SYNC | 正向索引 key=clientId → Set\<topic\> | 订阅增删时双写 |
+| `jmqtt-subscription-broker-index` | PARTITIONED / warm / backups=1 + SYNC | 反向索引 key=brokerId → Set\<clientId\> | 节点离开时 O(1) 清理 |
 | `jmqtt-retain` | PARTITIONED / cold / backups=1 | 保留消息 | PUBLISH retain / SUBSCRIBE 推送 |
 | `jmqtt-will` | PARTITIONED / cold / backups=1 | 遗嘱消息 | CONNECT 注册 / 异常离线触发 |
 | `jmqtt-offline-msg` | PARTITIONED / cold / backups=1 | 离线消息 | PUBLISH 对方离线 / CONNECT 拉取 |
-| `jmqtt-schedule-task` | REPLICATED / cold / TRANSACTIONAL | 定时任务（owner 单节点执行，`ownerBrokerId`） | TimerUtil 创建/取消/重启恢复/owner 宕机 CAS 重分配 |
+| `jmqtt-schedule-task` | PARTITIONED / cold / backups=1 / TRANSACTIONAL | 定时任务（owner 单节点执行，`ownerBrokerId`） | TimerUtil 创建/取消/重启恢复/owner 宕机 CAS 重分配 |
 | `jmqtt-user` | REPLICATED / warm | SCRAM 用户凭证 | 认证 / Web 用户管理 |
 | `jmqtt-global-broker-config` | REPLICATED / warm | 集群统一配置 | 启动时 seed / 监听变更 |
 
 **Session 写入流程**（`LocalSessionStore.storeSession`）：
 ```
 sessionCache.put(clientId, state)       // 本地内存 ConcurrentHashMap
-JmqttCluster.putSession(clientId, state) // → sessionCache.put（Ignite REPLICATED，自动同步到所有节点）
+JmqttCluster.putSession(clientId, state) // → sessionCache.put（Ignite PARTITIONED，backups=1，按主键写主分区与备份）
 ```
 
 **getSession 查询优先级**：

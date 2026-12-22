@@ -9,7 +9,6 @@ import type {
   ClientDetail,
   ClusterNode,
   SubscriptionDetail,
-  DelayedMessage,
   BlacklistItem
 } from '../types/mqtt';
 
@@ -328,7 +327,7 @@ export const mockDashboardStats: DashboardStats = {
   bytesPerSecond: 12500
 };
 
-export const mockDelayedMessages: DelayedMessage[] = [
+export const mockDelayedMessages = [
   {
     id: '1',
     clientId: 'sensor_001',

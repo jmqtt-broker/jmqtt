@@ -144,10 +144,12 @@ public class ScheduleTaskScheduler implements Control {
         Timeout removed = timeouts.remove(timerId);
         if (removed != null) {
             removed.cancel();
-            // 仅本节点确实持有该 Timeout（即任务尚未执行）时释放配额，避免与 handler 重复 decrement。
-            if (task != null && TimerType.DELAY_PUB.name().equals(task.getType())) {
-                TimerUtil.releaseDelayPubQuotaOnce(timerId);
-            }
+        }
+        // 幂等释放 DELAY_PUB 配额：取消可能来自非 owner 节点（控制台连到 B，任务 owner 是 A），
+        // 此时本节点没有本地 Timeout；releaseDelayPubQuotaOnce 按 timerId 去重，
+        // 与 handler 执行路径重复调用也只会 decrement 一次，避免跨节点删除导致配额泄漏。
+        if (task != null && TimerType.DELAY_PUB.name().equals(task.getType())) {
+            TimerUtil.releaseDelayPubQuotaOnce(timerId);
         }
         log.debug("Schedule task canceled: timerId={}", timerId);
     }

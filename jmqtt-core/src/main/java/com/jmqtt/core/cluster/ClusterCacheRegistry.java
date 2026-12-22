@@ -61,7 +61,10 @@ public final class ClusterCacheRegistry {
 
     private static CacheConfiguration<String, SessionState> sessionCacheConfig() {
         CacheConfiguration<String, SessionState> c = new CacheConfiguration<>(SESSION_CACHE);
-        c.setCacheMode(CacheMode.REPLICATED);
+        // PARTITIONED + backups=1：会话以 clientId 主键读写为主，REPLICATED 会随节点数线性放大
+        // HOT 区内存与写放大；分区后 ScanQuery 仍跨分区遍历全量，控制台列表/节点离开清理不受影响。
+        c.setCacheMode(CacheMode.PARTITIONED);
+        c.setBackups(1);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
         c.setDataRegionName(PersistRegion.HOT.getName());
         return c;
@@ -69,18 +72,22 @@ public final class ClusterCacheRegistry {
 
     private static CacheConfiguration<String, Subscription> subscriptionCacheConfig() {
         CacheConfiguration<String, Subscription> c = new CacheConfiguration<>(SUBSCRIPTION_CACHE);
-        c.setCacheMode(CacheMode.REPLICATED);
+        // PARTITIONED + backups=1：避免订阅全量副本随节点数线性放大内存与写放大。
+        // 订阅树同步不依赖本地全量副本：syncSubscriptionTreeFromCache() 的 ScanQuery 跨分区遍历全量，
+        // CQ 是集群级订阅且 remoteFilter 用序列化 brokerId 快照过滤，均与缓存模式无关。
+        c.setCacheMode(CacheMode.PARTITIONED);
+        c.setBackups(1);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
         c.setDataRegionName(PersistRegion.WARM.getName());
-        // SYNC：后启动节点加入时同步完成 rebalance，getOrCreateCache 返回时本地副本已就位，
-        // 紧随其后的 syncSubscriptionTreeFromCache() 全量扫描才不会读到空副本。
+        // SYNC：启动期等待本节点负责的分区完成 rebalance 就位，减少启动后初次访问的分区迁移异常
         c.setRebalanceMode(CacheRebalanceMode.SYNC);
         return c;
     }
 
     private static CacheConfiguration<String, Set<String>> subscriptionIndexCacheConfig() {
         CacheConfiguration<String, Set<String>> c = new CacheConfiguration<>(SUBSCRIPTION_INDEX_CACHE);
-        c.setCacheMode(CacheMode.REPLICATED);
+        c.setCacheMode(CacheMode.PARTITIONED);
+        c.setBackups(1);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
         c.setDataRegionName(PersistRegion.WARM.getName());
         c.setRebalanceMode(CacheRebalanceMode.SYNC);
@@ -89,7 +96,8 @@ public final class ClusterCacheRegistry {
 
     private static CacheConfiguration<String, Set<String>> subscriptionBrokerIndexCacheConfig() {
         CacheConfiguration<String, Set<String>> c = new CacheConfiguration<>(SUBSCRIPTION_BROKER_INDEX_CACHE);
-        c.setCacheMode(CacheMode.REPLICATED);
+        c.setCacheMode(CacheMode.PARTITIONED);
+        c.setBackups(1);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
         c.setDataRegionName(PersistRegion.WARM.getName());
         c.setRebalanceMode(CacheRebalanceMode.SYNC);
@@ -125,7 +133,13 @@ public final class ClusterCacheRegistry {
 
     private static CacheConfiguration<String, ScheduleTask> scheduleTaskCacheConfig() {
         CacheConfiguration<String, ScheduleTask> c = new CacheConfiguration<>(SCHEDULE_TASK_CACHE);
-        c.setCacheMode(CacheMode.REPLICATED);
+        // PARTITIONED + backups=1：data 字段存完整 Message JSON（含 payload），
+        // REPLICATED 会让每个节点都存一份全量副本并随节点数线性放大内存与写放大。
+        // 调度正确性不依赖缓存模式：ownerBrokerId 是业务字段，CQ 是集群级订阅
+        // （REMOVED 广播所有节点 cancelLocal，CREATED/UPDATED 按 owner 快照过滤），
+        // claimOwner 走主键节点 invoke 原子 CAS，ScanQuery 天然跨分区遍历。
+        c.setCacheMode(CacheMode.PARTITIONED);
+        c.setBackups(1);
         c.setAtomicityMode(CacheAtomicityMode.TRANSACTIONAL);
         c.setDataRegionName(PersistRegion.COLD.getName());
         return c;

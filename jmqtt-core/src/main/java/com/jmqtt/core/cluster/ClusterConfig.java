@@ -143,7 +143,7 @@ public class ClusterConfig {
 
     public String getCurrentNodeName() {
         if (StrUtil.isBlank(currentNodeName)) {
-            this.currentNodeName = "JMQTT-CLUSTER-NODE-" + getLocalAddress() + "_" + port;
+            this.currentNodeName = "JMQTT-CLUSTER-NODE-" + (StrUtil.isBlank(advertisedAddress) ? getLocalAddress() : advertisedAddress) + "_" + port;
         }
         return currentNodeName;
     }

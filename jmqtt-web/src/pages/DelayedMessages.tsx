@@ -1,82 +1,185 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Clock,
-  Trash2,
-  X,
-  User,
-  MessageSquare,
-  Tag,
-  Hash,
-  Copy,
-  CheckCircle2,
-  FileText,
-  ChevronLeft,
-  ChevronRight,
-  Search
+  Clock, Trash2, X, User, MessageSquare, AlertCircle, Tag, Hash, Copy,
+  CheckCircle2, FileText, ChevronLeft, ChevronRight, Search, RefreshCw, Shield, Server
 } from 'lucide-react';
 import type { DelayedMessage } from '../types/mqtt';
-import { mockApi } from '../services/mockApi';
+import { getDelayedMessages, deleteDelayedMessage, getMe } from '../api';
 
-const PAGE_SIZE = 10;
+const DEFAULT_PAGE_SIZE = 10;
+const PAGE_SIZE_OPTIONS = [10, 20, 50];
+
+type PageItem = number | 'ellipsis-left' | 'ellipsis-right';
+
+function buildPageItems(current: number, total: number): PageItem[] {
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+  const items: PageItem[] = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) items.push('ellipsis-left');
+  for (let i = start; i <= end; i++) items.push(i);
+  if (end < total - 1) items.push('ellipsis-right');
+  items.push(total);
+  return items;
+}
+
+function formatTime(ts?: number | null): string {
+  if (ts == null || ts <= 0) return '-';
+  return new Date(ts).toLocaleString();
+}
+
+function formatDuration(seconds: number): string {
+  if (seconds < 60) return `${seconds} 秒`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时`;
+  return `${Math.floor(seconds / 86400)} 天`;
+}
+
+/** 剩余秒数（向上取整，最小为 0） */
+function remainingSeconds(scheduledTime: number, now: number): number {
+  return Math.max(0, Math.ceil((scheduledTime - now) / 1000));
+}
+
+/** Base64 载荷还原为文本；非 UTF-8 文本时回退为 hex 展示 */
+function formatPayload(payload: string): string {
+  if (!payload) return '';
+  try {
+    const binary = atob(payload);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(text)) throw new Error('binary payload');
+    return text;
+  } catch {
+    try {
+      const binary = atob(payload);
+      return Array.from(binary).map(c => c.charCodeAt(0).toString(16).padStart(2, '0')).join(' ');
+    } catch {
+      return payload;
+    }
+  }
+}
 
 export default function DelayedMessages() {
   const [messages, setMessages] = useState<DelayedMessage[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(0);
+  const [clientFilter, setClientFilter] = useState('');
+  const [appliedClient, setAppliedClient] = useState('');
+  const [topicFilter, setTopicFilter] = useState('');
+  const [appliedTopic, setAppliedTopic] = useState('');
+  const [isSuperuser, setIsSuperuser] = useState<boolean | null>(null);
   const [selectedMessage, setSelectedMessage] = useState<DelayedMessage | null>(null);
   const [showDetailDrawer, setShowDetailDrawer] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [currentPage, setCurrentPage] = useState(1);
-  const [clientIdFilter, setClientIdFilter] = useState('');
-  const [topicFilter, setTopicFilter] = useState('');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [messageToDelete, setMessageToDelete] = useState<string | null>(null);
+  const [messageToDelete, setMessageToDelete] = useState<DelayedMessage | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
-  const [currentTime, setCurrentTime] = useState(Date.now());
+  const [now, setNow] = useState<number>(() => Date.now());
+  const autoRefreshLock = useRef(false);
+
+  const loadMessages = useCallback(async (
+    p: number = page,
+    ps: number = pageSize,
+    clientId: string = appliedClient,
+    topic: string = appliedTopic
+  ) => {
+    try {
+      setLoading(true);
+      setError('');
+      let res = await getDelayedMessages({
+        page: p,
+        pageSize: ps,
+        clientId: clientId || undefined,
+        topic: topic || undefined
+      });
+      // 数据到点被消费导致页码越界时自动回退
+      if (res.list.length === 0 && res.total > 0 && p > 1) {
+        res = await getDelayedMessages({
+          page: Math.max(1, res.totalPages),
+          pageSize: ps,
+          clientId: clientId || undefined,
+          topic: topic || undefined
+        });
+      }
+      setMessages(res.list);
+      setTotal(res.total);
+      setTotalPages(res.totalPages);
+      setPage(res.page);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '加载延时消息失败');
+    } finally {
+      setLoading(false);
+    }
+  }, [page, pageSize, appliedClient, appliedTopic]);
 
   useEffect(() => {
-    loadMessages();
-    const timer = setInterval(() => setCurrentTime(Date.now()), 1000);
-    return () => clearInterval(timer);
+    loadMessages(1, DEFAULT_PAGE_SIZE, '', '');
+    getMe().then(me => setIsSuperuser(!!me.superuser)).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const loadMessages = async () => {
-    setLoading(true);
-    const data = await mockApi.getDelayedMessages();
-    setMessages(data);
-    setLoading(false);
-  };
-
-  const filteredMessages = messages.filter(msg => {
-    const matchesClient = clientIdFilter === '' || msg.clientId.toLowerCase().includes(clientIdFilter.toLowerCase());
-    const matchesTopic = topicFilter === '' || msg.topic.toLowerCase().includes(topicFilter.toLowerCase());
-    return matchesClient && matchesTopic;
-  });
-
-  const totalPages = Math.ceil(filteredMessages.length / PAGE_SIZE);
-  const paginatedMessages = filteredMessages.slice(
-    (currentPage - 1) * PAGE_SIZE,
-    currentPage * PAGE_SIZE
-  );
-
-  const handleDelete = (id: string) => {
-    setMessageToDelete(id);
-    setShowDeleteConfirm(true);
-  };
-
-  const confirmDelete = async () => {
-    if (messageToDelete) {
-      await mockApi.deleteDelayedMessage(messageToDelete);
-      setMessages(prev => prev.filter(m => m.id !== messageToDelete));
-      if (selectedMessage?.id === messageToDelete) {
-        setSelectedMessage(null);
-        setShowDetailDrawer(false);
+  // 每秒刷新倒计时；列表中有消息到点时自动刷新一次，及时移除已发送的消息
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if (!autoRefreshLock.current && messages.some(m => m.scheduledTime <= current)) {
+        autoRefreshLock.current = true;
+        window.setTimeout(() => {
+          loadMessages(page, pageSize, appliedClient, appliedTopic).finally(() => {
+            autoRefreshLock.current = false;
+          });
+        }, 1500);
       }
-      setShowDeleteConfirm(false);
-      setMessageToDelete(null);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [messages, page, pageSize, appliedClient, appliedTopic, loadMessages]);
+
+  const handleSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clientId = clientFilter.trim();
+    const topic = topicFilter.trim();
+    setAppliedClient(clientId);
+    setAppliedTopic(topic);
+    loadMessages(1, pageSize, clientId, topic);
+  };
+
+  const handleClientChange = (value: string) => {
+    setClientFilter(value);
+    if (value === '' && appliedClient !== '') {
+      setAppliedClient('');
+      loadMessages(1, pageSize, '', appliedTopic);
     }
   };
 
+  const handleTopicChange = (value: string) => {
+    setTopicFilter(value);
+    if (value === '' && appliedTopic !== '') {
+      setAppliedTopic('');
+      loadMessages(1, pageSize, appliedClient, '');
+    }
+  };
+
+  const goPage = (target: number) => {
+    if (loading) return;
+    const next = Math.min(Math.max(1, target), Math.max(1, totalPages));
+    if (next === page) return;
+    loadMessages(next, pageSize, appliedClient, appliedTopic);
+  };
+
+  const changePageSize = (size: number) => {
+    setPageSize(size);
+    loadMessages(1, size, appliedClient, appliedTopic);
+  };
+
   const handleMessageClick = (msg: DelayedMessage) => {
+    setNow(Date.now());
     setSelectedMessage(msg);
     setShowDetailDrawer(true);
   };
@@ -86,19 +189,31 @@ export default function DelayedMessages() {
     setTimeout(() => setSelectedMessage(null), 300);
   };
 
-  const formatTime = (iso: string) => new Date(iso).toLocaleString('zh-CN');
-
-  const formatDuration = (seconds: number) => {
-    if (seconds < 60) return `${seconds}秒`;
-    if (seconds < 3600) return `${Math.floor(seconds / 60)}分钟`;
-    if (seconds < 86400) return `${Math.floor(seconds / 3600)}小时`;
-    return `${Math.floor(seconds / 86400)}天`;
+  const handleDelete = (msg: DelayedMessage) => {
+    setMessageToDelete(msg);
+    setShowDeleteConfirm(true);
   };
 
-  const getRemainingTime = (scheduledTime: string) => {
-    const remaining = new Date(scheduledTime).getTime() - currentTime;
-    if (remaining <= 0) return '即将发送';
-    return formatDuration(Math.ceil(remaining / 1000));
+  const confirmDelete = async () => {
+    if (!messageToDelete) return;
+    try {
+      setDeleting(true);
+      setError('');
+      await deleteDelayedMessage(messageToDelete.timerId);
+      setShowDeleteConfirm(false);
+      setMessageToDelete(null);
+      if (selectedMessage?.timerId === messageToDelete.timerId) {
+        setSelectedMessage(null);
+        setShowDetailDrawer(false);
+      }
+      await loadMessages(page, pageSize, appliedClient, appliedTopic);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '删除延时消息失败');
+      setShowDeleteConfirm(false);
+      setMessageToDelete(null);
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const copyToClipboard = (text: string, field: string) => {
@@ -114,108 +229,170 @@ export default function DelayedMessages() {
           <Clock className="w-6 h-6 text-purple-400" />
           <h1 className="text-2xl font-bold text-white">延时消息管理</h1>
         </div>
+        <button
+          onClick={() => loadMessages(page, pageSize, appliedClient, appliedTopic)}
+          disabled={loading}
+          className="flex items-center gap-2 px-3 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors disabled:opacity-50"
+        >
+          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          刷新
+        </button>
       </div>
 
-      <div className="mb-6 flex gap-4">
-        <div className="flex-1 relative">
+      {isSuperuser === false && (
+        <div className="mb-4 flex items-center gap-2 px-4 py-3 bg-amber-500/10 border border-amber-500/30 rounded-lg text-amber-300 text-sm">
+          <Shield className="w-4 h-4" />
+          当前账户不是超级用户，仅可查看延时消息，无法取消或删除。
+        </div>
+      )}
+
+      {error && (
+        <div className="mb-4 flex items-center gap-2 px-4 py-3 bg-red-500/10 border border-red-500/30 rounded-lg text-red-300 text-sm">
+          <AlertCircle className="w-4 h-4" />
+          {error}
+          <button className="ml-auto hover:text-white" onClick={() => setError('')}><X className="w-4 h-4" /></button>
+        </div>
+      )}
+
+      <form onSubmit={handleSearch} className="mb-4 flex flex-wrap gap-2">
+        <div className="flex-1 min-w-[220px] relative">
           <User className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400" />
           <input
             type="text"
-            placeholder="搜索客户端ID..."
-            value={clientIdFilter}
-            onChange={(e) => { setClientIdFilter(e.target.value); setCurrentPage(1); }}
+            placeholder="搜索客户端ID，回车确认"
+            value={clientFilter}
+            onChange={(e) => handleClientChange(e.target.value)}
             className="w-full pl-10 pr-4 py-2 bg-slate-800 border border-slate-700 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-purple-500"
           />
         </div>
-        <div className="flex-1 relative">
+        <div className="flex-1 min-w-[220px] relative">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400" />
           <input
             type="text"
-            placeholder="搜索Topic..."
+            placeholder="搜索 Topic，回车确认"
             value={topicFilter}
-            onChange={(e) => { setTopicFilter(e.target.value); setCurrentPage(1); }}
+            onChange={(e) => handleTopicChange(e.target.value)}
             className="w-full pl-10 pr-4 py-2 bg-slate-800 border border-slate-700 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-purple-500"
           />
         </div>
-      </div>
+        <button
+          type="submit"
+          className="flex items-center gap-1 px-3 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors"
+        >
+          <Search className="w-4 h-4" />
+          搜索
+        </button>
+      </form>
 
-      {loading ? (
-        <div className="flex items-center justify-center h-64 text-slate-400">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-purple-400 mr-3" />
-          加载中...
-        </div>
-      ) : (
-        <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden">
+      <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden">
+        <div className="overflow-x-auto">
           <table className="w-full">
             <thead className="bg-slate-900">
               <tr>
                 <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">客户端</th>
                 <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">主题</th>
                 <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">延时</th>
+                <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">计划发送时间</th>
                 <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">剩余时间</th>
                 <th className="px-4 py-3 text-center text-sm font-medium text-slate-400">操作</th>
               </tr>
             </thead>
-            <tbody>
-              <AnimatePresence>
-                {paginatedMessages.map((msg) => (
-                  <motion.tr
-                    key={msg.id}
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
+            <tbody className="divide-y divide-slate-700">
+              {!loading && messages.map((msg) => {
+                const remain = remainingSeconds(msg.scheduledTime, now);
+                return (
+                  <tr
+                    key={msg.timerId}
                     onClick={() => handleMessageClick(msg)}
-                    className="border-t border-slate-700 cursor-pointer transition-colors hover:bg-slate-700/50"
+                    className="cursor-pointer transition-colors hover:bg-slate-700/50"
                   >
-                    <td className="px-4 py-3 text-sm text-slate-300">{msg.clientId}</td>
-                    <td className="px-4 py-3 text-sm text-slate-300 font-mono">{msg.topic}</td>
-                    <td className="px-4 py-3 text-sm text-slate-400">{formatDuration(msg.delaySeconds)}</td>
-                    <td className="px-4 py-3 text-sm text-amber-400 font-medium">{getRemainingTime(msg.scheduledTime)}</td>
+                    <td className="px-4 py-3 text-sm text-slate-300 font-mono break-all">{msg.clientId}</td>
+                    <td className="px-4 py-3 text-sm text-slate-300 font-mono break-all">{msg.topic ?? '-'}</td>
+                    <td className="px-4 py-3 text-sm text-slate-400 whitespace-nowrap">{formatDuration(msg.delaySeconds)}</td>
+                    <td className="px-4 py-3 text-sm text-slate-400 whitespace-nowrap">{formatTime(msg.scheduledTime)}</td>
+                    <td className="px-4 py-3 text-sm whitespace-nowrap">
+                      {remain > 0 ? (
+                        <span className="text-amber-400 font-mono" title={formatTime(msg.scheduledTime)}>
+                          还剩 {remain} 秒
+                        </span>
+                      ) : (
+                        <span className="text-emerald-400">即将发送</span>
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-center">
                       <button
-                        onClick={(e) => { e.stopPropagation(); handleDelete(msg.id); }}
-                        className="p-2 text-slate-400 hover:text-red-400 transition-colors"
+                        onClick={(e) => { e.stopPropagation(); handleDelete(msg); }}
+                        disabled={isSuperuser !== true}
+                        className="p-2 text-slate-400 hover:text-red-400 transition-colors disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:text-slate-400"
+                        title={isSuperuser !== true ? '仅超级用户可删除' : '取消该条延时消息'}
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
                     </td>
-                  </motion.tr>
-                ))}
-              </AnimatePresence>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
-          {paginatedMessages.length === 0 && (
-            <div className="text-center py-12 text-slate-500">
-              <Clock className="w-12 h-12 mx-auto mb-3 opacity-50" />
-              <p>暂无延时消息</p>
-            </div>
-          )}
-
-          {totalPages > 1 && (
-            <div className="flex items-center justify-between px-4 py-3 border-t border-slate-700">
-              <span className="text-slate-400 text-sm">
-                共 {filteredMessages.length} 条，第 {currentPage}/{totalPages} 页
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setCurrentPage(prev => Math.max(1, prev - 1))}
-                  disabled={currentPage === 1}
-                  className="p-2 text-slate-400 hover:text-white hover:bg-slate-700 rounded-lg transition-colors disabled:opacity-50"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <button
-                  onClick={() => setCurrentPage(prev => Math.min(totalPages, prev + 1))}
-                  disabled={currentPage === totalPages}
-                  className="p-2 text-slate-400 hover:text-white hover:bg-slate-700 rounded-lg transition-colors disabled:opacity-50"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          )}
         </div>
-      )}
+
+        {loading && <div className="text-center py-12 text-slate-500">加载中...</div>}
+        {!loading && messages.length === 0 && (
+          <div className="text-center py-12 text-slate-500">
+            <Clock className="w-12 h-12 mx-auto mb-3 opacity-50" />
+            <p>{appliedClient || appliedTopic ? '暂无匹配的延时消息' : '暂无延时消息'}</p>
+          </div>
+        )}
+
+        <div className="flex items-center justify-between px-4 py-3 border-t border-slate-700">
+          <span className="text-slate-400 text-sm">共 {total} 条，第 {Math.max(1, page)}/{Math.max(1, totalPages)} 页</span>
+          <div className="flex items-center gap-3">
+            <select
+              value={pageSize}
+              onChange={(e) => changePageSize(Number(e.target.value))}
+              disabled={loading}
+              className="bg-slate-800 border border-slate-700 rounded-lg text-slate-300 text-sm px-2 py-1.5 focus:outline-none focus:border-purple-500"
+            >
+              {PAGE_SIZE_OPTIONS.map(size => <option key={size} value={size}>{size} 条/页</option>)}
+            </select>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => goPage(page - 1)}
+                disabled={loading || page <= 1}
+                className="p-2 text-slate-400 hover:text-white hover:bg-slate-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                title="上一页"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              {buildPageItems(Math.max(1, page), Math.max(1, totalPages)).map((item, idx) =>
+                typeof item === 'number' ? (
+                  <button
+                    key={`page-${item}`}
+                    onClick={() => goPage(item)}
+                    disabled={loading}
+                    className={`min-w-[32px] h-8 px-2 text-sm rounded-lg transition-colors disabled:cursor-not-allowed ${
+                      item === page ? 'bg-purple-600 text-white' : 'text-slate-300 hover:bg-slate-700'
+                    }`}
+                    title={`第 ${item} 页`}
+                  >
+                    {item}
+                  </button>
+                ) : (
+                  <span key={`ellipsis-${idx}`} className="px-1 text-slate-500 select-none">…</span>
+                )
+              )}
+              <button
+                onClick={() => goPage(page + 1)}
+                disabled={loading || page >= Math.max(1, totalPages)}
+                className="p-2 text-slate-400 hover:text-white hover:bg-slate-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                title="下一页"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
 
       <AnimatePresence>
         {showDetailDrawer && selectedMessage && (
@@ -248,12 +425,12 @@ export default function DelayedMessages() {
                   <div className="flex items-center gap-3">
                     <User className="w-4 h-4 text-slate-400" />
                     <span className="text-slate-400">客户端:</span>
-                    <span className="text-white font-medium">{selectedMessage.clientId}</span>
+                    <span className="text-white font-medium font-mono break-all">{selectedMessage.clientId}</span>
                   </div>
                   <div className="flex items-center gap-3">
                     <MessageSquare className="w-4 h-4 text-slate-400" />
                     <span className="text-slate-400">主题:</span>
-                    <span className="text-purple-400 font-mono">{selectedMessage.topic}</span>
+                    <span className="text-purple-400 font-mono break-all">{selectedMessage.topic ?? '-'}</span>
                   </div>
                   <div className="flex items-center gap-3">
                     <Tag className="w-4 h-4 text-slate-400" />
@@ -278,20 +455,32 @@ export default function DelayedMessages() {
                   <div className="flex items-center gap-3">
                     <Clock className="w-4 h-4 text-cyan-400" />
                     <span className="text-slate-400">剩余时间:</span>
-                    <span className="text-cyan-400 font-medium">{getRemainingTime(selectedMessage.scheduledTime)}</span>
+                    {(() => {
+                      const remain = remainingSeconds(selectedMessage.scheduledTime, now);
+                      return remain > 0 ? (
+                        <span className="text-cyan-400 font-mono">还剩 {remain} 秒</span>
+                      ) : (
+                        <span className="text-emerald-400">即将发送</span>
+                      );
+                    })()}
                   </div>
-                  <div className="flex items-center gap-3">
-                    <Hash className="w-4 h-4 text-slate-400" />
-                    <span className="text-slate-400">编码:</span>
-                    <span className="text-white">{selectedMessage.encoding}</span>
-                  </div>
-                  {selectedMessage.retain !== undefined && (
+                  {selectedMessage.ownerBrokerId && (
                     <div className="flex items-center gap-3">
-                      <FileText className="w-4 h-4 text-slate-400" />
-                      <span className="text-slate-400">保留标志:</span>
-                      <span className="text-white">{selectedMessage.retain ? '是' : '否'}</span>
+                      <Server className="w-4 h-4 text-slate-400" />
+                      <span className="text-slate-400">执行节点:</span>
+                      <span className="text-white font-mono text-sm break-all">{selectedMessage.ownerBrokerId}</span>
                     </div>
                   )}
+                  <div className="flex items-center gap-3">
+                    <Hash className="w-4 h-4 text-slate-400" />
+                    <span className="text-slate-400">任务 ID:</span>
+                    <span className="text-white font-mono text-sm break-all">{selectedMessage.timerId}</span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <FileText className="w-4 h-4 text-slate-400" />
+                    <span className="text-slate-400">保留标志:</span>
+                    <span className="text-white">{selectedMessage.retain ? '是' : '否'}</span>
+                  </div>
                   {selectedMessage.payloadFormatIndicator !== undefined && (
                     <div className="flex items-center gap-3">
                       <FileText className="w-4 h-4 text-slate-400" />
@@ -299,10 +488,10 @@ export default function DelayedMessages() {
                       <span className="text-white">{selectedMessage.payloadFormatIndicator ? '是' : '否'}</span>
                     </div>
                   )}
-                  {selectedMessage.messageExpiryInterval !== undefined && selectedMessage.messageExpiryInterval > 0 && (
+                  {selectedMessage.messageExpiryInterval != null && selectedMessage.messageExpiryInterval > 0 && (
                     <div className="flex items-center gap-3">
                       <Clock className="w-4 h-4 text-amber-400" />
-                      <span className="text-slate-400">消息过期时间:</span>
+                      <span className="text-slate-400">消息有效期:</span>
                       <span className="text-amber-400">{selectedMessage.messageExpiryInterval} 秒</span>
                     </div>
                   )}
@@ -317,7 +506,7 @@ export default function DelayedMessages() {
                     <div className="flex items-center gap-3">
                       <MessageSquare className="w-4 h-4 text-slate-400" />
                       <span className="text-slate-400">响应主题:</span>
-                      <span className="text-cyan-400 font-mono text-sm">{selectedMessage.responseTopic}</span>
+                      <span className="text-cyan-400 font-mono text-sm break-all">{selectedMessage.responseTopic}</span>
                     </div>
                   )}
                   {selectedMessage.correlationData && (
@@ -325,7 +514,7 @@ export default function DelayedMessages() {
                       <Hash className="w-4 h-4 text-slate-400" />
                       <span className="text-slate-400">关联数据:</span>
                       <div className="flex items-center gap-2">
-                        <span className="text-white font-mono text-sm">{selectedMessage.correlationData}</span>
+                        <span className="text-white font-mono text-sm break-all">{selectedMessage.correlationData}</span>
                         <button
                           onClick={() => copyToClipboard(selectedMessage.correlationData!, 'correlation')}
                           className="text-slate-500 hover:text-blue-400 transition-colors"
@@ -350,8 +539,8 @@ export default function DelayedMessages() {
                   )}
                   <div>
                     <span className="text-slate-400 text-sm mb-2 block">消息内容:</span>
-                    <pre className="bg-slate-900 rounded-lg p-4 text-sm text-slate-300 font-mono overflow-auto max-h-64">
-                      {selectedMessage.payload}
+                    <pre className="bg-slate-900 rounded-lg p-4 text-sm text-slate-300 font-mono overflow-auto max-h-64 whitespace-pre-wrap break-all">
+                      {formatPayload(selectedMessage.payload)}
                     </pre>
                   </div>
                 </div>
@@ -361,45 +550,39 @@ export default function DelayedMessages() {
         )}
       </AnimatePresence>
 
-      <AnimatePresence>
-        {showDeleteConfirm && (
+      {showDeleteConfirm && messageToDelete && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="bg-slate-800 rounded-xl border border-slate-700 w-full max-w-md p-6"
           >
-            <motion.div
-              initial={{ scale: 0.95 }}
-              animate={{ scale: 1 }}
-              exit={{ scale: 0.95 }}
-              className="bg-slate-800 rounded-xl border border-slate-700 w-full max-w-md p-6"
-            >
-              <div className="flex items-center gap-3 mb-4">
-                <div className="w-10 h-10 rounded-full bg-red-500/20 flex items-center justify-center">
-                  <Trash2 className="w-5 h-5 text-red-400" />
-                </div>
-                <h3 className="text-lg font-semibold text-white">确认删除</h3>
-              </div>
-              <p className="text-slate-300 mb-6">确定要删除这条延时消息吗？此操作不可恢复。</p>
-              <div className="flex justify-end gap-3">
-                <button
-                  onClick={() => { setShowDeleteConfirm(false); setMessageToDelete(null); }}
-                  className="px-4 py-2 text-slate-300 hover:text-white transition-colors"
-                >
-                  取消
-                </button>
-                <button
-                  onClick={confirmDelete}
-                  className="px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-lg transition-colors"
-                >
-                  删除
-                </button>
-              </div>
-            </motion.div>
+            <div className="flex items-center gap-3 mb-4">
+              <AlertCircle className="w-6 h-6 text-red-400" />
+              <h3 className="text-lg font-semibold text-white">确认删除</h3>
+            </div>
+            <p className="text-slate-300 mb-2">确定要取消这条延时消息吗？取消后该消息将不会被投递，此操作不可恢复。</p>
+            <p className="text-purple-400 font-mono text-sm break-all mb-1">客户端：{messageToDelete.clientId}</p>
+            <p className="text-purple-400 font-mono text-sm break-all mb-6">主题：{messageToDelete.topic ?? '-'}</p>
+            <div className="flex justify-end gap-3">
+              <button
+                onClick={() => { setShowDeleteConfirm(false); setMessageToDelete(null); }}
+                disabled={deleting}
+                className="px-4 py-2 text-slate-300 hover:text-white transition-colors disabled:opacity-50"
+              >
+                取消
+              </button>
+              <button
+                onClick={confirmDelete}
+                disabled={deleting}
+                className="px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-lg transition-colors disabled:opacity-50"
+              >
+                {deleting ? '删除中...' : '删除'}
+              </button>
+            </div>
           </motion.div>
-        )}
-      </AnimatePresence>
+        </div>
+      )}
     </div>
   );
 }

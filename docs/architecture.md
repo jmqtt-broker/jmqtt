@@ -350,7 +350,7 @@ while (true) {
 ### 7.1 设计
 
 - **底层**：Netty `HashedWheelTimer`（tick=150ms, wheelSize=512，线程用 Virtual Thread）
-- **持久化**：Ignite 缓存 `jmqtt-schedule-task`（REPLICATED / cold / TRANSACTIONAL），由 `LocalDBScheduleTaskStorage` 读写，key=timerId
+- **持久化**：Ignite 缓存 `jmqtt-schedule-task`（PARTITIONED / cold / backups=1 / TRANSACTIONAL），由 `LocalDBScheduleTaskStorage` 读写，key=timerId
 - **单一 owner 执行**（集群核心）：`ScheduleTask.ownerBrokerId` 标记唯一执行节点（=创建节点 consistentId）。
   - `create()` 绑定 owner 为本节点，本地注册时间轮；
   - `reload()` 只调度 `owner==self` 的任务，孤儿任务（owner 为空或已离线）用 `cache.invoke` CAS 抢占，只有一个节点抢到；
@@ -456,7 +456,7 @@ class ScheduleTask {
 }
 ```
 
-存放于 Ignite 缓存 `jmqtt-schedule-task`（REPLICATED / cold / TRANSACTIONAL），集群内所有节点共享。必须保持 POJO（不能用 record），否则 Ignite BinaryMarshaller 无法反序列化 final 字段。历史 DDL `sql/jmqtt_local.sql` 中的 `schedule_task` 表仅作参考，运行时不再使用。
+存放于 Ignite 缓存 `jmqtt-schedule-task`（PARTITIONED / cold / backups=1 / TRANSACTIONAL），集群内所有节点共享。必须保持 POJO（不能用 record），否则 Ignite BinaryMarshaller 无法反序列化 final 字段。历史 DDL `sql/jmqtt_local.sql` 中的 `schedule_task` 表仅作参考，运行时不再使用。
 
 ---
 
@@ -482,8 +482,8 @@ JMQTT 集群基于 Apache Ignite 2.18 嵌入式节点实现。每个 Broker 进�
 │                           │                     │                           │
 │  ┌───────────────────────────────────────┐     │  ┌───────────────────────────────────────┐
 │  │        IgniteCache（8+ 张）             │◄────┼──┤        IgniteCache（8+ 张）             │
-│  │  jmqtt-session          REPLICATED     │     │  │  jmqtt-session          REPLICATED     │
-│  │  jmqtt-subscription     REPLICATED     │     │  │  jmqtt-subscription     REPLICATED     │
+│  │  jmqtt-session          PARTITIONED    │     │  │  jmqtt-session          PARTITIONED    │
+│  │  jmqtt-subscription     PARTITIONED    │     │  │  jmqtt-subscription     PARTITIONED    │
 │  │  jmqtt-subscription-index             │     │  │  jmqtt-subscription-index             │
 │  │  jmqtt-subscription-broker-index      │     │  │  jmqtt-subscription-broker-index      │
 │  │  jmqtt-retain / will / offline-msg    │     │  │  jmqtt-retain / will / offline-msg    │
@@ -494,7 +494,7 @@ JMQTT 集群基于 Apache Ignite 2.18 嵌入式节点实现。每个 Broker 进�
 ```
 
 **三条同步路径**：
-1. **会话**：`sessionCache`（REPLICATED）put 即跨节点同步，`getSession` 本地 miss 时查 Ignite。
+1. **会话**：`sessionCache`（PARTITIONED + backups=1）按 clientId 主键路由到主分区节点，备份 1 份；`ScanQuery` 跨分区遍历全量供控制台列表/节点离开清理使用。
 2. **订阅**：写 `subscriptionCache` 触发 ContinuousQuery → 远端 localListener 更新本地订阅树；后启动节点启动时全量装载。
 3. **跨节点消息**：`ignite.message()` 在 topic 上广播/单播 `ClusterMessage`，目标节点 handler 分发。
 
@@ -589,11 +589,11 @@ subQueryCursor = subscriptionCache.query(q);
 
 | 缓存 | 模式 | region | rebalance |
 |------|------|--------|-----------|
-| `jmqtt-subscription` | REPLICATED | jmqtt-cold（可配 non-persistent） | SYNC |
-| `jmqtt-subscription-index` | REPLICATED | jmqtt-cold | SYNC |
-| `jmqtt-subscription-broker-index` | REPLICATED | jmqtt-cold | SYNC |
+| `jmqtt-subscription` | PARTITIONED / backups=1 | jmqtt-warm | SYNC |
+| `jmqtt-subscription-index` | PARTITIONED / backups=1 | jmqtt-warm | SYNC |
+| `jmqtt-subscription-broker-index` | PARTITIONED / backups=1 | jmqtt-warm | SYNC |
 
-> ⚠️ **订阅不能放持久化区**：原生持久化下 REPLICATED 缓存启动时优先从节点本地磁盘恢复旧分区，后启动节点会扫到 stale 订阅而非在线节点真实数据，导致路由错乱。订阅属会话级瞬态数据，应放非持久化区，靠 rebalance 从在线节点同步。当前 0.0.2 分支配置仍是 cold 区，迁移时应改为非持久化区。
+> 历史踩坑：早期 REPLICATED + 持久化区时，后启动节点优先从本地磁盘恢复 stale 分区，导致扫不到在线订阅。改为 PARTITIONED + backups=1 后，订阅树装载走 `ScanQuery` 跨分区遍历全量，CQ 为集群级订阅且 `remoteFilter` 用序列化 brokerId 快照过滤，均不依赖本地全量副本；保留 SYNC rebalance 让本节点负责的分区在启动期就位。切换缓存模式需清理旧持久化数据目录。
 
 三张缓存的关系：
 - `jmqtt-subscription`：key=`clientId:topic`，value=Subscription（主数据）
@@ -622,7 +622,7 @@ reassignTasksOfNode(brokerId):
 
 `findNode(brokerId)` 每次从当前拓扑 `CLUSTER.cluster().nodes()` 按 `consistentId` 实时匹配，不用 `memberMap` 缓存——避免启停/事件乱序时拿到已失效的旧节点对象。
 
-**定时任务集群化**：`jmqtt-schedule-task` 是 REPLICATED 缓存但**只有一个 owner 节点执行**（`ownerBrokerId`），避免原"存储分布式、调度本地"导致的 N 节点重复执行。关键机制：
+**定时任务集群化**：`jmqtt-schedule-task` 是 PARTITIONED + backups=1 缓存，且**只有一个 owner 节点执行**（`ownerBrokerId`），避免原"存储分布式、调度本地"导致的 N 节点重复执行，也避免 REPLICATED 让 data 中的完整 Message JSON 随节点数线性膨胀。关键机制：
 - `reload()` 只调度 owner==self 的任务；孤儿任务（owner 为空/离线）CAS 抢占。
 - scheduleTaskCache 注册 ContinuousQuery：CREATED/UPDATED 且 owner==self → `scheduleIfOwned`；REMOVED → 所有节点 `cancelLocal`（跨节点取消）。CQ localListener 内只做本地内存操作，不写缓存（防循环触发）。
 - owner 宕机的任务重分配见上文 `reassignTasksOfNode()`。
@@ -693,20 +693,20 @@ if (baselineIds != onlineIds) CLUSTER.cluster().setBaselineTopology(onlineNodes)
 
 **getSession 查询优先级**：本地 `sessionCache` → Ignite `jmqtt-session` → `NEVER_CONNECTED` 默认值（查到后回填本地 cache）。
 
-**写入流程**：`LocalSessionStore.storeSession()` = 本地 `sessionCache.put()` + `JmqttCluster.putSession()`（→ Ignite REPLICATED，自动同步所有节点）。无 H2 二次落盘。
+**写入流程**：`LocalSessionStore.storeSession()` = 本地 `sessionCache.put()` + `JmqttCluster.putSession()`（→ Ignite PARTITIONED，backups=1，按主键写主分区与备份）。无 H2 二次落盘。
 
 ### 9.2 数据存储策略
 
 | 数据 | 本地内存缓存 | Ignite 缓存 | 模式 / region | 创建时机 | 清理时机 |
 |------|------------|------------|--------------|----------|----------|
-| 会话状态 | sessionCache | `jmqtt-session` | REPLICATED / hot | CONNECT | DISCONNECT / Session Expiry / 节点离开 |
-| 订阅关系 | 订阅树 matcher | `jmqtt-subscription` | REPLICATED / cold + SYNC | SUBSCRIBE | UNSUBSCRIBE / cleanStart / 节点离开 |
-| 订阅正向索引 | ❌ | `jmqtt-subscription-index` | REPLICATED / cold | putSubscription 双写 | removeSubscription / clearSubscriptionsOfClient |
-| 订阅反向索引 | ❌ | `jmqtt-subscription-broker-index` | REPLICATED / cold | putSubscription 双写 | 节点离开清理 |
+| 会话状态 | sessionCache | `jmqtt-session` | PARTITIONED / hot / backups=1 | CONNECT | DISCONNECT / Session Expiry / 节点离开 |
+| 订阅关系 | 订阅树 matcher | `jmqtt-subscription` | PARTITIONED / warm / backups=1 + SYNC | SUBSCRIBE | UNSUBSCRIBE / cleanStart / 节点离开 |
+| 订阅正向索引 | ❌ | `jmqtt-subscription-index` | PARTITIONED / warm / backups=1 + SYNC | putSubscription 双写 | removeSubscription / clearSubscriptionsOfClient |
+| 订阅反向索引 | ❌ | `jmqtt-subscription-broker-index` | PARTITIONED / warm / backups=1 + SYNC | putSubscription 双写 | 节点离开清理 |
 | 保留消息 | ❌ | `jmqtt-retain` | PARTITIONED / cold / backups=1 | PUBLISH retain=1 | 同 topic 覆盖 / 遗嘱触发 |
 | 遗嘱消息 | ❌ | `jmqtt-will` | PARTITIONED / cold / backups=1 | CONNECT 时 | DISCONNECT / 遗嘱触发 |
 | 离线消息 | ❌ | `jmqtt-offline-msg` | PARTITIONED / cold / backups=1 | PUBLISH 时对方离线 | 客户端重连上线 |
-| 定时任务 | timeouts Map（仅 owner 节点） | `jmqtt-schedule-task` | REPLICATED / cold / TRANSACTIONAL | TimerUtil.add（绑定 owner） | cancel / 执行完成 / owner 宕机重分配 |
+| 定时任务 | timeouts Map（仅 owner 节点） | `jmqtt-schedule-task` | PARTITIONED / cold / backups=1 / TRANSACTIONAL | TimerUtil.add（绑定 owner） | cancel / 执行完成 / owner 宕机重分配 |
 | SCRAM 用户 | ❌ | `jmqtt-user` | REPLICATED / warm | Web 用户管理 / seed | deleteUser |
 | 全局配置 | ❌ | `jmqtt-global-broker-config` | REPLICATED / warm | 启动 seed | — |
 | QoS 1/2 过程消息 | inbound/outbound/secCache | ❌ | ❌ | PUBLISH 发出/收到 | ACK 收到 |
