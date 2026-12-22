@@ -274,3 +274,62 @@ export async function getSubscriptionTreeChildren(path?: string): Promise<TopicN
   const qs = path ? '?path=' + encodeURIComponent(path) : '';
   return request<TopicNode[]>('/subscriptions/tree/children' + qs);
 }
+
+/** 启动期只读配置（需修改 jmqtt.yml 并重启） */
+export interface BrokerStartupConfig {
+  builtinUser: string;
+  builtinPasswordConfigured: boolean;
+  scramIterations: number;
+  scramSaltLength: number;
+  scramMaxAttempts: number;
+  regions: {
+    name: string;
+    maxSizeMb: number;
+    persistenceEnabled: boolean;
+    evictionMode: string;
+    walMode: string;
+  }[];
+}
+
+/** MQTT Broker 在线生效配置（与后端 BrokerConfigVO 对齐） */
+export interface BrokerConfigVO {
+  anonymous: boolean;
+  maximumQos: number;
+  /** 最大报文大小（字节） */
+  maximumPacketSize: number;
+  receiveMaximum: number;
+  topicAliasMaximum: number;
+  enableDownTopicAlias: boolean;
+  /** 会话过期间隔（秒） */
+  defaultSessionTimeout: number;
+  useServerKeepalive: boolean;
+  defaultKeepalive: number;
+  connectConcurrency: number;
+  clientIdPrefix: string;
+  maxOfflineMsgNum: number;
+  wildcardSubscriptionAvailable: boolean;
+  subscriptionIdentifierAvailable: boolean;
+  sharedSubscriptionAvailable: boolean;
+  retainAvailable: boolean;
+  enableDelayPub: boolean;
+  maxDelayPubConcurrency: number;
+  scramSupportedMechanisms: string[];
+  scramAuthTimeoutSec: number;
+  startupConfig: BrokerStartupConfig;
+}
+
+/** 仅提交变更字段，null/undefined 表示不修改 */
+export type BrokerConfigForm = Partial<Omit<BrokerConfigVO, 'startupConfig'>>;
+
+/** 获取当前集群生效的 MQTT 配置（所有登录用户可查看） */
+export async function getBrokerConfig(): Promise<BrokerConfigVO> {
+  return request<BrokerConfigVO>('/broker-config');
+}
+
+/** 更新 MQTT 配置并同步到集群全部节点（仅超级用户） */
+export async function updateBrokerConfig(payload: BrokerConfigForm): Promise<BrokerConfigVO> {
+  return request<BrokerConfigVO>('/broker-config', {
+    method: 'PUT',
+    body: JSON.stringify(payload)
+  });
+}

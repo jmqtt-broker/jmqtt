@@ -9,6 +9,8 @@ import org.apache.ignite.cache.query.ContinuousQuery;
 import org.apache.ignite.cache.query.QueryCursor;
 import org.apache.ignite.cache.query.ScanQuery;
 import org.apache.ignite.configuration.CacheConfiguration;
+import com.jmqtt.core.cluster.JmqttCluster;
+import com.jmqtt.core.mqtt.JmqttContext;
 
 import javax.cache.event.CacheEntryEvent;
 import javax.cache.event.CacheEntryUpdatedListener;
@@ -16,11 +18,22 @@ import javax.cache.event.CacheEntryUpdatedListener;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
 public class ConfigSync {
 
     private static final String GLOBAL_CONFIG_CACHE = "jmqtt-global-broker-config";
+
+    /** 全局配置变更广播 topic：CQ 之外再走一条 Ignite Messaging 通道，保证远端节点可靠收到 */
+    private static final String CONFIG_CHANGE_TOPIC = "jmqtt-global-config-changes";
+
+    /** 按节点持有 CQ 游标引用，防止被 GC 释放导致全局配置监听失效 */
+    private static final Map<String, QueryCursor<javax.cache.Cache.Entry<String, Object>>> configQueryCursors =
+            new ConcurrentHashMap<>();
+
+    /** 按节点去重 Messaging 监听器，避免重复注册 */
+    private static final Set<String> messageListenerNodes = ConcurrentHashMap.newKeySet();
 
     public static void syncGlobalConfig(JmqttConfig localConfig) {
         var ignite = com.jmqtt.core.cluster.JmqttCluster.getCluster();
@@ -45,13 +58,35 @@ public class ConfigSync {
         }
 
         registerListener(configCache, localConfig);
+        registerMessageListener(ignite, localConfig);
+    }
+
+    /**
+     * 从全局配置缓存重新对齐本地 JmqttConfig。
+     * 供控制台读取配置前调用，保证即使某节点 CQ / Messaging 出现短暂异常，页面也展示集群真相源。
+     */
+    public static void refreshLocalConfig() {
+        var ignite = JmqttCluster.getCluster();
+        if (ignite == null) {
+            return;
+        }
+        JmqttConfig config = JmqttContext.getJmqttConfig();
+        if (config == null) {
+            return;
+        }
+        try {
+            IgniteCache<String, Object> configCache = ignite.getOrCreateCache(configCacheConfig());
+            applyCacheToConfig(configCache, config);
+        } catch (Exception e) {
+            log.warn("[ConfigSync] refresh local config from cache failed", e);
+        }
     }
 
     private static CacheConfiguration<String, Object> configCacheConfig() {
         CacheConfiguration<String, Object> c = new CacheConfiguration<>(GLOBAL_CONFIG_CACHE);
         c.setCacheMode(CacheMode.REPLICATED);
         c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
-        c.setDataRegionName("jmqtt-warm");
+        c.setDataRegionName("jmqtt-cold");
         return c;
     }
 
@@ -173,14 +208,127 @@ public class ConfigSync {
                 handleChange(event.getKey(), event.getValue(), config);
             }
         });
-        configCache.query(query);
-        log.debug("Global config ContinuousQuery listener registered.");
+        String nodeKey = nodeKey();
+        try {
+            configQueryCursors.put(nodeKey, configCache.query(query));
+            log.info("[ConfigSync] CQ listener registered on node={}", nodeKey);
+        } catch (Exception e) {
+            log.warn("[ConfigSync] register global config listener failed", e);
+        }
+    }
+
+    /** 注册 Ignite Messaging 广播监听：与 ClusterMessageDispatcher 同款通道，跨节点可靠送达 */
+    private static void registerMessageListener(org.apache.ignite.Ignite ignite, JmqttConfig config) {
+        String nodeKey = String.valueOf(ignite.cluster().localNode().consistentId());
+        if (!messageListenerNodes.add(nodeKey)) {
+            return;
+        }
+        try {
+            ignite.message().localListen(CONFIG_CHANGE_TOPIC, (node, msg) -> {
+                if (msg instanceof Map<?, ?> updates) {
+                    int applied = 0;
+                    for (Map.Entry<?, ?> e : updates.entrySet()) {
+                        if (e.getKey() instanceof String key) {
+                            try {
+                                if (setPath(config, key, e.getValue())) {
+                                    applied++;
+                                }
+                            } catch (Exception ex) {
+                                log.warn("[ConfigSync] Failed to apply messaging change {}: {}", key, ex.getMessage());
+                            }
+                        }
+                    }
+                    if (applied > 0) {
+                        log.info("[ConfigSync] Applied {} config entries via messaging on node={}",
+                                applied, nodeKey);
+                    }
+                }
+                return true;
+            });
+            log.info("[ConfigSync] Messaging listener registered on node={}", nodeKey);
+        } catch (Exception e) {
+            messageListenerNodes.remove(nodeKey);
+            log.warn("[ConfigSync] register messaging listener failed", e);
+        }
+    }
+
+    private static String nodeKey() {
+        try {
+            var ignite = JmqttCluster.getCluster();
+            return ignite == null ? "unknown" : String.valueOf(ignite.cluster().localNode().consistentId());
+        } catch (Exception e) {
+            return "unknown";
+        }
+    }
+
+    /**
+     * 更新集群全局配置：写入 jmqtt-global-broker-config 供 CQ 同步到全部节点，
+     * 同时立即应用本地 JmqttConfig，消除 CQ 异步投递窗口。
+     *
+     * @param updates key 为配置路径（如 broker.maximumQos），value 为新值
+     */
+    public static void updateGlobalConfig(Map<String, Object> updates) {
+        if (updates == null || updates.isEmpty()) {
+            return;
+        }
+        var ignite = JmqttCluster.getCluster();
+        if (ignite == null) {
+            throw new IllegalStateException("集群未启动，无法更新全局配置");
+        }
+        IgniteCache<String, Object> configCache;
+        try {
+            configCache = ignite.getOrCreateCache(configCacheConfig());
+        } catch (Exception e) {
+            throw new IllegalStateException("获取全局配置缓存失败", e);
+        }
+        JmqttConfig config = JmqttContext.getJmqttConfig();
+        if (config == null) {
+            throw new IllegalStateException("本地配置未初始化");
+        }
+        for (Map.Entry<String, Object> e : updates.entrySet()) {
+            String key = e.getKey();
+            if (!isConfigPath(config, key)) {
+                throw new IllegalArgumentException("未知配置项: " + key);
+            }
+            try {
+                configCache.put(key, e.getValue());
+                setPath(config, key, e.getValue());
+            } catch (Exception ex) {
+                throw new IllegalStateException("更新全局配置失败: " + key, ex);
+            }
+            log.info("[ConfigSync] Updated global config: {} = {}", key, e.getValue());
+        }
+        // CQ 之外再走 Ignite Messaging 广播：同 ClusterMessageDispatcher 的可靠通道，
+        // 避免个别节点 CQ 事件丢失导致配置只在写入节点生效。
+        try {
+            ignite.message(ignite.cluster().forRemotes()).send(CONFIG_CHANGE_TOPIC, new LinkedHashMap<>(updates));
+            log.info("[ConfigSync] Broadcast {} config changes to remote nodes", updates.size());
+        } catch (Exception e) {
+            log.warn("[ConfigSync] Broadcast global config changes failed, fallback to CQ", e);
+        }
+    }
+
+    /** 校验配置路径存在且不属于 @LocalConfig 标记的节点级本地配置 */
+    static boolean isConfigPath(Object root, String path) {
+        if (path == null || path.isEmpty()) {
+            return false;
+        }
+        String[] parts = path.split("\\.");
+        Object current = root;
+        for (int i = 0; i < parts.length - 1; i++) {
+            current = getField(current, parts[i]);
+            if (current == null || current.getClass().isAnnotationPresent(LocalConfig.class)) {
+                return false;
+            }
+        }
+        Field f = findField(current.getClass(), parts[parts.length - 1]);
+        return f != null && !Modifier.isStatic(f.getModifiers());
     }
 
     private static void handleChange(String key, Object value, JmqttConfig config) {
         try {
             if (setPath(config, key, value)) {
-                log.info("[ConfigSync] Applied change: {} = {}", key, value);
+                log.info("[ConfigSync] Applied change via CQ: {} = {} on node={}", key, value, nodeKey());
             }
         } catch (Exception e) {
             log.warn("[ConfigSync] Failed to apply change {}: {}", key, e.getMessage());

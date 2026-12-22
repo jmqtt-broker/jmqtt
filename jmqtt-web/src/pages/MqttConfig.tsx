@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Radio,
@@ -14,22 +14,16 @@ import {
   Lock,
   Filter,
   Send,
-  Play
+  Play,
+  RefreshCw
 } from 'lucide-react';
-
-interface MqttConfig {
-  maxQoS: number;
-  maxPacketSize: number;
-  maxNonQoS0Messages: number;
-  maxTopicAlias: number;
-  maxClientIdLength: number;
-  maxTopicLevels: number;
-  wildcardSubscription: boolean;
-  sharedSubscription: boolean;
-  retainedMessages: boolean;
-  offlineMessages: boolean;
-  sessionExpiryInterval: number;
-}
+import {
+  getBrokerConfig,
+  updateBrokerConfig,
+  getMe,
+  type BrokerConfigVO,
+  type BrokerConfigForm
+} from '../api';
 
 interface WebhookConfig {
   enabled: boolean;
@@ -43,20 +37,6 @@ interface Webhooks {
   subscribeAuth: WebhookConfig;
   publishAuth: WebhookConfig;
 }
-
-const defaultConfig: MqttConfig = {
-  maxQoS: 2,
-  maxPacketSize: 20,
-  maxNonQoS0Messages: 65535,
-  maxTopicAlias: 65535,
-  maxClientIdLength: 300,
-  maxTopicLevels: 20,
-  wildcardSubscription: true,
-  sharedSubscription: true,
-  retainedMessages: true,
-  offlineMessages: true,
-  sessionExpiryInterval: 2
-};
 
 const defaultWebhooks: Webhooks = {
   clientAuth: {
@@ -86,6 +66,13 @@ const qosOptions = [
   { value: 1, label: 'QoS 1 - 至少一次', description: '消息可能重复' },
   { value: 2, label: 'QoS 2 - 恰好一次', description: '消息保证送达' }
 ];
+
+const MB = 1024 * 1024;
+const HOUR = 3600;
+const SCRAM_MECHANISMS = ['SCRAM-SHA-1', 'SCRAM-SHA-256', 'SCRAM-SHA-512'];
+
+const inputClass =
+  'w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500 disabled:opacity-50 disabled:cursor-not-allowed';
 
 const ConfigSection: React.FC<{
   title: string;
@@ -131,8 +118,9 @@ const ToggleItem: React.FC<{
   label: string;
   description?: string;
   checked: boolean;
+  disabled?: boolean;
   onChange: (checked: boolean) => void;
-}> = ({ label, description, checked, onChange }) => (
+}> = ({ label, description, checked, disabled, onChange }) => (
   <div className="flex items-center justify-between gap-4">
     <div className="flex-1">
       <label className="text-slate-200 font-medium">{label}</label>
@@ -141,8 +129,10 @@ const ToggleItem: React.FC<{
       )}
     </div>
     <button
+      type="button"
+      disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+      className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
         checked ? 'bg-blue-500' : 'bg-slate-600'
       }`}
     >
@@ -156,28 +146,91 @@ const ToggleItem: React.FC<{
 );
 
 export default function MqttConfig() {
-  const [config, setConfig] = useState<MqttConfig>(defaultConfig);
+  const [config, setConfig] = useState<BrokerConfigVO | null>(null);
+  const [form, setForm] = useState<BrokerConfigVO | null>(null);
   const [webhooks, setWebhooks] = useState<Webhooks>(defaultWebhooks);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [isSuperuser, setIsSuperuser] = useState<boolean | null>(null);
   const [activeTab, setActiveTab] = useState<'mqtt' | 'webhook'>('mqtt');
   const [testResult, setTestResult] = useState<{hook: string; success: boolean; message: string} | null>(null);
 
+  const loadConfig = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const data = await getBrokerConfig();
+      setConfig(data);
+      setForm(data);
+    } catch (e: any) {
+      setLoadError(e?.message || '加载 MQTT 配置失败');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadConfig();
+    getMe().then(me => setIsSuperuser(!!me.superuser)).catch(() => {});
+  }, [loadConfig]);
+
+  const readonly = isSuperuser !== true;
+
+  const updateConfig = <K extends keyof BrokerConfigVO>(key: K, value: BrokerConfigVO[K]) => {
+    setForm(prev => (prev ? { ...prev, [key]: value } : prev));
+  };
+
   const handleSave = async () => {
+    if (!form || !config || readonly) return;
+    const diff: BrokerConfigForm = {};
+    (Object.keys(form) as (keyof BrokerConfigVO)[]).forEach(key => {
+      if (key === 'startupConfig') return;
+      const cur = form[key];
+      const base = config[key];
+      const changed = Array.isArray(cur) || Array.isArray(base)
+        ? JSON.stringify(cur) !== JSON.stringify(base)
+        : cur !== base;
+      if (changed) {
+        (diff as Record<string, unknown>)[key] = cur;
+      }
+    });
+    if (Object.keys(diff).length === 0) {
+      setSaved(true);
+      setTimeout(() => setSaved(false), 3000);
+      return;
+    }
     setSaving(true);
-    await new Promise(resolve => setTimeout(resolve, 500));
-    setSaving(false);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 3000);
+    setSaveError(null);
+    try {
+      const updated = await updateBrokerConfig(diff);
+      setConfig(updated);
+      setForm(updated);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 3000);
+    } catch (e: any) {
+      setSaveError(e?.message || '保存 MQTT 配置失败');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleReset = () => {
-    setConfig(defaultConfig);
-    setWebhooks(defaultWebhooks);
+    setForm(config);
+    setSaveError(null);
   };
 
-  const updateConfig = (key: keyof MqttConfig, value: any) => {
-    setConfig(prev => ({ ...prev, [key]: value }));
+  const toggleMechanism = (mechanism: string) => {
+    if (!form || readonly) return;
+    const current = form.scramSupportedMechanisms;
+    const next = current.includes(mechanism)
+      ? current.filter(m => m !== mechanism)
+      : [...current, mechanism];
+    if (next.length > 0) {
+      updateConfig('scramSupportedMechanisms', next);
+    }
   };
 
   const updateWebhook = (key: keyof Webhooks, field: keyof WebhookConfig, value: any) => {
@@ -259,37 +312,58 @@ export default function MqttConfig() {
             <Radio className="w-7 h-7 text-blue-400" />
             MQTT 配置
           </h1>
-          <p className="text-slate-400 mt-1">配置 MQTT Broker 运行参数和 Webhook</p>
+          <p className="text-slate-400 mt-1">配置 MQTT Broker 运行参数与 Webhook</p>
         </div>
-        <div className="flex items-center gap-3">
-          {saved && (
-            <motion.div
-              initial={{ opacity: 0, x: 20 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: 20 }}
-              className="flex items-center gap-2 text-emerald-400"
+        {activeTab === 'mqtt' && (
+          <div className="flex items-center gap-3">
+            {saved && (
+              <motion.div
+                initial={{ opacity: 0, x: 20 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: 20 }}
+                className="flex items-center gap-2 text-emerald-400"
+              >
+                <CheckCircle2 className="w-5 h-5" />
+                <span className="text-sm">保存成功</span>
+              </motion.div>
+            )}
+            <button
+              type="button"
+              onClick={loadConfig}
+              title="重新加载集群当前配置"
+              className="flex items-center gap-2 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg transition-colors"
             >
-              <CheckCircle2 className="w-5 h-5" />
-              <span className="text-sm">保存成功</span>
-            </motion.div>
-          )}
-          <button
-            onClick={handleReset}
-            className="flex items-center gap-2 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg transition-colors"
-          >
-            <RotateCcw className="w-4 h-4" />
-            重置
-          </button>
-          <button
-            onClick={handleSave}
-            disabled={saving}
-            className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors disabled:opacity-50"
-          >
-            <Save className="w-4 h-4" />
-            {saving ? '保存中...' : '保存配置'}
-          </button>
-        </div>
+              <RefreshCw className="w-4 h-4" />
+              刷新
+            </button>
+            <button
+              type="button"
+              onClick={handleReset}
+              disabled={readonly || !form}
+              className="flex items-center gap-2 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <RotateCcw className="w-4 h-4" />
+              重置
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={readonly || saving || !form}
+              className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <Save className="w-4 h-4" />
+              {saving ? '保存中...' : '保存配置'}
+            </button>
+          </div>
+        )}
       </div>
+
+      {(isSuperuser === false) && activeTab === 'mqtt' && (
+        <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-sm flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          当前账户为只读权限，仅超级用户可修改 MQTT 配置。
+        </div>
+      )}
 
       <div className="flex gap-2 border-b border-slate-700">
         <button
@@ -334,147 +408,330 @@ export default function MqttConfig() {
       )}
 
       {activeTab === 'mqtt' ? (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <ConfigSection title="消息配置" icon={MessageSquare}>
-            <ConfigItem label="最大 QoS" description="允许的最大服务质量等级">
-              <select
-                value={config.maxQoS}
-                onChange={(e) => updateConfig('maxQoS', parseInt(e.target.value))}
-                className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
-              >
-                {qosOptions.map(option => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </ConfigItem>
+        loadError ? (
+          <div className="p-4 rounded-lg bg-red-500/20 text-red-400 flex items-center gap-3">
+            <AlertCircle className="w-5 h-5" />
+            <span>{loadError}</span>
+            <button onClick={loadConfig} className="ml-auto underline text-sm">重试</button>
+          </div>
+        ) : loading || !form ? (
+          <div className="text-slate-400 text-sm py-10 text-center">正在加载 MQTT 配置...</div>
+        ) : (
+          <div className="space-y-6">
+            {saveError && (
+              <div className="p-3 rounded-lg bg-red-500/20 text-red-400 text-sm flex items-center gap-2">
+                <AlertCircle className="w-4 h-4" />
+                {saveError}
+              </div>
+            )}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <ConfigSection title="消息配置" icon={MessageSquare}>
+                <ConfigItem label="最大 QoS" description="允许的最大服务质量等级">
+                  <select
+                    value={form.maximumQos}
+                    disabled={readonly}
+                    onChange={(e) => updateConfig('maximumQos', parseInt(e.target.value, 10))}
+                    className={inputClass}
+                  >
+                    {qosOptions.map(option => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </ConfigItem>
 
-            <ConfigItem label="最大报文大小" description="允许的最大 MQTT 报文大小">
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  value={config.maxPacketSize}
-                  onChange={(e) => updateConfig('maxPacketSize', parseInt(e.target.value) || 0)}
-                  className="flex-1 px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                  min={1}
-                  max={256}
+                <ConfigItem label="最大报文大小" description="允许的最大 MQTT 报文大小（1 ~ 256 MB）">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      value={Math.round(form.maximumPacketSize / MB)}
+                      disabled={readonly}
+                      onChange={(e) => updateConfig('maximumPacketSize', (parseInt(e.target.value, 10) || 0) * MB)}
+                      className={inputClass}
+                      min={1}
+                      max={256}
+                    />
+                    <span className="text-slate-400 text-sm">MB</span>
+                  </div>
+                </ConfigItem>
+
+                <ConfigItem label="非 QoS 0 最大消息数" description="服务端可同时处理的非 QoS 0 消息上限（Receive Maximum）">
+                  <input
+                    type="number"
+                    value={form.receiveMaximum}
+                    disabled={readonly}
+                    onChange={(e) => updateConfig('receiveMaximum', parseInt(e.target.value, 10) || 0)}
+                    className={inputClass}
+                    min={1}
+                    max={65535}
+                  />
+                </ConfigItem>
+
+                <ConfigItem label="主题别名最大值" description="每个连接允许的最大主题别名数">
+                  <input
+                    type="number"
+                    value={form.topicAliasMaximum}
+                    disabled={readonly}
+                    onChange={(e) => updateConfig('topicAliasMaximum', parseInt(e.target.value, 10) || 0)}
+                    className={inputClass}
+                    min={0}
+                    max={65535}
+                  />
+                </ConfigItem>
+
+                <ConfigItem label="延迟发布最大并发数" description="同时排队的延迟发布任务上限，超过直接丢弃">
+                  <input
+                    type="number"
+                    value={form.maxDelayPubConcurrency}
+                    disabled={readonly}
+                    onChange={(e) => updateConfig('maxDelayPubConcurrency', parseInt(e.target.value, 10) || 0)}
+                    className={inputClass}
+                    min={1}
+                    max={65535}
+                  />
+                </ConfigItem>
+
+                <ToggleItem
+                  label="启用延迟发布"
+                  description="支持 $delayed/{seconds}/{topic} 延迟投递"
+                  checked={form.enableDelayPub}
+                  disabled={readonly}
+                  onChange={(checked) => updateConfig('enableDelayPub', checked)}
                 />
-                <span className="text-slate-400 text-sm">MB</span>
-              </div>
-            </ConfigItem>
 
-            <ConfigItem label="非 QoS 0 最大消息数" description="非 QoS 0 会话的最大消息数">
-              <input
-                type="number"
-                value={config.maxNonQoS0Messages}
-                onChange={(e) => updateConfig('maxNonQoS0Messages', parseInt(e.target.value) || 0)}
-                className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                min={1}
-              />
-            </ConfigItem>
+                <ConfigItem label="单客户端最大离线消息数" description="每个离线客户端缓存的消息条数上限，超出丢弃最旧消息">
+                  <input
+                    type="number"
+                    value={form.maxOfflineMsgNum}
+                    disabled={readonly}
+                    onChange={(e) => updateConfig('maxOfflineMsgNum', parseInt(e.target.value, 10) || 0)}
+                    className={inputClass}
+                    min={1}
+                    max={1000000}
+                  />
+                </ConfigItem>
+              </ConfigSection>
 
-            <ConfigItem label="主题别名最大值" description="每个连接允许的最大主题别名数">
-              <input
-                type="number"
-                value={config.maxTopicAlias}
-                onChange={(e) => updateConfig('maxTopicAlias', parseInt(e.target.value) || 0)}
-                className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                min={0}
-              />
-            </ConfigItem>
-          </ConfigSection>
+              <ConfigSection title="连接配置" icon={Users}>
+                <ConfigItem label="会话过期间隔" description="客户端默认会话超时时间（0 ~ 8760 小时）">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      value={Math.floor(form.defaultSessionTimeout / HOUR)}
+                      disabled={readonly}
+                      onChange={(e) => updateConfig('defaultSessionTimeout', (parseInt(e.target.value, 10) || 0) * HOUR)}
+                      className={inputClass}
+                      min={0}
+                      max={8760}
+                    />
+                    <span className="text-slate-400 text-sm">小时</span>
+                  </div>
+                </ConfigItem>
 
-          <ConfigSection title="连接配置" icon={Users}>
-            <ConfigItem label="最大客户端 ID 长度" description="客户端 ID 允许的最大字符数">
-              <input
-                type="number"
-                value={config.maxClientIdLength}
-                onChange={(e) => updateConfig('maxClientIdLength', parseInt(e.target.value) || 0)}
-                className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                min={1}
-                max={65535}
-              />
-            </ConfigItem>
-
-            <ConfigItem label="最大主题层级" description="主题名称允许的最大层级数">
-              <input
-                type="number"
-                value={config.maxTopicLevels}
-                onChange={(e) => updateConfig('maxTopicLevels', parseInt(e.target.value) || 0)}
-                className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                min={1}
-                max={128}
-              />
-            </ConfigItem>
-
-            <ConfigItem label="会话过期间隔" description="非5.0客户端会话过期时间">
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  value={config.sessionExpiryInterval}
-                  onChange={(e) => updateConfig('sessionExpiryInterval', parseInt(e.target.value) || 0)}
-                  className="flex-1 px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                  min={0}
+                <ToggleItem
+                  label="使用服务端默认心跳周期"
+                  description="忽略客户端 CONNECT 中声明的 Keep Alive"
+                  checked={form.useServerKeepalive}
+                  disabled={readonly}
+                  onChange={(checked) => updateConfig('useServerKeepalive', checked)}
                 />
-                <span className="text-slate-400 text-sm">小时</span>
-              </div>
-            </ConfigItem>
-          </ConfigSection>
 
-          <ConfigSection title="功能开关" icon={Layers}>
-            <ToggleItem
-              label="通配符订阅"
-              description="允许使用 + 和 # 通配符进行订阅"
-              checked={config.wildcardSubscription}
-              onChange={(checked) => updateConfig('wildcardSubscription', checked)}
-            />
-            <ToggleItem
-              label="共享订阅"
-              description="允许多个客户端共享同一个订阅"
-              checked={config.sharedSubscription}
-              onChange={(checked) => updateConfig('sharedSubscription', checked)}
-            />
-            <ToggleItem
-              label="保留消息"
-              description="允许发布和接收保留消息"
-              checked={config.retainedMessages}
-              onChange={(checked) => updateConfig('retainedMessages', checked)}
-            />
-            <ToggleItem
-              label="离线消息"
-              description="为离线客户端存储消息"
-              checked={config.offlineMessages}
-              onChange={(checked) => updateConfig('offlineMessages', checked)}
-            />
-          </ConfigSection>
+                <ConfigItem label="默认心跳周期" description="服务端默认 Keep Alive 时间">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      value={form.defaultKeepalive}
+                      disabled={readonly}
+                      onChange={(e) => updateConfig('defaultKeepalive', parseInt(e.target.value, 10) || 0)}
+                      className={inputClass}
+                      min={1}
+                      max={65535}
+                    />
+                    <span className="text-slate-400 text-sm">秒</span>
+                  </div>
+                </ConfigItem>
 
-          <ConfigSection title="配置说明" icon={AlertCircle}>
-            <div className="bg-slate-900/50 rounded-lg p-4 space-y-3">
-              <div className="flex items-start gap-3">
-                <CheckCircle2 className="w-5 h-5 text-emerald-400 mt-0.5" />
-                <div>
-                  <p className="text-slate-200 font-medium">配置生效时间</p>
-                  <p className="text-slate-500 text-sm">配置更改将在保存后立即生效，无需重启服务。</p>
+                <ConfigItem label="CONNECT 并发上限" description="并发处理连接请求的上限，防止重连风暴">
+                  <input
+                    type="number"
+                    value={form.connectConcurrency}
+                    disabled={readonly}
+                    onChange={(e) => updateConfig('connectConcurrency', parseInt(e.target.value, 10) || 0)}
+                    className={inputClass}
+                    min={1}
+                    max={100000}
+                  />
+                </ConfigItem>
+
+                <ConfigItem label="自动分配 ClientId 前缀" description="客户端未指定 clientId 时使用的前缀">
+                  <input
+                    type="text"
+                    value={form.clientIdPrefix}
+                    disabled={readonly}
+                    onChange={(e) => updateConfig('clientIdPrefix', e.target.value)}
+                    className={inputClass}
+                    maxLength={64}
+                    placeholder="JMQTT_CLIENT_ID_"
+                  />
+                </ConfigItem>
+
+                <ToggleItem
+                  label="下行主题别名映射"
+                  description="向订阅者下发消息时使用 MQTT 5.0 Topic Alias 压缩主题"
+                  checked={form.enableDownTopicAlias}
+                  disabled={readonly}
+                  onChange={(checked) => updateConfig('enableDownTopicAlias', checked)}
+                />
+              </ConfigSection>
+
+              <ConfigSection title="功能开关" icon={Layers}>
+                <ToggleItem
+                  label="通配符订阅"
+                  description="允许使用 + 和 # 通配符进行订阅"
+                  checked={form.wildcardSubscriptionAvailable}
+                  disabled={readonly}
+                  onChange={(checked) => updateConfig('wildcardSubscriptionAvailable', checked)}
+                />
+                <ToggleItem
+                  label="订阅标识符"
+                  description="MQTT 5.0 订阅标识符能力（Subscription Identifier Available）"
+                  checked={form.subscriptionIdentifierAvailable}
+                  disabled={readonly}
+                  onChange={(checked) => updateConfig('subscriptionIdentifierAvailable', checked)}
+                />
+                <ToggleItem
+                  label="共享订阅"
+                  description="允许多个客户端共享同一个订阅"
+                  checked={form.sharedSubscriptionAvailable}
+                  disabled={readonly}
+                  onChange={(checked) => updateConfig('sharedSubscriptionAvailable', checked)}
+                />
+                <ToggleItem
+                  label="保留消息"
+                  description="允许发布和接收保留消息"
+                  checked={form.retainAvailable}
+                  disabled={readonly}
+                  onChange={(checked) => updateConfig('retainAvailable', checked)}
+                />
+              </ConfigSection>
+
+              <ConfigSection title="认证与安全" icon={Shield}>
+                <ToggleItem
+                  label="允许匿名连接"
+                  description="允许不携带用户名密码的 MQTT 客户端接入（生产环境建议关闭）"
+                  checked={form.anonymous}
+                  disabled={readonly}
+                  onChange={(checked) => updateConfig('anonymous', checked)}
+                />
+
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex-1">
+                    <label className="text-slate-200 font-medium">SCRAM 认证机制</label>
+                    <p className="text-slate-500 text-sm mt-1">增强认证支持的哈希算法，至少保留一种</p>
+                  </div>
+                  <div className="w-48 space-y-2">
+                    {SCRAM_MECHANISMS.map(mechanism => (
+                      <label key={mechanism} className="flex items-center gap-2 text-sm text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={form.scramSupportedMechanisms.includes(mechanism)}
+                          disabled={readonly}
+                          onChange={() => toggleMechanism(mechanism)}
+                          className="w-4 h-4 rounded border-slate-600 bg-slate-700 text-blue-500 focus:ring-blue-500"
+                        />
+                        {mechanism}
+                      </label>
+                    ))}
+                  </div>
                 </div>
-              </div>
-              <div className="flex items-start gap-3">
-                <CheckCircle2 className="w-5 h-5 text-emerald-400 mt-0.5" />
-                <div>
-                  <p className="text-slate-200 font-medium">默认值恢复</p>
-                  <p className="text-slate-500 text-sm">点击"重置"按钮可将所有配置项恢复为默认值。</p>
+
+                <ConfigItem label="SCRAM 认证超时" description="增强认证握手状态的有效期">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      value={form.scramAuthTimeoutSec}
+                      disabled={readonly}
+                      onChange={(e) => updateConfig('scramAuthTimeoutSec', parseInt(e.target.value, 10) || 0)}
+                      className={inputClass}
+                      min={1}
+                      max={3600}
+                    />
+                    <span className="text-slate-400 text-sm">秒</span>
+                  </div>
+                </ConfigItem>
+              </ConfigSection>
+
+              <ConfigSection title="启动期配置（只读）" icon={Lock}>
+                <div className="bg-slate-900/50 rounded-lg p-4 space-y-3 text-sm">
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-slate-400">内置超级管理员</span>
+                    <span className="text-slate-200 font-mono">{form.startupConfig.builtinUser}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-slate-400">内置账户密码</span>
+                    <span className="text-slate-200">{form.startupConfig.builtinPasswordConfigured ? '已配置（不展示明文）' : '未配置'}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-slate-400">SCRAM 迭代次数 / 盐长度 / 最大尝试</span>
+                    <span className="text-slate-200 font-mono">
+                      {form.startupConfig.scramIterations} / {form.startupConfig.scramSaltLength} / {form.startupConfig.scramMaxAttempts}
+                    </span>
+                  </div>
                 </div>
-              </div>
-              <div className="flex items-start gap-3">
-                <AlertCircle className="w-5 h-5 text-amber-400 mt-0.5" />
-                <div>
-                  <p className="text-slate-200 font-medium">注意事项</p>
-                  <p className="text-slate-500 text-sm">修改最大报文大小等关键参数可能影响现有连接，请谨慎操作。</p>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead>
+                      <tr className="text-slate-400 border-b border-slate-700">
+                        <th className="py-2 pr-3 font-medium">Ignite 数据区</th>
+                        <th className="py-2 pr-3 font-medium">内存</th>
+                        <th className="py-2 pr-3 font-medium">持久化</th>
+                        <th className="py-2 pr-3 font-medium">WAL</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {form.startupConfig.regions.map(region => (
+                        <tr key={region.name} className="border-b border-slate-800/60 text-slate-300">
+                          <td className="py-2 pr-3 font-mono">{region.name}</td>
+                          <td className="py-2 pr-3">{region.maxSizeMb} MB</td>
+                          <td className="py-2 pr-3">{region.persistenceEnabled ? '开启' : '关闭'}</td>
+                          <td className="py-2 pr-3 font-mono">{region.walMode}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-              </div>
+                <p className="text-slate-500 text-xs">以上参数及内置账户、Netty 端口、TLS、集群配置在启动时读取，需修改 jmqtt.yml 并重启生效。</p>
+              </ConfigSection>
+
+              <ConfigSection title="配置说明" icon={AlertCircle}>
+                <div className="bg-slate-900/50 rounded-lg p-4 space-y-3">
+                  <div className="flex items-start gap-3">
+                    <CheckCircle2 className="w-5 h-5 text-emerald-400 mt-0.5" />
+                    <div>
+                      <p className="text-slate-200 font-medium">集群实时生效</p>
+                      <p className="text-slate-500 text-sm">保存后写入集群全局配置缓存并广播到所有节点，无需重启服务。</p>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-3">
+                    <CheckCircle2 className="w-5 h-5 text-emerald-400 mt-0.5" />
+                    <div>
+                      <p className="text-slate-200 font-medium">默认值恢复</p>
+                      <p className="text-slate-500 text-sm">点击「重置」可放弃未保存修改，还原为当前集群生效的配置。</p>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-3">
+                    <AlertCircle className="w-5 h-5 text-amber-400 mt-0.5" />
+                    <div>
+                      <p className="text-slate-200 font-medium">生效范围</p>
+                      <p className="text-slate-500 text-sm">QoS、报文大小、功能开关等对新连接/新报文立即生效；已建立连接沿用原配额。端口、TLS、集群发现与 Ignite 数据区等启动期参数需修改 jmqtt.yml 并重启。</p>
+                    </div>
+                  </div>
+                </div>
+              </ConfigSection>
             </div>
-          </ConfigSection>
-        </div>
+          </div>
+        )
       ) : (
         <div className="space-y-6">
           <div className="bg-slate-800/50 border border-slate-700/50 rounded-xl p-6">

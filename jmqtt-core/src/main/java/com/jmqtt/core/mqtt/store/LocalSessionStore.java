@@ -34,6 +34,18 @@ public class LocalSessionStore implements SessionStore {
         this.maxOfflineMsgNum = maxOfflineMsgNum;
     }
 
+    /** 运行时从集群全局配置动态读取，构造值仅作兜底 */
+    public long getMaxOfflineMsgNum() {
+        try {
+            var config = com.jmqtt.core.mqtt.JmqttContext.getJmqttConfig();
+            if (config != null && config.getBroker() != null && config.getBroker().getMaxOfflineMsgNum() != null) {
+                return config.getBroker().getMaxOfflineMsgNum();
+            }
+        } catch (Exception ignored) {
+        }
+        return maxOfflineMsgNum;
+    }
+
     @Override
     public SessionState getSession(String clientId) {
         if (StrUtil.isBlank(clientId)) {
@@ -268,7 +280,7 @@ public class LocalSessionStore implements SessionStore {
                 newList = new ArrayList<>(existing);
             }
             newList.add(msgCopy);
-            while (newList.size() > maxOfflineMsgNum) {
+            while (newList.size() > getMaxOfflineMsgNum()) {
                 newList.remove(0);
             }
             cache.put(clientId, newList);
