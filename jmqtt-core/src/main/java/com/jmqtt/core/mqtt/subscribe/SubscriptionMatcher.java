@@ -3,6 +3,8 @@ package com.jmqtt.core.mqtt.subscribe;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -60,4 +62,12 @@ public interface SubscriptionMatcher {
     boolean isMatch(String pubTopic,String subTopic);
 
     String getPubTopic(String subTopic);
+
+    /**
+     * 获取指定主题路径下的直接子节点快照，供控制台树形视图按层懒加载。
+     * path 为空时返回根节点的直接子节点；实现应返回只读快照，避免暴露内部树对象。
+     */
+    default List<TopicNodeSnapshot> childrenOf(String path) {
+        return Collections.emptyList();
+    }
 }

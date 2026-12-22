@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   GitBranch,
@@ -18,17 +18,16 @@ import {
   RefreshCw,
   AlertCircle,
   Server,
-  Hash,
   Tag,
   Copy,
   CheckCircle2
 } from 'lucide-react';
-import { mockApi } from '../services/mockApi';
-import { getSubscriptions } from '../api';
+import { getSubscriptions, getSubscriptionTreeChildren } from '../api';
 import type { TopicNode, SubscriptionVO } from '../types/mqtt';
 
 const DEFAULT_PAGE_SIZE = 10;
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
+const ROOT_PATH = '';
 
 type PageItem = number | 'ellipsis-left' | 'ellipsis-right';
 
@@ -47,59 +46,70 @@ function buildPageItems(current: number, total: number): PageItem[] {
 interface TreeNodeProps {
   node: TopicNode;
   level: number;
-  searchTerm: string;
-  onSelect: (node: TopicNode) => void;
+  expandedPaths: Set<string>;
+  loadingPaths: Set<string>;
+  childrenByPath: Record<string, TopicNode[]>;
+  onToggle: (node: TopicNode) => void;
+  onDetail: (node: TopicNode) => void;
 }
 
-const TreeNode: React.FC<TreeNodeProps> = ({ node, level, searchTerm, onSelect }) => {
-  const [isExpanded, setIsExpanded] = useState(level < 2);
-  const hasChildren = node.children && node.children.length > 0;
-  const isMatch = searchTerm && node.name.toLowerCase().includes(searchTerm.toLowerCase());
-
-  useEffect(() => {
-    if (searchTerm) {
-      setIsExpanded(true);
-    }
-  }, [searchTerm]);
+const TreeNode: React.FC<TreeNodeProps> = ({
+  node,
+  level,
+  expandedPaths,
+  loadingPaths,
+  childrenByPath,
+  onToggle,
+  onDetail
+}) => {
+  const isExpanded = expandedPaths.has(node.path);
+  const isLoading = loadingPaths.has(node.path);
+  const children = childrenByPath[node.path] || [];
+  const hasChildren = node.hasChildren || children.length > 0;
 
   return (
     <div className="select-none">
       <motion.div
-        className={`flex items-center py-2 px-3 rounded-lg cursor-pointer transition-colors ${
-          isMatch ? 'bg-amber-500/20 border border-amber-500/50' : 'hover:bg-slate-800'
-        }`}
+        className="flex items-center py-2 px-3 rounded-lg cursor-pointer transition-colors hover:bg-slate-800"
         style={{ paddingLeft: `${level * 24 + 12}px` }}
-        onClick={() => {
-          if (hasChildren) {
-            setIsExpanded(!isExpanded);
-          }
-          onSelect(node);
-        }}
+        onClick={() => onToggle(node)}
       >
-        {hasChildren && (
-          <motion.div
-            animate={{ rotate: isExpanded ? 90 : 0 }}
-            transition={{ duration: 0.2 }}
-          >
+        {hasChildren ? (
+          <motion.div animate={{ rotate: isExpanded ? 90 : 0 }} transition={{ duration: 0.2 }}>
             <ChevronRight className="w-4 h-4 text-slate-500 mr-2" />
           </motion.div>
+        ) : (
+          <span className="w-5 mr-2" />
         )}
-        {!hasChildren && <span className="w-5 mr-2" />}
-        {hasChildren ? (
+        {node.wildcard ? (
+          <Tag className="w-4 h-4 text-amber-500 mr-2" />
+        ) : hasChildren ? (
           <GitBranch className="w-4 h-4 text-amber-500 mr-2" />
         ) : (
           <Mail className="w-4 h-4 text-slate-400 mr-2" />
         )}
-        <span className="text-slate-200 text-sm flex-1">{node.name || 'root'}</span>
-        <div className="flex items-center gap-4 text-xs text-slate-500">
-          <span className="flex items-center gap-1">
+        <span className="text-slate-200 text-sm flex-1 flex items-center gap-2">
+          {node.name || 'root'}
+          {node.wildcard && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400">通配符</span>
+          )}
+          {isLoading && <RefreshCw className="w-3 h-3 text-slate-500 animate-spin" />}
+        </span>
+        <div className="flex items-center gap-4 text-xs text-slate-500 w-24 justify-center">
+          <span className="flex items-center gap-1" title="该节点及子主题下的订阅总数">
             <Users className="w-3 h-3" />
             {node.subscriberCount}
           </span>
-          <span className="flex items-center gap-1">
-            <Mail className="w-3 h-3" />
-            {node.messageCount.toLocaleString()}
-          </span>
+        </div>
+        <div className="w-24 text-center shrink-0 flex justify-center">
+          <button
+            onClick={(e) => { e.stopPropagation(); onDetail(node); }}
+            className="flex items-center gap-1 text-amber-400 hover:text-amber-300 text-xs"
+            title="查看详情"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            详情
+          </button>
         </div>
       </motion.div>
       <AnimatePresence>
@@ -110,13 +120,16 @@ const TreeNode: React.FC<TreeNodeProps> = ({ node, level, searchTerm, onSelect }
             exit={{ opacity: 0, height: 0 }}
             transition={{ duration: 0.2 }}
           >
-            {node.children.map((child, index) => (
+            {children.map(child => (
               <TreeNode
-                key={`${child.path}-${index}`}
+                key={child.path}
                 node={child}
                 level={level + 1}
-                searchTerm={searchTerm}
-                onSelect={onSelect}
+                expandedPaths={expandedPaths}
+                loadingPaths={loadingPaths}
+                childrenByPath={childrenByPath}
+                onToggle={onToggle}
+                onDetail={onDetail}
               />
             ))}
           </motion.div>
@@ -306,10 +319,15 @@ const SubscriptionDetailDrawer: React.FC<{
 };
 
 const TopicTree: React.FC = () => {
-  // 树形视图状态（保持不变）
-  const [topicTree, setTopicTree] = useState<TopicNode | null>(null);
-  const [treeLoading, setTreeLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState('');
+  // 树形视图：按层懒加载，数据来自本节点全量订阅树的只读快照
+  const [childrenByPath, setChildrenByPath] = useState<Record<string, TopicNode[]>>({});
+  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
+  const [loadingPaths, setLoadingPaths] = useState<Set<string>>(new Set());
+  const [treeError, setTreeError] = useState('');
+  const [treeLoading, setTreeLoading] = useState(false);
+  const [treeSearch, setTreeSearch] = useState('');
+  const [treeSearchResults, setTreeSearchResults] = useState<SubscriptionVO[] | null>(null);
+  const [treeSearchLoading, setTreeSearchLoading] = useState(false);
   const [selectedNode, setSelectedNode] = useState<TopicNode | null>(null);
 
   // 列表视图状态（真实接口）
@@ -329,12 +347,73 @@ const TopicTree: React.FC = () => {
 
   const [view, setView] = useState<'tree' | 'list'>('list');
 
+  const loadChildren = useCallback(async (path: string, force = false) => {
+    if (!force && Object.prototype.hasOwnProperty.call(childrenByPath, path)) {
+      return;
+    }
+    setLoadingPaths(prev => new Set(prev).add(path));
+    setTreeError('');
+    try {
+      const nodes = await getSubscriptionTreeChildren(path || undefined);
+      setChildrenByPath(prev => ({ ...prev, [path]: nodes }));
+    } catch (e) {
+      setTreeError(e instanceof Error ? e.message : '加载订阅树失败');
+    } finally {
+      setLoadingPaths(prev => {
+        const next = new Set(prev);
+        next.delete(path);
+        return next;
+      });
+    }
+  }, [childrenByPath]);
+
   useEffect(() => {
-    mockApi.getTopicTree().then(tree => {
-      setTopicTree(tree);
-      setTreeLoading(false);
-    });
+    setTreeLoading(true);
+    loadChildren(ROOT_PATH, true).finally(() => setTreeLoading(false));
+    // 挂载时只加载根节点一层
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const refreshTree = () => {
+    setChildrenByPath({});
+    setExpandedPaths(new Set());
+    setTreeSearchResults(null);
+    setTreeSearch('');
+    setTreeLoading(true);
+    loadChildren(ROOT_PATH, true).finally(() => setTreeLoading(false));
+  };
+
+  const toggleNode = (node: TopicNode) => {
+    const willExpand = !expandedPaths.has(node.path);
+    setExpandedPaths(prev => {
+      const next = new Set(prev);
+      if (next.has(node.path)) next.delete(node.path);
+      else next.add(node.path);
+      return next;
+    });
+    if (willExpand) {
+      loadChildren(node.path);
+    }
+  };
+
+  const handleTreeSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const kw = treeSearch.trim();
+    if (!kw) {
+      setTreeSearchResults(null);
+      return;
+    }
+    setTreeSearchLoading(true);
+    setTreeError('');
+    try {
+      const res = await getSubscriptions({ page: 1, pageSize: 100, topic: kw });
+      setTreeSearchResults(res.list);
+    } catch (err) {
+      setTreeError(err instanceof Error ? err.message : '搜索订阅失败');
+    } finally {
+      setTreeSearchLoading(false);
+    }
+  };
 
   const loadSubscriptions = useCallback(async (
     p: number = page,
@@ -381,45 +460,6 @@ const TopicTree: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
 
-  const flattenTopics = (node: TopicNode, path: string = ''): TopicNode[] => {
-    const currentPath = path ? `${path}/${node.name}` : node.name;
-    const result: TopicNode[] = [];
-    if (node.name) {
-      result.push({ ...node, path: currentPath });
-    }
-    if (node.children) {
-      node.children.forEach(child => {
-        result.push(...flattenTopics(child, currentPath || ''));
-      });
-    }
-    return result;
-  };
-
-  const flatTopics = useMemo(() => {
-    if (!topicTree) return [];
-    return flattenTopics(topicTree);
-  }, [topicTree]);
-
-  const filteredTopics = useMemo(() => {
-    let topics = flatTopics;
-    if (searchTerm) {
-      topics = topics.filter(t =>
-        t.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        t.path.toLowerCase().includes(searchTerm.toLowerCase())
-      );
-    }
-    return topics;
-  }, [flatTopics, searchTerm]);
-
-  const expandAll = () => {
-    const buttons = document.querySelectorAll('[data-tree-toggle]');
-    buttons.forEach(btn => (btn as HTMLElement).click());
-  };
-
-  const collapseAll = () => {
-    setSearchTerm('');
-  };
-
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
     const clientId = clientFilter.trim();
@@ -462,6 +502,10 @@ const TopicTree: React.FC = () => {
     loadSubscriptions(1, size, appliedClient, appliedTopic, filterQoS);
   };
 
+  const rootNodes = childrenByPath[ROOT_PATH] || [];
+  const treeTotalSubscriptions = rootNodes.reduce((sum, n) => sum + n.subscriberCount, 0);
+  const treeLoadedNodeCount = Object.values(childrenByPath).reduce((sum, list) => sum + list.length, 0);
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -475,71 +519,118 @@ const TopicTree: React.FC = () => {
         <div className="flex items-center gap-2 text-sm text-slate-400">
           {view === 'tree' ? (
             <>
-              <span>总主题数: {flatTopics.length}</span>
+              <span>总订阅数: {treeTotalSubscriptions}</span>
               <span className="mx-2">|</span>
-              <span>总订阅数: {total}</span>
+              <span>已加载主题节点: {treeLoadedNodeCount}</span>
             </>
           ) : (
             <span>总订阅数: {total}</span>
           )}
-          {view === 'list' && (
-            <button
-              onClick={() => loadSubscriptions(page, pageSize, appliedClient, appliedTopic, filterQoS)}
-              disabled={listLoading}
-              className="ml-2 flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-sm transition-colors disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${listLoading ? 'animate-spin' : ''}`} />
-              刷新
-            </button>
-          )}
+          <button
+            onClick={view === 'tree' ? refreshTree : () => loadSubscriptions(page, pageSize, appliedClient, appliedTopic, filterQoS)}
+            disabled={view === 'tree' ? treeLoading : listLoading}
+            className="ml-2 flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-sm transition-colors disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${(view === 'tree' ? treeLoading : listLoading) ? 'animate-spin' : ''}`} />
+            刷新
+          </button>
         </div>
       </div>
 
       {view === 'tree' ? (
         <>
-          <div className="flex items-center gap-4">
-            <div className="relative flex-1 max-w-md">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-500" />
-              <input
-                type="text"
-                placeholder="搜索主题..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-10 pr-4 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 placeholder-slate-500 focus:outline-none focus:border-amber-500"
-              />
+          {treeError && (
+            <div className="flex items-center gap-2 px-4 py-3 bg-red-500/10 border border-red-500/30 rounded-lg text-red-300 text-sm">
+              <AlertCircle className="w-4 h-4" />
+              {treeError}
+              <button className="ml-auto hover:text-white" onClick={() => setTreeError('')}><X className="w-4 h-4" /></button>
             </div>
+          )}
+
+          <div className="flex items-center gap-4">
+            <form onSubmit={handleTreeSearch} className="relative flex-1 max-w-md flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-500" />
+                <input
+                  type="text"
+                  placeholder="搜索 Topic，回车查询订阅"
+                  value={treeSearch}
+                  onChange={(e) => {
+                    setTreeSearch(e.target.value);
+                    if (!e.target.value.trim()) setTreeSearchResults(null);
+                  }}
+                  className="w-full pl-10 pr-4 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                />
+              </div>
+              <button
+                type="submit"
+                className="px-3 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors"
+              >
+                搜索
+              </button>
+            </form>
             <ViewToggle view={view} onChange={setView} />
-            <button
-              onClick={expandAll}
-              className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-sm transition-colors"
-            >
-              全部展开
-            </button>
-            <button
-              onClick={collapseAll}
-              className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-sm transition-colors"
-            >
-              全部折叠
-            </button>
           </div>
 
-          <div className="bg-slate-900/50 border border-slate-800 rounded-xl overflow-hidden">
-            <div className="flex items-center px-4 py-3 bg-slate-800/50 border-b border-slate-800 text-xs text-slate-400">
-              <span className="flex-1">主题路径</span>
-              <span className="w-24 text-center">订阅数</span>
-              <span className="w-24 text-center">消息数</span>
-            </div>
-            <div className="p-2">
-              {!treeLoading && topicTree && (
-                <TreeNode
-                  node={topicTree}
-                  level={0}
-                  searchTerm={searchTerm}
-                  onSelect={setSelectedNode}
-                />
+          {treeSearchResults !== null ? (
+            <div className="bg-slate-900/50 border border-slate-800 rounded-xl overflow-hidden">
+              <div className="flex items-center justify-between px-4 py-3 bg-slate-800/50 border-b border-slate-800 text-xs text-slate-400">
+                <span>搜索结果（共 {treeSearchResults.length} 条）</span>
+                <button
+                  onClick={() => { setTreeSearch(''); setTreeSearchResults(null); }}
+                  className="hover:text-white"
+                >
+                  返回订阅树
+                </button>
+              </div>
+              {treeSearchLoading ? (
+                <div className="text-center py-10 text-slate-500">搜索中...</div>
+              ) : treeSearchResults.length === 0 ? (
+                <div className="text-center py-10 text-slate-500">暂无匹配的订阅</div>
+              ) : (
+                <div className="divide-y divide-slate-800">
+                  {treeSearchResults.map(sub => (
+                    <div
+                      key={sub.id}
+                      onClick={() => setSelectedSubscription(sub)}
+                      className="flex items-center gap-4 px-4 py-3 cursor-pointer hover:bg-slate-800 text-sm"
+                    >
+                      <span className="text-amber-400 font-mono break-all flex-1">{sub.topic}</span>
+                      <span className="text-slate-300 font-mono break-all max-w-[220px] truncate">{sub.clientId}</span>
+                      <span className="text-slate-400">QoS {sub.qos}</span>
+                      <Eye className="w-4 h-4 text-amber-400 shrink-0" />
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
-          </div>
+          ) : (
+            <div className="bg-slate-900/50 border border-slate-800 rounded-xl overflow-hidden">
+              <div className="flex items-center px-4 py-3 bg-slate-800/50 border-b border-slate-800 text-xs text-slate-400">
+                <span className="flex-1">主题路径</span>
+                <span className="w-24 text-center">订阅数</span>
+                <span className="w-24 text-center">操作</span>
+              </div>
+              <div className="p-2">
+                {treeLoading && <div className="text-center py-10 text-slate-500">加载中...</div>}
+                {!treeLoading && rootNodes.length === 0 && (
+                  <div className="text-center py-10 text-slate-500">暂无订阅</div>
+                )}
+                {!treeLoading && rootNodes.map(node => (
+                  <TreeNode
+                    key={node.path}
+                    node={node}
+                    level={0}
+                    expandedPaths={expandedPaths}
+                    loadingPaths={loadingPaths}
+                    childrenByPath={childrenByPath}
+                    onToggle={toggleNode}
+                    onDetail={setSelectedNode}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
         </>
       ) : (
         <>
@@ -716,7 +807,7 @@ const TopicTree: React.FC = () => {
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-slate-800 rounded-xl border border-slate-700 w-full max-w-lg"
+              className="bg-slate-800 rounded-xl border border-slate-700 w-full max-w-lg max-h-[80vh] overflow-y-auto"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between p-4 border-b border-slate-700">
@@ -731,34 +822,42 @@ const TopicTree: React.FC = () => {
               <div className="p-4 space-y-4">
                 <div className="bg-slate-900/50 rounded-lg p-3">
                   <p className="text-slate-400 text-xs mb-1">主题路径</p>
-                  <p className="text-amber-400 font-medium font-mono">{selectedNode.path || '/'}</p>
+                  <p className="text-amber-400 font-medium font-mono break-all">{selectedNode.path || '/'}</p>
                 </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div className="bg-slate-900/50 rounded-lg p-3">
                     <p className="text-slate-400 text-xs mb-1 flex items-center gap-1">
-                      <Users className="w-3 h-3" /> 订阅数
+                      <Users className="w-3 h-3" /> 订阅总数（含子主题）
                     </p>
                     <p className="text-2xl font-bold text-white">{selectedNode.subscriberCount}</p>
                   </div>
                   <div className="bg-slate-900/50 rounded-lg p-3">
                     <p className="text-slate-400 text-xs mb-1 flex items-center gap-1">
-                      <Mail className="w-3 h-3" /> 消息数
+                      <Mail className="w-3 h-3" /> 本节点直接订阅
                     </p>
-                    <p className="text-2xl font-bold text-white">{selectedNode.messageCount.toLocaleString()}</p>
+                    <p className="text-2xl font-bold text-white">{selectedNode.directCount}</p>
                   </div>
                 </div>
-                {selectedNode.children && selectedNode.children.length > 0 && (
+                {selectedNode.subscriptions && selectedNode.subscriptions.length > 0 && (
                   <div className="bg-slate-900/50 rounded-lg p-3">
-                    <p className="text-slate-400 text-xs mb-2">子主题</p>
-                    <div className="space-y-1">
-                      {selectedNode.children.map((child, idx) => (
-                        <div key={idx} className="flex items-center justify-between text-sm">
-                          <span className="text-slate-300">{child.name}</span>
-                          <span className="text-slate-500 text-xs">{child.subscriberCount} 订阅</span>
+                    <p className="text-slate-400 text-xs mb-2">直接订阅者</p>
+                    <div className="space-y-1.5 max-h-60 overflow-y-auto">
+                      {selectedNode.subscriptions.map(sub => (
+                        <div
+                          key={sub.id}
+                          onClick={() => { setSelectedNode(null); setSelectedSubscription(sub); }}
+                          className="flex items-center justify-between gap-3 text-sm px-2 py-1.5 rounded hover:bg-slate-800 cursor-pointer"
+                        >
+                          <span className="text-slate-300 font-mono break-all">{sub.clientId}</span>
+                          <span className="text-slate-500 text-xs shrink-0">QoS {sub.qos}</span>
+                          <Eye className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                         </div>
                       ))}
                     </div>
                   </div>
+                )}
+                {selectedNode.hasChildren && (
+                  <p className="text-xs text-slate-500">点击该节点可展开或折叠下一层主题</p>
                 )}
               </div>
             </motion.div>

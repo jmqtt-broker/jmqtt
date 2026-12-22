@@ -110,12 +110,21 @@ export interface Subscription {
   clientId: string;
 }
 
+/** 与后端 TopicTreeNodeVO 对齐（按层懒加载，暂不提供 messageCount） */
 export interface TopicNode {
   name: string;
   path: string;
-  children: TopicNode[];
+  /** 直接挂在该节点上的订阅数 */
+  directCount: number;
+  /** 该节点及其所有后代节点的订阅数之和 */
   subscriberCount: number;
-  messageCount: number;
+  hasChildren: boolean;
+  /** 是否为 MQTT 通配符或共享订阅节点 */
+  wildcard?: boolean;
+  /** 直接挂在该节点上的订阅列表 */
+  subscriptions?: SubscriptionVO[];
+  /** 懒加载后本地缓存的子节点 */
+  children?: TopicNode[];
 }
 
 export interface RetainedMessage {

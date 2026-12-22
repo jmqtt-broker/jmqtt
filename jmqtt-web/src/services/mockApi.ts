@@ -1,6 +1,5 @@
 import type {
   MQTTClient,
-  TopicNode,
   RetainedMessage,
   BrokerStats,
   DashboardStats,
@@ -12,7 +11,6 @@ import type {
 } from '../types/mqtt';
 import {
   mockClients,
-  mockTopicTree,
   mockRetainedMessages,
   mockBrokerStats,
   mockDashboardStats,
@@ -49,10 +47,6 @@ export const mockApi = {
     if (index === -1) return Promise.resolve(false);
     clients.splice(index, 1);
     return Promise.resolve(true);
-  },
-
-  getTopicTree(): Promise<TopicNode> {
-    return Promise.resolve({ ...mockTopicTree });
   },
 
   getRetainedMessages(): Promise<RetainedMessage[]> {

@@ -1,7 +1,6 @@
 import type {
   MQTTUser,
   MQTTClient,
-  TopicNode,
   RetainedMessage,
   BrokerStats,
   DashboardStats,
@@ -124,7 +123,7 @@ export const mockClients: MQTTClient[] = [
   }
 ];
 
-export const mockTopicTree: TopicNode = {
+export const mockTopicTree = {
   name: '',
   path: '',
   children: [

@@ -359,4 +359,97 @@ public class DefaultSubscriptionTreeMatcher implements SubscriptionMatcher {
         }
         return subTopic;
     }
+
+    /**
+     * 按路径从本地全量订阅树下钻一层，返回子节点只读快照。
+     * 纯本地内存遍历，不触发 Ignite 分布式扫描；返回对象与运行时 TreeNode 解耦。
+     */
+    @Override
+    public List<TopicNodeSnapshot> childrenOf(String path) {
+        String normalized = normalizePath(path);
+        TreeNode current = root;
+        if (!normalized.isEmpty()) {
+            for (String token : normalized.split("/")) {
+                if (token.isEmpty()) {
+                    continue;
+                }
+                current = current.children.get(Token.intern(token));
+                if (current == null) {
+                    return Collections.emptyList();
+                }
+            }
+        }
+        List<TopicNodeSnapshot> result = new ArrayList<>(current.children.size());
+        for (Map.Entry<Token, TreeNode> e : current.children.entrySet()) {
+            TreeNode child = e.getValue();
+            String name = e.getKey().token;
+            String childPath = normalized.isEmpty() ? name : normalized + "/" + name;
+            TopicNodeSnapshot snap = new TopicNodeSnapshot();
+            snap.setName(name);
+            snap.setPath(childPath);
+            snap.setDirectCount(child.subscribers.size());
+            snap.setSubscriberCount(countSubscriptions(child));
+            snap.setHasChildren(!child.children.isEmpty());
+            snap.setWildcard(JmqttConst.WILDCARD_SINGLE.equals(name)
+                    || JmqttConst.WILDCARD_MULTY.equals(name)
+                    || childPath.startsWith(GROUP_STR));
+            for (Subscription sub : child.subscribers) {
+                snap.getSubscriptions().add(copyOf(sub));
+            }
+            result.add(snap);
+        }
+        result.sort(Comparator.comparing(TopicNodeSnapshot::getPath, Comparator.nullsLast(String::compareTo)));
+        return result;
+    }
+
+    private String normalizePath(String path) {
+        if (path == null) {
+            return "";
+        }
+        String s = path.trim();
+        while (s.startsWith("/")) {
+            s = s.substring(1);
+        }
+        while (s.endsWith("/")) {
+            s = s.substring(0, s.length() - 1);
+        }
+        return s;
+    }
+
+    /** 迭代统计以 node 为根的子树订阅总数，避免深层级递归栈溢出 */
+    private int countSubscriptions(TreeNode node) {
+        int count = 0;
+        Deque<TreeNode> stack = new ArrayDeque<>();
+        stack.push(node);
+        while (!stack.isEmpty()) {
+            TreeNode cur = stack.pop();
+            count += cur.subscribers.size();
+            for (TreeNode child : cur.children.values()) {
+                stack.push(child);
+            }
+        }
+        return count;
+    }
+
+    /** 字段级拷贝，避免暴露 matcher 内部持有的 Subscription 对象 */
+    private Subscription copyOf(Subscription src) {
+        Subscription copy = new Subscription();
+        copy.setBrokerId(src.getBrokerId());
+        copy.setClientId(src.getClientId());
+        copy.setTopic(src.getTopic());
+        copy.setQos(src.getQos());
+        copy.setSubRes(src.getSubRes());
+        if (src.getOption() != null) {
+            com.jmqtt.core.mqtt.model.SubscriptionOption opt = new com.jmqtt.core.mqtt.model.SubscriptionOption();
+            opt.setNoLocal(src.getOption().getNoLocal());
+            opt.setRetainAsPublished(src.getOption().getRetainAsPublished());
+            opt.setRetainHandling(src.getOption().getRetainHandling());
+            opt.setSubscriptionIdentifier(src.getOption().getSubscriptionIdentifier());
+            copy.setOption(opt);
+        }
+        if (src.getProperty() != null) {
+            copy.setProperty(new HashMap<>(src.getProperty()));
+        }
+        return copy;
+    }
 }

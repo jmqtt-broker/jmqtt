@@ -1,5 +1,5 @@
 import SparkMD5 from 'spark-md5';
-import type { MQTTUser, ClientSession, ClientSessionDetail, RetainedMessage, OfflineMessage, DelayedMessage, SubscriptionVO } from '../types/mqtt';
+import type { MQTTUser, ClientSession, ClientSessionDetail, RetainedMessage, OfflineMessage, DelayedMessage, SubscriptionVO, TopicNode } from '../types/mqtt';
 
 const API_BASE = '/jmqtt-api';
 
@@ -267,4 +267,10 @@ export async function getSubscriptions(params: SubscriptionListParams = {}): Pro
   if (params.qos != null) query.set('qos', String(params.qos));
   const qs = query.toString();
   return request<PageResult<SubscriptionVO>>('/subscriptions' + (qs ? `?${qs}` : ''));
+}
+
+/** 订阅树按层懒加载：path 为空返回根节点的直接子节点 */
+export async function getSubscriptionTreeChildren(path?: string): Promise<TopicNode[]> {
+  const qs = path ? '?path=' + encodeURIComponent(path) : '';
+  return request<TopicNode[]>('/subscriptions/tree/children' + qs);
 }
