@@ -1,5 +1,6 @@
 package com.jmqtt.core.cluster;
 
+import com.jmqtt.core.cluster.record.ClusterMessage;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.Subscription;

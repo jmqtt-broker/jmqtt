@@ -1,7 +1,7 @@
 package com.jmqtt.core.cluster.handler;
 
 import cn.hutool.core.util.StrUtil;
-import com.jmqtt.core.cluster.ClusterMessage;
+import com.jmqtt.core.cluster.record.ClusterMessage;
 import com.jmqtt.core.cluster.record.ClientDisconnectRecord;
 import com.jmqtt.core.netty.session.ClientDisconnectUtil;
 import lombok.extern.slf4j.Slf4j;

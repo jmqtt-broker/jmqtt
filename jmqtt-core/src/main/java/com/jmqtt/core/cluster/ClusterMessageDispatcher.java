@@ -1,6 +1,7 @@
 package com.jmqtt.core.cluster;
 
 import com.jmqtt.core.cluster.handler.*;
+import com.jmqtt.core.cluster.record.ClusterMessage;
 import com.jmqtt.core.common.Control;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;

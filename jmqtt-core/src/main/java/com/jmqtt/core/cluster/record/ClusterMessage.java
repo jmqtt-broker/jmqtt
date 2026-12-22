@@ -1,4 +1,4 @@
-package com.jmqtt.core.cluster;
+package com.jmqtt.core.cluster.record;
 
 import com.jmqtt.core.mqtt.JmqttContext;
 import lombok.*;

@@ -1,7 +1,6 @@
 package com.jmqtt.core.mqtt.control.dispatcher;
 
-import cn.hutool.json.JSONUtil;
-import com.jmqtt.core.cluster.ClusterMessage;
+import com.jmqtt.core.cluster.record.ClusterMessage;
 import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.cluster.record.ClusterMessageRecord;
 import com.jmqtt.core.common.Control;

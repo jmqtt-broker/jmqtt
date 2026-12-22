@@ -1,6 +1,6 @@
 package com.jmqtt.core.cluster.handler;
 
-import com.jmqtt.core.cluster.ClusterMessage;
+import com.jmqtt.core.cluster.record.ClusterMessage;
 
 public interface ClusterMessageHandler<T> {
 
