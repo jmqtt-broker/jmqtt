@@ -64,11 +64,23 @@ public class Mqtt_3_4_subscription implements SubscriptionHandler {
                 throw BrokerException.of(Reason.WILDCARD_SUBSCRIPTIONS_NOT_SUPPORTED);
             }
         }
-        List<Integer> qosList = getTopicQos(subTopics);
+        String username = clientSession.getUsername();
+        List<Integer> qosList = new ArrayList<>(subTopics.size());
+        List<SubTopic> allowedTopics = new ArrayList<>(subTopics.size());
+        for (SubTopic t : subTopics) {
+            if (!jmqttAuth.subscribeVerify(clientId, username, t.getTopicName())) {
+                log.warn("SUBSCRIBE denied by ACL, clientId={}, username={}, topic={}", clientId, username, t.getTopicName());
+                qosList.add(clientSession.isMqtt5() ? (int) Reason.NOT_AUTHORIZED.getReasonCode() : 0x80);
+            } else {
+                qosList.add(Math.min(t.getQos(), brokerConfig.getMaximumQos()));
+                allowedTopics.add(t);
+            }
+        }
         MqttMessage subAckMessage = MessageUtil.getSubAckMessage(variableHeader.messageId(), qosList);
+        final List<SubTopic> granted = allowedTopics;
         clientSession.getCtx().writeAndFlush(subAckMessage).addListener(future -> {
-            if (future.isDone()) {
-                subscribe(clientSession, subTopics, variableHeader);
+            if (future.isDone() && !granted.isEmpty()) {
+                subscribe(clientSession, granted, variableHeader);
             }
         });
     }
@@ -81,14 +93,6 @@ public class Mqtt_3_4_subscription implements SubscriptionHandler {
             topicList.add(topic);
         }
         return topicList;
-    }
-
-    private List<Integer> getTopicQos(List<SubTopic> topics) {
-        List<Integer> qosList = new ArrayList<>(topics.size());
-        for (SubTopic topic : topics) {
-            qosList.add(Math.min(topic.getQos(), brokerConfig.getMaximumQos()));
-        }
-        return qosList;
     }
 
     protected void subscribe(ClientSession clientSession, List<SubTopic> subTopics, MqttMessageIdAndPropertiesVariableHeader variableHeader) {

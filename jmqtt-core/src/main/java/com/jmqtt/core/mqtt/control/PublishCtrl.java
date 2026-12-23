@@ -1,6 +1,7 @@
 package com.jmqtt.core.mqtt.control;
 
 import com.jmqtt.core.cluster.ClusterConfig;
+import com.jmqtt.core.exception.AclDeniedException;
 import com.jmqtt.core.exception.BrokerException;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
@@ -45,6 +46,11 @@ public class PublishCtrl extends BaseCtrl {
             Message message = handler.buildMessage(clientSession, publishMessage);
             handler.checkMessage(clientSession, fixedHeader, message)
                     .handleMessage(clientSession, message, fixedHeader.qosLevel());
+        } catch (AclDeniedException e) {
+            // MQTT5 QoS1/2 已回 PUBACK/PUBREC 0x87，不关闭连接；其余按 BrokerException 断连
+            if (!e.isAckSent()) {
+                MessageUtil.sendDisconnect(clientSession, e.getReason());
+            }
         } catch (BrokerException e) {
             log.error("publish message error, clientId: {}.", clientId, e);
             MessageUtil.sendDisconnect(clientSession, e.getReason());

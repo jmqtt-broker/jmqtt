@@ -17,7 +17,8 @@ import {
   PanelLeftOpen,
   Link2,
   Clock,
-  Shield
+  Shield,
+  ShieldCheck
 } from 'lucide-react';
 
 interface SubMenuItem {
@@ -42,7 +43,8 @@ const bridgeItem: SubMenuItem = { path: '/bridge', label: '数据桥接', icon: 
 const settingsItems: SubMenuItem[] = [
   { path: '/settings/users', label: '用户管理', icon: Users },
   { path: '/settings/mqtt', label: 'MQTT 配置', icon: Radio },
-  { path: '/settings/blacklist', label: '黑名单管理', icon: Shield }
+  { path: '/settings/blacklist', label: '黑名单管理', icon: Shield },
+  { path: '/settings/acl', label: 'ACL 权限', icon: ShieldCheck }
 ];
 
 interface SidebarProps {

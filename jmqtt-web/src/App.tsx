@@ -14,6 +14,7 @@ import MqttConfig from './pages/MqttConfig';
 import DataBridge from './pages/DataBridge';
 import DelayedMessages from './pages/DelayedMessages';
 import BlacklistManagement from './pages/BlacklistManagement';
+import AclManagement from './pages/AclManagement';
 import Login from './pages/Login';
 import { login as apiLogin, logout as apiLogout, getMe, UserInfo } from './api';
 
@@ -110,6 +111,7 @@ function AppContent() {
             <Route path="/settings/users" element={<UserManagement />} />
             <Route path="/settings/mqtt" element={<MqttConfig />} />
             <Route path="/settings/blacklist" element={<BlacklistManagement />} />
+            <Route path="/settings/acl" element={<AclManagement />} />
           </Routes>
         </main>
       </div>

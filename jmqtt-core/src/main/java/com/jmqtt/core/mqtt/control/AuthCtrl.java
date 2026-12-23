@@ -1,6 +1,7 @@
 package com.jmqtt.core.mqtt.control;
 
 import com.jmqtt.core.cluster.ClusterConfig;
+import com.jmqtt.core.exception.ConnectException;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.auth.scram.*;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
@@ -143,6 +144,26 @@ public class AuthCtrl extends BaseCtrl {
             MqttConnectVariableHeader variableHeader = connectMessage.variableHeader();
             boolean cleanStart = variableHeader.isCleanSession();
             String remoteAddress = ChannelHelper.getRemoteAddr(ctx.channel());
+
+            // SCRAM 认证身份来自 SCRAM 用户名，而非 CONNECT payload.userName；
+            // 先写入 Channel 供后续 ACL 判定与 SessionState 绑定，再做 CONNECT 级 ACL 校验。
+            String scramUsername = state.getUsername();
+            ChannelUtil.setUsername(ctx.channel(), scramUsername);
+            try {
+                handler.blackListVerify(ChannelHelper.getRemoteIp(ctx.channel()), clientId, scramUsername);
+            } catch (ConnectException banned) {
+                log.warn("CONNECT denied by blacklist, clientId={}, username={}", clientId, scramUsername);
+                ctx.writeAndFlush(MessageUtil.getConnectAckMessage(banned.getReasonCode(), false, null))
+                        .addListener(future -> { if (future.isDone()) ctx.close(); });
+                return;
+            }
+            if (!jmqttAuth.connectVerify(clientId, scramUsername)) {
+                log.warn("CONNECT denied by ACL, clientId={}, username={}", clientId, scramUsername);
+                ctx.writeAndFlush(MessageUtil.getConnectAckMessage(
+                        MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5, false, null))
+                        .addListener(future -> { if (future.isDone()) ctx.close(); });
+                return;
+            }
 
             handler.keepAliveVerify(clientId, ctx, variableHeader.keepAliveTimeSeconds())
                     .verifySuccess(ctx, clientId, cleanStart, remoteAddress, connectMessage);

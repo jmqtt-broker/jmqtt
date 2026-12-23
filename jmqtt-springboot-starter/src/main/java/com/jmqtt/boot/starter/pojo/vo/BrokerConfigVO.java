@@ -49,6 +49,8 @@ public class BrokerConfigVO {
     private Boolean enableDelayPub;
     /** 延迟发布最大并发数 */
     private Integer maxDelayPubConcurrency;
+    /** ACL 未命中任何规则时的默认策略：true=允许，false=拒绝 */
+    private Boolean aclDefaultAllow;
     /** 支持的 SCRAM 认证机制 */
     private List<String> scramSupportedMechanisms;
     /** SCRAM 认证状态超时时间（秒） */
@@ -100,6 +102,7 @@ public class BrokerConfigVO {
         vo.setRetainAvailable(b.getRetainAvailable());
         vo.setEnableDelayPub(b.isEnableDelayPub());
         vo.setMaxDelayPubConcurrency(b.getMaxDelayPubConcurrency());
+        vo.setAclDefaultAllow(b.getAclDefaultAllow());
         vo.setScramSupportedMechanisms(new ArrayList<>(b.getScram().getSupportedMechanisms()));
         vo.setScramAuthTimeoutSec(b.getScram().getAuthTimeoutSec());
         vo.setScramIterations(b.getScram().getIterations());

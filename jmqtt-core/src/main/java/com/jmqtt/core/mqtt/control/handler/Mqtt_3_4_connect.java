@@ -69,10 +69,20 @@ public class Mqtt_3_4_connect implements ConnectHandler {
     }
 
     public ConnectHandler blackListVerify(String remoteAddr, String clientId) {
-        if (!this.jmqttAuth.blacklistVerify(remoteAddr, clientId)) {
-            throw ConnectException.of(MqttConnectReturnCode.CONNECTION_REFUSED_BANNED, "authentication failed! client in blacklist.");
+        return blackListVerify(remoteAddr, clientId, null);
+    }
+
+    @Override
+    public ConnectHandler blackListVerify(String remoteAddr, String clientId, String username) {
+        if (!this.jmqttAuth.blacklistVerify(remoteAddr, clientId, username)) {
+            throw ConnectException.of(bannedReturnCode(), "authentication failed! client in blacklist.");
         }
         return this;
+    }
+
+    /** MQTT 3.1/3.1.1 无 0x8A Banned，使用 0x05 Not Authorized */
+    protected MqttConnectReturnCode bannedReturnCode() {
+        return MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED;
     }
 
     public ConnectHandler authentication(String clientId, String username, byte[] password, String defaultUser, String defaultPwd, boolean anonymousEnable) {
@@ -99,11 +109,15 @@ public class Mqtt_3_4_connect implements ConnectHandler {
                               String remoteAddress, MqttConnectMessage connectMessage) {
         MqttConnectVariableHeader variableHeader = connectMessage.variableHeader();
         int version = variableHeader.version();
-        // 给当前连接设置clientId和version
+        // 给当前连接设置clientId、version 和认证身份（SCRAM 路径会预先写入真实用户名）
         ChannelUtil.setClientId(ctx.channel(), clientId);
         ChannelUtil.setVersion(ctx.channel(), version);
+        if (ChannelUtil.getUsername(ctx.channel()) == null && connectMessage.payload() != null) {
+            ChannelUtil.setUsername(ctx.channel(), connectMessage.payload().userName());
+        }
+        String username = ChannelUtil.getUsername(ctx.channel());
         // 检测是否存在会话
-        boolean sessionPresent = handlePreviousClient(ctx, clientId, cleanStart, version);
+        boolean sessionPresent = handlePreviousClient(ctx, clientId, cleanStart, version, username);
         // 处理遗嘱消息
         handleWillMessage(clientId, variableHeader, connectMessage);
         // 保存会话
@@ -114,7 +128,7 @@ public class Mqtt_3_4_connect implements ConnectHandler {
         SessionState ss = SessionState.builder()
                 .brokerId(clusterConfig.getCurrentNodeName())
                 .clientId(clientId)
-                .username(connectMessage.payload() != null ? connectMessage.payload().userName() : null)
+                .username(username)
                 .version(version)
                 .state(SessionState.StateEnum.ONLINE)
                 .address(remoteAddress)
@@ -131,7 +145,8 @@ public class Mqtt_3_4_connect implements ConnectHandler {
         });
     }
 
-    protected boolean handlePreviousClient(ChannelHandlerContext ctx, String clientId, boolean cleanStart, int version) {
+    protected boolean handlePreviousClient(ChannelHandlerContext ctx, String clientId, boolean cleanStart,
+                                           int version, String username) {
         boolean present;
         ClientSession previous = ClientManager.getClient(clientId);
         if (previous != null) {
@@ -140,6 +155,7 @@ public class Mqtt_3_4_connect implements ConnectHandler {
             this.sessionStore.clearSession(clientId, true);
         }
         ClientSession clientSession = new ClientSession(clientId, cleanStart, version, ctx);
+        clientSession.setUsername(username);
         if (cleanStart) {
             present = false;
         } else {

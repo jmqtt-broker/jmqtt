@@ -310,6 +310,8 @@ export interface BrokerConfigVO {
   retainAvailable: boolean;
   enableDelayPub: boolean;
   maxDelayPubConcurrency: number;
+  /** ACL 未命中规则时的默认策略 */
+  aclDefaultAllow: boolean;
   scramSupportedMechanisms: string[];
   scramAuthTimeoutSec: number;
   /** SCRAM 预留参数（只读展示，当前认证逻辑未读取） */
@@ -377,5 +379,124 @@ export async function updateBrokerConfig(payload: BrokerConfigForm): Promise<Bro
   return request<BrokerConfigVO>('/broker-config', {
     method: 'PUT',
     body: JSON.stringify(payload)
+  });
+}
+
+/** ACL 规则 */
+export interface AclRuleVO {
+  id: string;
+  principalType: 'USERNAME' | 'CLIENT_ID';
+  principal: string;
+  action: 'CONNECT' | 'PUBLISH' | 'SUBSCRIBE';
+  topicFilter: string | null;
+  effect: 'ALLOW' | 'DENY';
+  priority: number;
+  enabled: boolean;
+  remark: string | null;
+  createTime: number;
+  updateTime: number;
+}
+
+export type AclRulePayload = Omit<AclRuleVO, 'id' | 'createTime' | 'updateTime'>;
+
+export interface AclRuleListParams {
+  page?: number;
+  pageSize?: number;
+  keyword?: string;
+  principalType?: string;
+  action?: string;
+}
+
+export async function getAclRules(params: AclRuleListParams = {}): Promise<PageResult<AclRuleVO>> {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') query.set(k, String(v));
+  });
+  const qs = query.toString();
+  return request<PageResult<AclRuleVO>>('/acl-rules' + (qs ? '?' + qs : ''));
+}
+
+export async function createAclRule(payload: AclRulePayload): Promise<AclRuleVO> {
+  return request<AclRuleVO>('/acl-rules', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateAclRule(id: string, payload: AclRulePayload): Promise<AclRuleVO> {
+  return request<AclRuleVO>('/acl-rules/' + encodeURIComponent(id), {
+    method: 'PUT',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function deleteAclRule(id: string): Promise<void> {
+  return request<void>('/acl-rules/' + encodeURIComponent(id), { method: 'DELETE' });
+}
+
+export async function setAclRuleEnabled(id: string, enabled: boolean): Promise<AclRuleVO> {
+  return request<AclRuleVO>('/acl-rules/' + encodeURIComponent(id) + '/enabled', {
+    method: 'PATCH',
+    body: JSON.stringify({ enabled })
+  });
+}
+
+/** 黑名单规则 */
+export interface BlacklistEntryVO {
+  id: string;
+  type: 'CLIENT_ID' | 'USERNAME' | 'IP';
+  value: string;
+  enabled: boolean;
+  /** 过期时间戳（毫秒），0 表示永久 */
+  expireAt: number;
+  reason: string | null;
+  createdBy: string | null;
+  updatedBy: string | null;
+  createTime: number;
+  updateTime: number;
+  status: 'active' | 'disabled' | 'expired';
+}
+
+export type BlacklistEntryPayload = Omit<BlacklistEntryVO, 'id' | 'createTime' | 'updateTime' | 'createdBy' | 'updatedBy' | 'status'>;
+
+export interface BlacklistListParams {
+  page?: number;
+  pageSize?: number;
+  keyword?: string;
+  type?: string;
+  status?: string;
+}
+
+export async function getBlacklistEntries(params: BlacklistListParams = {}): Promise<PageResult<BlacklistEntryVO>> {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') query.set(k, String(v));
+  });
+  const qs = query.toString();
+  return request<PageResult<BlacklistEntryVO>>('/blacklist' + (qs ? '?' + qs : ''));
+}
+
+export async function createBlacklistEntry(payload: BlacklistEntryPayload): Promise<BlacklistEntryVO> {
+  return request<BlacklistEntryVO>('/blacklist', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateBlacklistEntry(id: string, payload: BlacklistEntryPayload): Promise<BlacklistEntryVO> {
+  return request<BlacklistEntryVO>('/blacklist/' + encodeURIComponent(id), {
+    method: 'PUT',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function deleteBlacklistEntry(id: string): Promise<void> {
+  return request<void>('/blacklist/' + encodeURIComponent(id), { method: 'DELETE' });
+}
+
+export async function setBlacklistEntryEnabled(id: string, enabled: boolean): Promise<BlacklistEntryVO> {
+  return request<BlacklistEntryVO>('/blacklist/' + encodeURIComponent(id) + '/enabled', {
+    method: 'PATCH',
+    body: JSON.stringify({ enabled })
   });
 }

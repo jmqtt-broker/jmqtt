@@ -2,6 +2,7 @@ package com.jmqtt.core.mqtt.timer;
 
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
+import com.jmqtt.core.cluster.ClusterAclStore;
 import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.common.JmqttConst;
 import com.jmqtt.core.mqtt.JmqttContext;
@@ -65,6 +66,13 @@ public class TimerUtil {
                 releaseDelayPubQuotaOnce(task.getTimerId());
                 log.debug("delay publish: {}", task.getTimerId());
                 Message message = JSONUtil.toBean(task.getData(), Message.class);
+                String topic = (String) message.getHeader(MessageHeader.TOPIC);
+                String username = ClusterAclStore.resolveUsername(message.getClientId());
+                if (!ClusterAclStore.isAllowedPublish(message.getClientId(), username, topic)) {
+                    log.warn("delay publish denied by ACL, clientId={}, username={}, topic={}",
+                            message.getClientId(), username, topic);
+                    return;
+                }
                 JmqttContext.getMessageDispatcher().accept(message);
                 MessageStore messageStore = JmqttContext.getMessageStore();
                 Boolean retain = (Boolean) message.getHeader(MessageHeader.RETAIN);

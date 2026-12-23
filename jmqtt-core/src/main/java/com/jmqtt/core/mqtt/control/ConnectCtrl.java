@@ -105,11 +105,21 @@ public class ConnectCtrl extends BaseCtrl {
                 }
             }
 
+            String remoteIp = ChannelHelper.getRemoteIp(ctx.channel());
             handler.versionVerify(mqttVersion)
                     .clientIdVerify(clientId)
-                    .blackListVerify(remoteAddress, clientId)
-                    .authentication(clientId, userName, password, brokerConfig.getUser(), brokerConfig.getPassword(), brokerConfig.getAnonymous())
-                    .keepAliveVerify(clientId, ctx, variableHeader.keepAliveTimeSeconds())
+                    .blackListVerify(remoteIp, clientId)
+                    .authentication(clientId, userName, password, brokerConfig.getUser(), brokerConfig.getPassword(), brokerConfig.getAnonymous());
+            // 阶段 2：认证后按真实 username 复核黑名单（含 SCRAM 之外的常规认证路径）
+            handler.blackListVerify(remoteIp, clientId, userName);
+            if (!jmqttAuth.connectVerify(clientId, userName)) {
+                throw ConnectException.of(
+                        mqttVersion == MqttVersion.MQTT_5.protocolLevel()
+                                ? MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5
+                                : MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USER_NAME_OR_PASSWORD,
+                        "authentication failed! client not authorized.");
+            }
+            handler.keepAliveVerify(clientId, ctx, variableHeader.keepAliveTimeSeconds())
                     .verifySuccess(ctx, clientId, cleanStart, remoteAddress, connectMessage);
         } catch (ConnectException e) {
             log.warn("connect failure, remoteAddress = {}, clientId = {}, returnCode = {}, reasonString = {}", remoteAddress, clientId, e.getReasonCode(), e.getReasonString());
@@ -139,10 +149,11 @@ public class ConnectCtrl extends BaseCtrl {
     private void handleEnhancedAuth(ChannelHandlerContext ctx, MqttConnectMessage connectMessage,
                                      ConnectHandler handler, String authMethod, byte[] authData,
                                      String clientId, String remoteAddress) {
+        String remoteIp = ChannelHelper.getRemoteIp(ctx.channel());
         try {
             handler.versionVerify(MqttVersion.MQTT_5.protocolLevel())
                     .clientIdVerify(clientId)
-                    .blackListVerify(remoteAddress, clientId);
+                    .blackListVerify(remoteIp, clientId);
         } catch (ConnectException e) {
             ctx.writeAndFlush(MessageUtil.getConnectAckMessage(e.getReasonCode(), false, null))
                     .addListener(future -> { if (future.isDone()) ctx.close(); });
@@ -178,6 +189,14 @@ public class ConnectCtrl extends BaseCtrl {
             String clientFirstMessage = new String(authData, StandardCharsets.UTF_8);
             ScramState state = scramServer.parseClientFirstMessage(clientFirstMessage);
             state.setClientId(clientId);
+            // 阶段 1b：SCRAM 用户名已可知，提前拦截已封禁用户，避免无谓 SCRAM 校验开销
+            try {
+                handler.blackListVerify(remoteIp, clientId, state.getUsername());
+            } catch (ConnectException banned) {
+                ctx.writeAndFlush(MessageUtil.getConnectAckMessage(banned.getReasonCode(), false, null))
+                        .addListener(future -> { if (future.isDone()) ctx.close(); });
+                return;
+            }
 
             ScramPasswordVerifier verifier = jmqttAuth.getScramVerifier();
             if (verifier == null) {

@@ -61,6 +61,9 @@ public class JmqttCluster {
         // 阶段 2：8 个缓存的定义与持有委托给 ClusterCacheRegistry
         ClusterCacheRegistry.init(CLUSTER);
 
+        ClusterAclStore.init(CLUSTER);
+        ClusterBlacklistStore.init(CLUSTER);
+
         // 集群级延迟消息并发计数（替代 JVM 静态计数）
         delayPubCounter = CLUSTER.atomicLong("jmqtt-delay-pub-count", 0, true);
 
@@ -113,6 +116,8 @@ public class JmqttCluster {
             SubscriptionSync.close();
             ScheduleTaskSync.close();
             ClusterUserStore.close();
+            ClusterAclStore.close();
+            ClusterBlacklistStore.close();
             try {
                 CLUSTER.close();
             } catch (Exception ignored) {

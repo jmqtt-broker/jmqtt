@@ -67,6 +67,7 @@ public class BrokerConfigController {
         putBool(updates, "retainAvailable", form.getRetainAvailable());
         putBool(updates, "enableDelayPub", form.getEnableDelayPub());
         putInt(updates, "maxDelayPubConcurrency", form.getMaxDelayPubConcurrency(), 1, 65535, "延迟发布最大并发数");
+        putBool(updates, "aclDefaultAllow", form.getAclDefaultAllow());
         putMechanisms(updates, form.getScramSupportedMechanisms());
         putIntPath(updates, PREFIX + "scram.authTimeoutSec", form.getScramAuthTimeoutSec(), 1, 3600, "SCRAM 认证超时时间");
         putBoolPath(updates, "netty.noDelay", form.getNettyNoDelay());

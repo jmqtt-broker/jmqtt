@@ -1,6 +1,7 @@
 package com.jmqtt.core.mqtt.control.dispatcher;
 
 import com.jmqtt.core.cluster.record.ClusterMessage;
+import com.jmqtt.core.cluster.ClusterAclStore;
 import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.cluster.record.ClusterMessageRecord;
 import com.jmqtt.core.common.Control;
@@ -150,6 +151,15 @@ public class MessageDispatcher implements Control {
 
     public void send(Subscription subscription, Message message, boolean isRetain) {
         String subClientId = subscription.getClientId();
+        // 下发侧二次校验：覆盖本地投递、跨节点 MESSAGE_DISPATCH 与保留消息推送
+        if (ClusterAclStore.hasSubscribeRules()) {
+            String topic = (String) message.getHeader(MessageHeader.TOPIC);
+            String username = ClusterAclStore.resolveUsername(subClientId);
+            if (!ClusterAclStore.isAllowedReadTopic(subClientId, username, topic)) {
+                log.debug("[ACL] delivery blocked, clientId={}, topic={}", subClientId, topic);
+                return;
+            }
+        }
         if (ClientManager.containsClient(subClientId)) {
             ClientSession clientSession = ClientManager.getClient(subClientId);
             boolean mqtt5 = clientSession.isMqtt5();

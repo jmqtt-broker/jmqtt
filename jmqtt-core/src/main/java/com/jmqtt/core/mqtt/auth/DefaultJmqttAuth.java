@@ -1,5 +1,7 @@
 package com.jmqtt.core.mqtt.auth;
 
+import com.jmqtt.core.cluster.ClusterAclStore;
+import com.jmqtt.core.cluster.ClusterBlacklistStore;
 import com.jmqtt.core.cluster.ClusterUserStore;
 import com.jmqtt.core.mqtt.auth.scram.DefaultScramPasswordVerifier;
 import com.jmqtt.core.mqtt.auth.scram.ScramPasswordVerifier;
@@ -46,6 +48,31 @@ public class DefaultJmqttAuth implements JmqttAuth {
         } catch (Exception e) {
             log.warn("[UserStore] Failed to upsert default user '{}': {}", username, e.getMessage());
         }
+    }
+
+    @Override
+    public boolean blacklistVerify(String remoteAddr, String clientId) {
+        return !ClusterBlacklistStore.isBlocked(remoteAddr, clientId, null);
+    }
+
+    @Override
+    public boolean blacklistVerify(String remoteAddr, String clientId, String username) {
+        return !ClusterBlacklistStore.isBlocked(remoteAddr, clientId, username);
+    }
+
+    @Override
+    public boolean connectVerify(String clientId, String username) {
+        return ClusterAclStore.isAllowedConnect(clientId, username);
+    }
+
+    @Override
+    public boolean publishVerify(String clientId, String username, String topic) {
+        return ClusterAclStore.isAllowedPublish(clientId, username, topic);
+    }
+
+    @Override
+    public boolean subscribeVerify(String clientId, String username, String topicFilter) {
+        return ClusterAclStore.isAllowedSubscribe(clientId, username, topicFilter);
     }
 
     @Override

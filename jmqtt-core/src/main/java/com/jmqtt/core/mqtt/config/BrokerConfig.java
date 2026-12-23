@@ -53,6 +53,9 @@ public class BrokerConfig {
     // 延迟发布最大并发数，超过直接丢弃
     private Integer maxDelayPubConcurrency = 65535;
 
+    // ACL 未命中任何规则时的默认策略：true=允许（向后兼容），false=拒绝
+    private Boolean aclDefaultAllow = true;
+
     // SCRAM 增强认证配置
     private ScramConfig scram = new ScramConfig();
 

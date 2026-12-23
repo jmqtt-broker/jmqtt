@@ -12,7 +12,7 @@
 |------|------|------|
 | Java | 21 | Virtual Thread 语法、pattern matching 可用 |
 | Netty | 4.2.16.Final | MQTT Codec + HashedWheelTimer + QUIC |
-| Apache Ignite | 2.18.0 | 集群 + 分布式存储；8 个 IgniteCache + ContinuousQuery + messaging |
+| Apache Ignite | 2.18.0 | 集群 + 分布式存储；10 个 IgniteCache（含 ACL 规则、黑名单缓存）+ ContinuousQuery + messaging |
 | Hutool | 5.8.46 | 工具库 + YAML 配置加载 |
 | SnakeYAML | 2.7 | 配置解析 |
 | SLF4J / Logback | 2.0.18 / 1.5.34 | 日志 |

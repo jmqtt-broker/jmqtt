@@ -26,6 +26,7 @@ public class BrokerConfigForm {
     private Boolean retainAvailable;
     private Boolean enableDelayPub;
     private Integer maxDelayPubConcurrency;
+    private Boolean aclDefaultAllow;
     private List<String> scramSupportedMechanisms;
     private Integer scramAuthTimeoutSec;
 

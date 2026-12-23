@@ -84,6 +84,7 @@ type SwitchKey =
   | 'sharedSubscriptionAvailable'
   | 'retainAvailable'
   | 'anonymous'
+  | 'aclDefaultAllow'
   | 'nettyNoDelay'
   | 'nettySoKeepAlive'
   | 'nettyPooledByteBufAllocatorEnable';
@@ -97,6 +98,7 @@ const SWITCH_LABELS: Record<SwitchKey, string> = {
   sharedSubscriptionAvailable: '共享订阅',
   retainAvailable: '保留消息',
   anonymous: '允许匿名连接',
+  aclDefaultAllow: 'ACL 默认允许',
   nettyNoDelay: 'TCP_NODELAY',
   nettySoKeepAlive: 'TCP 保活',
   nettyPooledByteBufAllocatorEnable: '池化 ByteBuf 分配器'
@@ -738,6 +740,14 @@ export default function MqttConfig() {
                   disabled={readonly}
                   saving={!!savingSwitch.retainAvailable}
                   onChange={(checked) => handleSwitchChange('retainAvailable', checked)}
+                />
+                <ToggleItem
+                  label="ACL 默认允许"
+                  description="未命中任何 ACL 规则时是否放行；正式启用 ACL 后建议关闭"
+                  checked={form.aclDefaultAllow}
+                  disabled={readonly}
+                  saving={!!savingSwitch.aclDefaultAllow}
+                  onChange={(checked) => handleSwitchChange('aclDefaultAllow', checked)}
                 />
               </ConfigSection>
 

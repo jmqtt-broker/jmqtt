@@ -12,6 +12,8 @@ public class ChannelUtil {
 
     private static final AttributeKey<String> clientIdAttr = AttributeKey.valueOf("clientId");
 
+    private static final AttributeKey<String> usernameAttr = AttributeKey.valueOf("username");
+
     private static final AttributeKey<Integer> versionAttr = AttributeKey.valueOf("version");
 
     private static final AttributeKey<Boolean> mqtt5Attr = AttributeKey.valueOf("mqtt5");
@@ -29,6 +31,14 @@ public class ChannelUtil {
 
     public static String getClientId(Channel channel){
         return channel.attr(clientIdAttr).get();
+    }
+
+    public static void setUsername(Channel channel, String username){
+        channel.attr(usernameAttr).set(username);
+    }
+
+    public static String getUsername(Channel channel){
+        return channel.attr(usernameAttr).get();
     }
 
     public static void setVersion(Channel channel, int version){

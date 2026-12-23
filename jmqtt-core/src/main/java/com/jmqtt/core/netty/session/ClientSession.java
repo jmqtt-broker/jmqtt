@@ -19,6 +19,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class ClientSession {
 
     private String clientId;
+    /** 认证后的用户名（SCRAM 增强认证取 SCRAM 用户名；匿名连接为 null） */
+    private String username;
     private int version;
     private boolean cleanStart;
     private transient ChannelHandlerContext ctx;

@@ -1345,3 +1345,53 @@ QUIC 支持的核心设计优势是**业务代码完全不需要修改**：
 | MessageDispatcher write() | session.getCtx().writeAndFlush() | QuicStreamChannel Pipeline 直接写 ✅ | ❌ |
 | 所有 Ctrl 类 processCtrl() | ChannelHandlerContext | QuicStreamChannel 的 Context ✅ | ❌ |
 | 集群消息转发 | Ignite messaging | 完全独立于传输层 ✅ | ❌ |
+
+## 19. ACL 权限控制（基于 clientId / username）
+
+### 19.1 规则模型
+
+独立缓存 `jmqtt-acl`（`PARTITIONED + backups=1 + ATOMIC + WARM + SYNC`，`QueryEntity` SQL 表 `JMQTT_ACL`），不挂在 `UserCredentials` 上，因为 clientId 维度可能没有用户名且同一主体可对应多条规则。
+
+`AclRule`（普通 POJO，禁止 record）：`id`、`principalType`（`USERNAME` / `CLIENT_ID`）、`principal`（支持 `*` 通配该类主体）、`action`（`CONNECT` / `PUBLISH` / `SUBSCRIBE`）、`topicFilter`、`effect`（`ALLOW` / `DENY`）、`priority`、`enabled`、`remark`、时间戳。
+
+判定顺序：汇总 `USERNAME` 与 `CLIENT_ID` 两类规则并集 → **显式 DENY 优先** → `priority` 升序 → 主题具体度降序（按展开后的 filter 计算）→ 未命中取 `broker.aclDefaultAllow`（默认 `true`，正式启用 ACL 后建议关闭）。
+
+`topicFilter` 支持 `${clientId}`、`${username}` 占位符（如 `device/${clientId}/#`、`user/${username}/data`），在每次判定时按当前连接身份展开后再执行匹配/子集判定；仅允许这两个占位符（保存时校验），身份缺失或身份值含 `+`/`#` 通配符时该规则不命中，避免权限放大。
+
+### 19.2 身份传播与判定点
+
+- `ClientSession.username`、`ChannelUtil.usernameAttr` 与 `SessionState.username` 统一保存认证身份；SCRAM 增强认证取 `ScramState.getUsername()`，在 `AuthCtrl.handleContinue` 调用 `verifySuccess` 前写入，避免 CONNECT payload 用户名为空导致身份丢失。
+- `JmqttAuth` 扩展 `connectVerify` 与带 `username` 的 `publishVerify` / `subscribeVerify`，`DefaultJmqttAuth` 委托 `ClusterAclStore`。
+- CONNECT：`ConnectCtrl`（5.0 返回 `CONNECTION_REFUSED_NOT_AUTHORIZED_5` / 3.1.1 返回 `0x05`）与 `AuthCtrl` SCRAM 成功后。
+- PUBLISH：`Mqtt_3_4_message.checkMessage`；延迟主题按 `$delayed/{s}/{realTopic}` 的 `realTopic` 判定，到期后 `TimerUtil` 再判一次；5.0 QoS1/2 回 PUBACK/PUBREC `0x87` 不断连，其它断连。
+- SUBSCRIBE：`Mqtt_3_4_subscription.handleSubscription` 逐条生成 SUBACK（5.0 `0x87` / 3.1.1 `0x80`），拒绝项不落订阅也不推保留消息；订阅准入使用 `TopicFilterUtil.isSubset`，防止授权 `sensor/+` 却订阅 `sensor/#`。
+- 下发侧：`MessageDispatcher.send`、`ReSendDispatcher` 离线重发按实际消息 topic 二次校验（无 SUBSCRIBE 规则时零开销快路径）。
+
+### 19.3 集群同步与存量订阅回收
+
+各节点用 CQ 维护 `ConcurrentHashMap<PrincipalKey, List<AclRule>>` 本地快照，判定零网络 I/O；规则 CRUD 另走 Ignite Messaging 广播，触发快照刷新与 `revokeDeniedSubscriptions()`。回收只处理本节点 `brokerId` 下的订阅，避免跨节点删 `subscriptionCache` 导致 owner 本地订阅树收不到 REMOVED 事件。
+
+控制台：`/jmqtt-api/acl-rules`（查询对登录用户开放，写操作仅超管），前端「系统设置 → ACL 权限」；`broker.aclDefaultAllow` 作为即时生效 switch 在「MQTT 配置 → 功能开关」中维护。
+
+## 20. 黑名单封禁（基于 clientId / username / IP）
+
+### 20.1 规则模型与判定
+
+独立缓存 `jmqtt-blacklist`（`PARTITIONED + backups=1 + ATOMIC + WARM + SYNC`，`QueryEntity` SQL 表 `JMQTT_BLACKLIST`，对 `type`/`value`/`expireAt` 建索引），与 ACL 解耦：ACL 是主题级授权，黑名单是连接级「一票否决」。
+
+`BlacklistEntry`（普通 POJO，禁止 record）：`id`、`type`（`CLIENT_ID` / `USERNAME` / `IP`）、`value`（精确值；IP 支持精确地址或 CIDR，如 `192.168.1.0/24`、`2001:db8::/32`）、`enabled`、`expireAt`（毫秒时间戳，0 表示永久）、`reason`、`createdBy`、`updatedBy`、时间戳。
+
+三类规则为 **OR 关系**，任一启用的未过期规则命中即拒绝；过期判定在读路径执行（`expireAt > 0 && expireAt <= now` 即不命中）。`IpMatcher` 仅解析 IP/CIDR 字面量，绝不触发 DNS；IPv4-mapped IPv6 归一化为 IPv4，保存 CIDR 时主机位清零。`ChannelHelper.getRemoteIp()` 从 `InetSocketAddress` 提取纯 IP（不含端口）。
+
+### 20.2 双阶段挂载与拒绝码
+
+- **阶段 1（认证前）**：`ConnectCtrl` 与 `handleEnhancedAuth` 调用 `blackListVerify(remoteIp, clientId)`，先挡 clientId / IP，避免把认证开销浪费在已封禁连接上。
+- **阶段 1b（SCRAM 用户名可知时）**：`handleEnhancedAuth` 解析出 `ScramState.getUsername()` 后提前按 username 复核。
+- **阶段 2（认证后）**：`ConnectCtrl` 常规路径与 `AuthCtrl.handleContinue`（取 `ScramState.getUsername()`）在 `connectVerify` 前按真实 username 复核。
+- **拒绝码按版本分流**：`Mqtt_5_connect.bannedReturnCode()` 返回 `CONNECTION_REFUSED_BANNED`（`0x8A`）；`Mqtt_3_4_connect` 返回 `CONNECTION_REFUSED_NOT_AUTHORIZED`（`0x05`，3.1.1 无 0x8A）。
+
+### 20.3 集群同步与在线踢出
+
+各节点通过 CQ 维护按 `type` 分组的本地快照，判定零网络 I/O；规则 CRUD 另走 Ignite Messaging 广播，CQ 回调只更新本地内存、绝不写缓存。规则变更（新增/启用/编辑）后异步执行 `kickBlockedSessions()`：本节点命中会话直接 `ClientDisconnectUtil.disconnectLocal()`，集群其它节点命中会话按 `SessionState.brokerId` 单播 `CLIENT_DISCONNECT` 至 owner 节点；5.0 发 DISCONNECT `0x98`，3.x 直接关连接，走正常下线流程。解封无需额外动作，下次 CONNECT 自然放行。
+
+控制台：`/jmqtt-api/blacklist`（分页查询支持 `type`/`status`/`keyword` 过滤，CRUD + 启停，查询对登录用户开放，写操作仅超管），前端「系统设置 → 黑名单管理」已由 mock 数据切换为真实接口。

@@ -4,6 +4,8 @@ broker:
   # 该账户在控制台完全只读（不可编辑/改密/删除），既是 MQTT 凭据也是 Web 登录凭据。
   user: jmqtt
   password: jmqtt
+  # ACL 未命中任何规则时的默认策略；正式启用 ACL 后建议设为 false
+  aclDefaultAllow: true
 
 netty:
   tcpPort: 1883

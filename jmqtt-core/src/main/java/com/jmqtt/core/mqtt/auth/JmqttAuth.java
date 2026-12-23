@@ -29,13 +29,23 @@ public interface JmqttAuth {
     }
 
     /**
-     * 校验某个客户端是否在黑名单中
+     * 校验某个客户端是否在黑名单中（认证前，仅有 clientId / IP）
      * @param remoteAddr    远程IP
      * @param clientId      客户端clientId
      * @return  返回值
      */
-    default boolean blacklistVerify(String remoteAddr,String clientId) {
+    default boolean blacklistVerify(String remoteAddr, String clientId) {
         return true;
+    }
+
+    /**
+     * 校验某个客户端是否在黑名单中（认证后，username 为认证身份；SCRAM 取 SCRAM 用户名）
+     * @param remoteAddr    远程IP
+     * @param clientId      客户端clientId
+     * @param username      认证后的用户名（匿名连接为 null）
+     */
+    default boolean blacklistVerify(String remoteAddr, String clientId, String username) {
+        return blacklistVerify(remoteAddr, clientId);
     }
 
     /**
@@ -75,6 +85,15 @@ public interface JmqttAuth {
     }
 
     /**
+     * 校验某个客户端是否被允许接入（CONNECT 级 ACL）
+     * @param clientId  客户端clientId
+     * @param username  认证后的用户名（SCRAM 取 SCRAM 用户名，匿名连接为 null）
+     */
+    default boolean connectVerify(String clientId, String username) {
+        return true;
+    }
+
+    /**
      * 校验某个客户端是否可以发布消息到指定主题上
      * @param clientId  客户端clientId
      * @param topic     发布的主题
@@ -82,6 +101,11 @@ public interface JmqttAuth {
      */
     default boolean publishVerify(String clientId,String topic) {
         return true;
+    }
+
+    /** 带认证身份的发布 ACL 校验；默认委托旧签名，保持实现兼容 */
+    default boolean publishVerify(String clientId, String username, String topic) {
+        return publishVerify(clientId, topic);
     }
 
     /**
@@ -92,6 +116,11 @@ public interface JmqttAuth {
      */
     default boolean subscribeVerify(String clientId,String topic) {
         return true;
+    }
+
+    /** 带认证身份的订阅 ACL 校验；默认委托旧签名，保持实现兼容 */
+    default boolean subscribeVerify(String clientId, String username, String topicFilter) {
+        return subscribeVerify(clientId, topicFilter);
     }
 
     default List<String> supportedEnhancedAuthMethods() {

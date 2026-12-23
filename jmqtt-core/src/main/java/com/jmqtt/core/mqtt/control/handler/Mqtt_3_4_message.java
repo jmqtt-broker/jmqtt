@@ -1,6 +1,7 @@
 package com.jmqtt.core.mqtt.control.handler;
 
 import com.jmqtt.core.cluster.ClusterConfig;
+import com.jmqtt.core.exception.AclDeniedException;
 import com.jmqtt.core.exception.BrokerException;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
@@ -80,8 +81,26 @@ public class Mqtt_3_4_message implements MessageHandler {
     @Override
     public MessageHandler checkMessage(ClientSession clientSession, MqttFixedHeader fixedHeader, Message message) {
         String clientId = clientSession.getClientId();
-        if (!jmqttAuth.publishVerify(clientId, (String) message.getHeader(MessageHeader.TOPIC))) {
-            throw BrokerException.of(Reason.NOT_AUTHORIZED);
+        String username = clientSession.getUsername();
+        String topic = (String) message.getHeader(MessageHeader.TOPIC);
+        // 延迟主题按延迟到期后的真实 topic 判定 ACL，防止绕过对真实主题的发布限制
+        String aclTopic = topic;
+        if (brokerConfig.isEnableDelayPub() && TimerUtil.isDelayTopic(topic)) {
+            String realTopic = TimerUtil.extractRealTopic(topic);
+            if (realTopic != null && !realTopic.isEmpty()) {
+                aclTopic = realTopic;
+            }
+        }
+        if (!jmqttAuth.publishVerify(clientId, username, aclTopic)) {
+            log.warn("PUBLISH denied by ACL, clientId={}, username={}, topic={}", clientId, username, aclTopic);
+            if (clientSession.isMqtt5() && fixedHeader.qosLevel().value() > 0) {
+                MqttMessageType replyType = fixedHeader.qosLevel() == MqttQoS.AT_LEAST_ONCE
+                        ? MqttMessageType.PUBACK : MqttMessageType.PUBREC;
+                clientSession.getCtx().writeAndFlush(MessageUtil.getPubReplyMessage(
+                        message.getMsgId(), replyType, Reason.NOT_AUTHORIZED.getReasonCode(), null, false));
+                throw AclDeniedException.of(true);
+            }
+            throw AclDeniedException.of(false);
         }
         if (!brokerConfig.getRetainAvailable() && fixedHeader.isRetain()) {
             // broker没有开启保留消息功能，禁止发布保留消息

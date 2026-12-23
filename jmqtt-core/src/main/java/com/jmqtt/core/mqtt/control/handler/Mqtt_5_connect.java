@@ -27,6 +27,11 @@ public class Mqtt_5_connect extends Mqtt_3_4_connect {
         super(jmqttAuth, brokerConfig, clusterConfig, sessionStore, messageStore, subscriptionMatcher, reSendMessageService);
     }
 
+    @Override
+    protected MqttConnectReturnCode bannedReturnCode() {
+        return MqttConnectReturnCode.CONNECTION_REFUSED_BANNED;
+    }
+
     public ConnectHandler clientIdVerify(String clientId) {
         if (!this.jmqttAuth.clientIdVerify(clientId)) {
             throw ConnectException.of(MqttConnectReturnCode.CONNECTION_REFUSED_IDENTIFIER_REJECTED, "authentication failed! clientId not allowed.");
@@ -40,6 +45,10 @@ public class Mqtt_5_connect extends Mqtt_3_4_connect {
         int version = variableHeader.version();
         ChannelUtil.setClientId(ctx.channel(), clientId);
         ChannelUtil.setVersion(ctx.channel(), version);
+        if (ChannelUtil.getUsername(ctx.channel()) == null && connectMessage.payload() != null) {
+            ChannelUtil.setUsername(ctx.channel(), connectMessage.payload().userName());
+        }
+        String username = ChannelUtil.getUsername(ctx.channel());
         MqttProperties responseProperties = new MqttProperties();
         MqttProperties authProps = ctx.channel().attr(ChannelUtil.CONNACK_AUTH_PROPS_KEY).get();
         if (authProps != null) {
@@ -58,13 +67,13 @@ public class Mqtt_5_connect extends Mqtt_3_4_connect {
         }
         serverOptional(responseProperties);
         receiveMaximumOptional(clientId, variableHeader.properties());
-        boolean sessionPresent = handlePreviousClient(ctx, clientId, cleanStart, version);
+        boolean sessionPresent = handlePreviousClient(ctx, clientId, cleanStart, version, username);
         stopSessionAndWillMessageTimeout(clientId);
         handleWillMessage(clientId, variableHeader, connectMessage);
         SessionState ss = SessionState.builder()
                 .brokerId(clusterConfig.getCurrentNodeName())
                 .clientId(clientId)
-                .username(connectMessage.payload() != null ? connectMessage.payload().userName() : null)
+                .username(username)
                 .version(version)
                 .state(SessionState.StateEnum.ONLINE)
                 .address(remoteAddress)

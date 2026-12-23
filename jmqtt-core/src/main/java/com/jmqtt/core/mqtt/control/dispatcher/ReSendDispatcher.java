@@ -1,10 +1,12 @@
 package com.jmqtt.core.mqtt.control.dispatcher;
 
 import cn.hutool.core.collection.CollUtil;
+import com.jmqtt.core.cluster.ClusterAclStore;
 import com.jmqtt.core.common.Control;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.helper.Reason;
 import com.jmqtt.core.mqtt.model.Message;
+import com.jmqtt.core.mqtt.model.MessageHeader;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
@@ -129,6 +131,12 @@ public class ReSendDispatcher implements Control {
                     break;
                 }
                 for (Message off : batch) {
+                    if (ClusterAclStore.hasSubscribeRules()) {
+                        String topic = (String) off.getHeader(MessageHeader.TOPIC);
+                        if (!ClusterAclStore.isAllowedReadTopic(clientId, clientSession.getUsername(), topic)) {
+                            continue;
+                        }
+                    }
                     Object opt = off.getHeader("__sub_opt__");
                     SubscriptionOption subOption = opt instanceof SubscriptionOption ? (SubscriptionOption) opt : null;
                     dispatcherMessage(clientId, off, m ->
