@@ -308,6 +308,10 @@ export interface BrokerConfigVO {
   subscriptionIdentifierAvailable: boolean;
   sharedSubscriptionAvailable: boolean;
   retainAvailable: boolean;
+  /** 单客户端最大订阅数 */
+  maxSubscriptionsPerClient: number;
+  /** 订阅主题最大层级数 */
+  maxSubscriptionLevel: number;
   enableDelayPub: boolean;
   maxDelayPubConcurrency: number;
   /** ACL 未命中规则时的默认策略 */

@@ -24,6 +24,8 @@ public class BrokerConfigForm {
     private Boolean subscriptionIdentifierAvailable;
     private Boolean sharedSubscriptionAvailable;
     private Boolean retainAvailable;
+    private Integer maxSubscriptionsPerClient;
+    private Integer maxSubscriptionLevel;
     private Boolean enableDelayPub;
     private Integer maxDelayPubConcurrency;
     private Boolean aclDefaultAllow;

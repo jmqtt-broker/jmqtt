@@ -45,6 +45,10 @@ public class BrokerConfigVO {
     private Boolean sharedSubscriptionAvailable;
     /** 是否支持保留消息 */
     private Boolean retainAvailable;
+    /** 单客户端最大订阅数 */
+    private Integer maxSubscriptionsPerClient;
+    /** 订阅主题最大层级数 */
+    private Integer maxSubscriptionLevel;
     /** 是否开启延迟发布（$delayed/{seconds}/{topic}） */
     private Boolean enableDelayPub;
     /** 延迟发布最大并发数 */
@@ -100,6 +104,8 @@ public class BrokerConfigVO {
         vo.setSubscriptionIdentifierAvailable(b.getSubscriptionIdentifierAvailable());
         vo.setSharedSubscriptionAvailable(b.getSharedSubscriptionAvailable());
         vo.setRetainAvailable(b.getRetainAvailable());
+        vo.setMaxSubscriptionsPerClient(b.getMaxSubscriptionsPerClient());
+        vo.setMaxSubscriptionLevel(b.getMaxSubscriptionLevel());
         vo.setEnableDelayPub(b.isEnableDelayPub());
         vo.setMaxDelayPubConcurrency(b.getMaxDelayPubConcurrency());
         vo.setAclDefaultAllow(b.getAclDefaultAllow());

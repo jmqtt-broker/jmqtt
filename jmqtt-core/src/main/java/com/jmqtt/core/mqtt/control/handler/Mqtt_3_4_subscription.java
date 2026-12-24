@@ -9,6 +9,7 @@ import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.helper.Reason;
+import com.jmqtt.core.mqtt.helper.SubscriptionLimitValidator;
 import com.jmqtt.core.mqtt.model.SubTopic;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.store.MessageStore;
@@ -65,10 +66,15 @@ public class Mqtt_3_4_subscription implements SubscriptionHandler {
             }
         }
         String username = clientSession.getUsername();
+        byte[] limitRejections = SubscriptionLimitValidator.validate(
+                clientSession, subTopics, brokerConfig, sessionStore);
         List<Integer> qosList = new ArrayList<>(subTopics.size());
         List<SubTopic> allowedTopics = new ArrayList<>(subTopics.size());
-        for (SubTopic t : subTopics) {
-            if (!jmqttAuth.subscribeVerify(clientId, username, t.getTopicName())) {
+        for (int i = 0; i < subTopics.size(); i++) {
+            SubTopic t = subTopics.get(i);
+            if (limitRejections[i] != 0) {
+                qosList.add((int) limitRejections[i]);
+            } else if (!jmqttAuth.subscribeVerify(clientId, username, t.getTopicName())) {
                 log.warn("SUBSCRIBE denied by ACL, clientId={}, username={}, topic={}", clientId, username, t.getTopicName());
                 qosList.add(clientSession.isMqtt5() ? (int) Reason.NOT_AUTHORIZED.getReasonCode() : 0x80);
             } else {

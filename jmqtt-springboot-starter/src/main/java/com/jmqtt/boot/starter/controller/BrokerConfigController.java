@@ -65,6 +65,8 @@ public class BrokerConfigController {
         putBool(updates, "subscriptionIdentifierAvailable", form.getSubscriptionIdentifierAvailable());
         putBool(updates, "sharedSubscriptionAvailable", form.getSharedSubscriptionAvailable());
         putBool(updates, "retainAvailable", form.getRetainAvailable());
+        putInt(updates, "maxSubscriptionsPerClient", form.getMaxSubscriptionsPerClient(), 1, 10000, "单客户端最大订阅数");
+        putInt(updates, "maxSubscriptionLevel", form.getMaxSubscriptionLevel(), 1, 128, "最大订阅层级");
         putBool(updates, "enableDelayPub", form.getEnableDelayPub());
         putInt(updates, "maxDelayPubConcurrency", form.getMaxDelayPubConcurrency(), 1, 65535, "延迟发布最大并发数");
         putBool(updates, "aclDefaultAllow", form.getAclDefaultAllow());

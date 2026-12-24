@@ -42,6 +42,10 @@ public class BrokerConfig {
     private Boolean sharedSubscriptionAvailable = true;
     // 是否支持保留消息
     private Boolean retainAvailable = true;
+    // 单个客户端最大订阅数，默认 50
+    private Integer maxSubscriptionsPerClient = 50;
+    // 订阅主题最大层级数（按 / 分隔），默认 20
+    private Integer maxSubscriptionLevel = 20;
     // 支持的最大QOS等级
     private Integer maximumQos = MqttQoS.EXACTLY_ONCE.value();
 

@@ -105,13 +105,14 @@ const SWITCH_LABELS: Record<SwitchKey, string> = {
 };
 
 /** 各配置区域需点击「保存」的字段（switch 类型均即时提交，不在此列） */
-const SECTION_FIELDS: Record<'message' | 'connection' | 'features' | 'security' | 'netty', EditableKey[]> = {
+const SECTION_FIELDS: Record<'message' | 'connection' | 'features' | 'subscription' | 'security' | 'netty', EditableKey[]> = {
   message: [
     'maximumQos', 'maximumPacketSize', 'receiveMaximum', 'topicAliasMaximum',
     'maxDelayPubConcurrency', 'maxOfflineMsgNum'
   ],
   connection: ['defaultSessionTimeout', 'defaultKeepalive', 'connectConcurrency', 'clientIdPrefix'],
   features: [],
+  subscription: ['maxSubscriptionsPerClient', 'maxSubscriptionLevel'],
   security: ['scramSupportedMechanisms', 'scramAuthTimeoutSec'],
   netty: ['nettyTcpSndBuf', 'nettyTcpRcvBuf']
 };
@@ -749,6 +750,49 @@ export default function MqttConfig() {
                   saving={!!savingSwitch.aclDefaultAllow}
                   onChange={(checked) => handleSwitchChange('aclDefaultAllow', checked)}
                 />
+              </ConfigSection>
+
+              <ConfigSection
+                title="订阅配置"
+                icon={Filter}
+                onSave={() => submitSection('subscription')}
+                saving={savingSection === 'subscription'}
+                dirty={sectionDirty('subscription')}
+                readonly={readonly}
+              >
+                <ConfigItem
+                  label="单客户端最大订阅数"
+                  description="每个客户端允许同时保持的订阅主题上限（1 ~ 10000），重复订阅同一主题不重复计数"
+                >
+                  <input
+                    type="number"
+                    value={form.maxSubscriptionsPerClient}
+                    disabled={readonly}
+                    onChange={(e) => updateConfig('maxSubscriptionsPerClient', parseInt(e.target.value, 10) || 0)}
+                    className={inputClass}
+                    min={1}
+                    max={10000}
+                  />
+                </ConfigItem>
+
+                <ConfigItem
+                  label="最大订阅层级"
+                  description="订阅主题按 / 分隔的最大层级数（1 ~ 128），共享订阅不计 $share/{group} 前缀"
+                >
+                  <input
+                    type="number"
+                    value={form.maxSubscriptionLevel}
+                    disabled={readonly}
+                    onChange={(e) => updateConfig('maxSubscriptionLevel', parseInt(e.target.value, 10) || 0)}
+                    className={inputClass}
+                    min={1}
+                    max={128}
+                  />
+                </ConfigItem>
+
+                <p className="text-slate-500 text-xs">
+                  保存后同步到全部节点，对新 SUBSCRIBE 立即生效；超限条目在 SUBACK 中返回失败原因码，不影响已有订阅与连接。
+                </p>
               </ConfigSection>
 
               <ConfigSection

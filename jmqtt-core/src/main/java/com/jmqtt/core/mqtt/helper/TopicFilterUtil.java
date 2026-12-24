@@ -68,6 +68,15 @@ public final class TopicFilterUtil {
         return sb.toString();
     }
 
+    /** 统计订阅主题的层级数（按 / 分隔，保留空层级；共享订阅先剥离 $share/{group}/ 前缀） */
+    public static int topicLevelCount(String filter) {
+        String real = stripShare(filter);
+        if (real == null || real.isEmpty()) {
+            return 0;
+        }
+        return real.split("/", -1).length;
+    }
+
     /** 剥离 $share/{group}/ 前缀，返回真实 topicFilter */
     public static String stripShare(String filter) {
         if (filter == null) {

@@ -1003,6 +1003,8 @@ if (Boolean.TRUE.equals(option.getNoLocal())
 | 配置 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `maxOfflineMsgNum` | long | `1000` | 单客户端最大离线消息数，超过时自动 trim 最早的 |
+| `maxSubscriptionsPerClient` | Integer | `50` | 单客户端最大订阅数（重复订阅同一主题不重复计数） |
+| `maxSubscriptionLevel` | Integer | `20` | 订阅主题最大层级数（共享订阅剥离 `$share/{group}/` 后计数） |
 | `enableDownTopicAlias` | boolean | `true` | 下行 TopicAlias 总开关 |
 | `enableDelayPub` | boolean | `true` | 延迟发布（`$delayed/*`）总开关 |
 | `maxDelayPubConcurrency` | Integer | `65535` | 最大并发延迟消息数 |
@@ -1395,3 +1397,18 @@ QUIC 支持的核心设计优势是**业务代码完全不需要修改**：
 各节点通过 CQ 维护按 `type` 分组的本地快照，判定零网络 I/O；规则 CRUD 另走 Ignite Messaging 广播，CQ 回调只更新本地内存、绝不写缓存。规则变更（新增/启用/编辑）后异步执行 `kickBlockedSessions()`：本节点命中会话直接 `ClientDisconnectUtil.disconnectLocal()`，集群其它节点命中会话按 `SessionState.brokerId` 单播 `CLIENT_DISCONNECT` 至 owner 节点；5.0 发 DISCONNECT `0x98`，3.x 直接关连接，走正常下线流程。解封无需额外动作，下次 CONNECT 自然放行。
 
 控制台：`/jmqtt-api/blacklist`（分页查询支持 `type`/`status`/`keyword` 过滤，CRUD + 启停，查询对登录用户开放，写操作仅超管），前端「系统设置 → 黑名单管理」已由 mock 数据切换为真实接口。
+
+## 21. 订阅限额（单客户端订阅数 / 主题层级）
+
+### 21.1 配置项
+
+`BrokerConfig` 新增 `maxSubscriptionsPerClient`（默认 `50`）与 `maxSubscriptionLevel`（默认 `20`），由 `ConfigSync` 自动纳入 `jmqtt-global-broker-config` 集群全局配置，无需重启；控制台「MQTT 配置 → 订阅配置」可编辑，范围分别为 `1 ~ 10000` 与 `1 ~ 128`，仅超管可改。
+
+### 21.2 校验与拒绝码
+
+`SubscriptionLimitValidator.validate()` 在 `Mqtt_3_4_subscription.handleSubscription`（MQTT 3.1/3.1.1/5.0 共用）中于 ACL 判定前逐条执行：
+
+- **层级超限**：`TopicFilterUtil.topicLevelCount()` 按 `/` 分隔计数（保留空层级，如 `a/b/` 为 3 层），共享订阅先剥离 `$share/{group}/` 前缀；超限返回 SUBACK `0x8F`（Topic Filter invalid，仅 5.0）/ `0x80`（3.x）。
+- **数量超限**：以 `sessionStore.getSubscriptions(clientId)` 现有订阅主题集合为基数，同一 SUBSCRIBE 报文内重复主题以及重订阅已有主题均不重复计数；超限时返回 SUBACK `0x97`（Quota exceeded，仅 5.0）/ `0x80`（3.x）。
+
+限额拒绝逐条返回 SUBACK 失败原因码，不关闭连接、不影响同报文中其它订阅，也不推送保留消息；配置值 `<= 0` 视为不限。调低上限不会主动清理已有订阅，待客户端退订或会话过期后逐步低于上限。
