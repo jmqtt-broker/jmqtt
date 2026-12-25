@@ -1457,3 +1457,18 @@ Caffeine 认证缓存（独立 Cache 实例，非 `CacheHelper`）：
 | 订阅管理 | `wildcardSubscriptionAvailable`、`sharedSubscriptionAvailable`、`subscriptionIdentifierAvailable`、`maxSubscriptionsPerClient`（1~10000）、`maxSubscriptionLevel`（1~128） |
 
 `LocalSessionStore.maxOfflineMsgNum` 已由 `final` 改为可变字段（保留构造期兜底值），`getMaxOfflineMsgNum()` 始终优先读取集群全局配置，因此调大/调小上限后新消息入库即按新值裁剪。
+
+## 24. 集群管理页面（真实拓扑与缓存监控）
+
+控制台「集群管理」（`/monitor/nodes`）已由 `mockApi` 切换为 Ignite 真实只读巡检数据，支持 **10s 自动刷新开关**（偏好存 localStorage）与手动刷新。
+
+**core 门面**：`com.jmqtt.core.cluster.ClusterInspectionService`，提供 `summary()` / `nodes()` / `nodeDetail(brokerId)` / `caches()`：
+- 节点数据来自 `ignite.cluster().nodes()` 与 `ClusterMetrics`（角色取用户属性 `jmqtt.role`，brokerId 取 `consistentId()`，baseline 集合取 `currentBaselineTopology()`）；CPU 为节点 CPU 负载（0~1），堆内存为 JVM 堆使用量/百分比。
+- 在线连接数与订阅数通过 `sessionCache` / `subscriptionCache` 各一次**无 filter 的 `ScanQuery`**，在 Java 侧按 `brokerId` 归集（禁止自定义 Ignite lambda filter，避免 `SerializedLambda` 反序列化失败）；`SessionState.state == ONLINE` 计连接，`Subscription.brokerId` 计订阅。
+- 节点详情抽屉中，仅本节点附带启动期 `ClusterConfig` 只读快照，与 `BrokerConfigVO.clusterConfig` 口径一致。
+- 缓存监控来自 `ignite.cacheNames()` + `CacheConfiguration` + `cache.metrics()`；`ClusterCacheRegistry.createCache()` 新建缓存时开启 `setStatisticsEnabled(true)`，命中率在统计就绪后展示。条目数与命中率为查询节点本地指标，PARTITIONED 缓存含本节点备份分区。
+- 所有 Ignite 读写均 try-catch 就地降级，集群关闭/节点离开期间返回空列表或 `UNKNOWN`，不向管理端抛 500。
+
+**管理接口**（登录用户可读，无写操作）：`GET /jmqtt-api/cluster/summary`、`/cluster/nodes`、`/cluster/nodes/{brokerId}`、`/cluster/caches`，由 `ClusterController` 提供。页面概览卡展示集群状态、在线节点（Keeper/Worker 拆分）、在线连接总数、订阅总数与缓存数；节点列表支持搜索与角色/范围筛选；缓存监控区支持名称筛选。
+
+**边界**：不提供动态上下线、角色切换或 `ClusterConfig` 热改；这些均为启动期进程级参数（`ClusterConfig` 标有 `@LocalConfig`，不参与 `ConfigSync`），热改会破坏 baseline 与分区数据。

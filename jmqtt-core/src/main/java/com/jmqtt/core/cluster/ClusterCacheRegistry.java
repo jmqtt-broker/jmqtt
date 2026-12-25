@@ -49,14 +49,20 @@ public final class ClusterCacheRegistry {
 
     /** 按固定顺序创建/获取全部缓存，赋值顺序与 JmqttCluster.start() 原逻辑一致。 */
     public static void init(Ignite cluster) {
-        sessionCache = cluster.getOrCreateCache(sessionCacheConfig());
-        subscriptionCache = cluster.getOrCreateCache(subscriptionCacheConfig());
-        subscriptionIndexCache = cluster.getOrCreateCache(subscriptionIndexCacheConfig());
-        subscriptionBrokerIndexCache = cluster.getOrCreateCache(subscriptionBrokerIndexCacheConfig());
-        retainCache = cluster.getOrCreateCache(retainCacheConfig());
-        willCache = cluster.getOrCreateCache(willCacheConfig());
-        offlineMsgCache = cluster.getOrCreateCache(offlineMsgCacheConfig());
-        scheduleTaskCache = cluster.getOrCreateCache(scheduleTaskCacheConfig());
+        sessionCache = createCache(cluster, sessionCacheConfig());
+        subscriptionCache = createCache(cluster, subscriptionCacheConfig());
+        subscriptionIndexCache = createCache(cluster, subscriptionIndexCacheConfig());
+        subscriptionBrokerIndexCache = createCache(cluster, subscriptionBrokerIndexCacheConfig());
+        retainCache = createCache(cluster, retainCacheConfig());
+        willCache = createCache(cluster, willCacheConfig());
+        offlineMsgCache = createCache(cluster, offlineMsgCacheConfig());
+        scheduleTaskCache = createCache(cluster, scheduleTaskCacheConfig());
+    }
+
+    /** 新建缓存时开启 Ignite 统计，供集群管理页缓存监控区展示命中率与读写次数。 */
+    private static <K, V> IgniteCache<K, V> createCache(Ignite cluster, CacheConfiguration<K, V> cfg) {
+        cfg.setStatisticsEnabled(true);
+        return cluster.getOrCreateCache(cfg);
     }
 
     private static CacheConfiguration<String, SessionState> sessionCacheConfig() {

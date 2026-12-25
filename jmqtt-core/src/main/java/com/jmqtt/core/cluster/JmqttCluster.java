@@ -174,6 +174,10 @@ public class JmqttCluster {
         return CLUSTER;
     }
 
+    public static String getLocalBrokerId() {
+        return localBrokerId;
+    }
+
     // 阶段 2：8 个缓存 getter 保留在门面，委托给 ClusterCacheRegistry，外部调用方零改动
     public static IgniteCache<String, SessionState> getSessionCache() {
         return ClusterCacheRegistry.getSessionCache();

@@ -622,3 +622,79 @@ export async function setBlacklistEntryEnabled(id: string, enabled: boolean): Pr
     body: JSON.stringify({ enabled })
   });
 }
+
+/** 集群巡检：概要 / 节点 / 缓存监控 */
+export interface ClusterSummaryVO {
+  clusterState: string;
+  nodeCount: number;
+  keeperCount: number;
+  workerCount: number;
+  baselineNodeCount: number;
+  onlineConnections: number;
+  totalSubscriptions: number;
+  cacheCount: number;
+  localBrokerId: string | null;
+}
+
+export interface ClusterNodeVO {
+  brokerId: string;
+  nodeUuid: string | null;
+  role: string;
+  addresses: string[];
+  hostNames: string[];
+  version: string | null;
+  /** Ignite 节点 CPU 负载 0~1 */
+  cpuLoad: number;
+  heapUsed: number;
+  heapMax: number;
+  /** JVM 堆内存使用百分比 0~100 */
+  heapUsagePercent: number;
+  upTimeMs: number;
+  startTime: number;
+  threadCount: number;
+  totalCpus: number;
+  activeJobs: number;
+  onlineConnections: number;
+  subscriptionCount: number;
+  inBaseline: boolean;
+  local: boolean;
+}
+
+export interface ClusterNodeDetailVO extends ClusterNodeVO {
+  /** 仅本节点返回启动期集群配置快照 */
+  localConfig: Record<string, unknown> | null;
+}
+
+export interface ClusterCacheVO {
+  name: string;
+  cacheMode: string | null;
+  atomicityMode: string | null;
+  backups: number;
+  dataRegionName: string | null;
+  size: number;
+  heapEntriesCount: number;
+  offHeapEntriesCount: number;
+  cacheGets: number;
+  cachePuts: number;
+  cacheRemovals: number;
+  cacheHits: number;
+  cacheMisses: number;
+  hitPercent: number | null;
+  averageGetTime: number;
+}
+
+export function getClusterSummary(): Promise<ClusterSummaryVO> {
+  return request<ClusterSummaryVO>('/cluster/summary');
+}
+
+export function getClusterNodes(): Promise<ClusterNodeVO[]> {
+  return request<ClusterNodeVO[]>('/cluster/nodes');
+}
+
+export function getClusterNodeDetail(brokerId: string): Promise<ClusterNodeDetailVO> {
+  return request<ClusterNodeDetailVO>('/cluster/nodes/' + encodeURIComponent(brokerId));
+}
+
+export function getClusterCaches(): Promise<ClusterCacheVO[]> {
+  return request<ClusterCacheVO[]>('/cluster/caches');
+}
