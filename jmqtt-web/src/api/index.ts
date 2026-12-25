@@ -318,10 +318,11 @@ export interface BrokerConfigVO {
   aclDefaultAllow: boolean;
   scramSupportedMechanisms: string[];
   scramAuthTimeoutSec: number;
-  /** SCRAM 预留参数（只读展示，当前认证逻辑未读取） */
   scramIterations: number;
   scramSaltLength: number;
   scramMaxAttempts: number;
+  /** 外部 HTTP 认证配置 */
+  externalAuth: ExternalAuthVO;
   /** Netty 动态连接参数（集群同步，对新连接立即生效） */
   nettyNoDelay: boolean;
   nettySoKeepAlive: boolean;
@@ -369,9 +370,106 @@ export interface BrokerNettyStartupConfig {
   useEpoll: boolean;
 }
 
+export interface ExternalAuthHeaderVO {
+  name: string;
+  value: string;
+  configured: boolean;
+}
+
+export interface ExternalAuthVO {
+  enabled: boolean;
+  url: string;
+  mode: 'APPEND' | 'REPLACE';
+  failPolicy: 'DENY' | 'ALLOW';
+  headers: ExternalAuthHeaderVO[];
+  bodyTemplate: string;
+  connectTimeoutMs: number;
+  responseTimeoutMs: number;
+  leaseTimeoutMs: number;
+  retries: number;
+  poolMaxTotal: number;
+  poolMaxPerRoute: number;
+  idleTimeoutMs: number;
+  maxConnLifeMs: number;
+  validateAfterInactivityMs: number;
+  tlsInsecureSkipVerify: boolean;
+  cacheEnabled: boolean;
+  cacheSuccessTtlSec: number;
+  cacheDenyTtlSec: number;
+  cacheMaxSize: number;
+}
+
+export interface ExternalAuthHeaderForm {
+  name: string;
+  value: string;
+}
+
+export interface ExternalAuthForm {
+  enabled?: boolean;
+  url?: string;
+  mode?: 'APPEND' | 'REPLACE';
+  failPolicy?: 'DENY' | 'ALLOW';
+  headers?: ExternalAuthHeaderForm[];
+  bodyTemplate?: string;
+  connectTimeoutMs?: number;
+  responseTimeoutMs?: number;
+  leaseTimeoutMs?: number;
+  retries?: number;
+  poolMaxTotal?: number;
+  poolMaxPerRoute?: number;
+  idleTimeoutMs?: number;
+  maxConnLifeMs?: number;
+  validateAfterInactivityMs?: number;
+  tlsInsecureSkipVerify?: boolean;
+  cacheEnabled?: boolean;
+  cacheSuccessTtlSec?: number;
+  cacheDenyTtlSec?: number;
+  cacheMaxSize?: number;
+}
+
+export interface ExternalAuthDecision {
+  allowed: boolean;
+  skipped: boolean;
+  cacheable: boolean;
+  fromCache: boolean;
+  reason: string;
+  message: string;
+  responsePreview: string;
+  httpStatus: number;
+  elapsedMs: number;
+  renderedBody: string;
+}
+
+export interface ExternalAuthStats {
+  total: number;
+  allow: number;
+  deny: number;
+  error: number;
+  timeout: number;
+  cacheHit: number;
+  cacheMiss: number;
+  cacheSize: number;
+  poolActive: number;
+  poolAvailable: number;
+  poolPending: number;
+}
+
+export interface ExternalAuthTestForm {
+  clientId?: string;
+  username?: string;
+  password?: string;
+  remoteIp?: string;
+  protocolVersion?: number;
+  cleanStart?: boolean;
+  keepAlive?: number;
+  externalAuth?: ExternalAuthForm;
+}
+
 /** 仅提交变更字段，null/undefined 表示不修改 */
 export type BrokerConfigForm = Partial<Omit<BrokerConfigVO,
-  'startupConfig' | 'nettyStartupConfig' | 'clusterConfig' | 'scramIterations' | 'scramSaltLength' | 'scramMaxAttempts'>>;
+  'startupConfig' | 'nettyStartupConfig' | 'clusterConfig' | 'scramIterations' | 'scramSaltLength' | 'scramMaxAttempts' | 'externalAuth'>> & {
+  externalAuth?: ExternalAuthForm;
+};
 
 /** 获取当前集群生效的 MQTT 配置（所有登录用户可查看） */
 export async function getBrokerConfig(): Promise<BrokerConfigVO> {
@@ -384,6 +482,26 @@ export async function updateBrokerConfig(payload: BrokerConfigForm): Promise<Bro
     method: 'PUT',
     body: JSON.stringify(payload)
   });
+}
+
+/** 测试外部 HTTP 认证（使用表单配置，不落库，仅超级用户） */
+export async function testExternalAuth(payload: ExternalAuthTestForm): Promise<ExternalAuthDecision> {
+  return request<ExternalAuthDecision>('/broker-config/external-auth/test', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+/** 清空本节点外部认证缓存（仅超级用户） */
+export async function clearExternalAuthCache(): Promise<ExternalAuthStats> {
+  return request<ExternalAuthStats>('/broker-config/external-auth/cache/clear', {
+    method: 'POST'
+  });
+}
+
+/** 获取外部 HTTP 认证调用与缓存统计 */
+export async function getExternalAuthStats(): Promise<ExternalAuthStats> {
+  return request<ExternalAuthStats>('/broker-config/external-auth/stats');
 }
 
 /** ACL 规则 */

@@ -3,6 +3,8 @@ package com.jmqtt.core.mqtt.control;
 import com.jmqtt.core.cluster.ClusterConfig;
 import com.jmqtt.core.exception.ConnectException;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
+import com.jmqtt.core.mqtt.auth.external.ExternalAuthConfig;
+import com.jmqtt.core.mqtt.auth.external.ExternalAuthVerifier;
 import com.jmqtt.core.mqtt.auth.scram.AuthCode;
 import com.jmqtt.core.mqtt.auth.scram.ScramMechanism;
 import com.jmqtt.core.mqtt.auth.scram.ScramServer;
@@ -108,8 +110,12 @@ public class ConnectCtrl extends BaseCtrl {
             String remoteIp = ChannelHelper.getRemoteIp(ctx.channel());
             handler.versionVerify(mqttVersion)
                     .clientIdVerify(clientId)
-                    .blackListVerify(remoteIp, clientId)
-                    .authentication(clientId, userName, password, brokerConfig.getUser(), brokerConfig.getPassword(), brokerConfig.getAnonymous());
+                    .blackListVerify(remoteIp, clientId);
+            // REPLACE 模式跳过本地密码校验；内置管理员与匿名连接仍走本地策略
+            if (!shouldSkipLocalPassword(userName, password)) {
+                handler.authentication(clientId, userName, password,
+                        brokerConfig.getUser(), brokerConfig.getPassword(), brokerConfig.getAnonymous());
+            }
             // 阶段 2：认证后按真实 username 复核黑名单（含 SCRAM 之外的常规认证路径）
             handler.blackListVerify(remoteIp, clientId, userName);
             if (!jmqttAuth.connectVerify(clientId, userName)) {
@@ -119,6 +125,9 @@ public class ConnectCtrl extends BaseCtrl {
                                 : MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USER_NAME_OR_PASSWORD,
                         "authentication failed! client not authorized.");
             }
+            // 外部 HTTP 认证：内置管理员豁免、匿名连接豁免，拒绝时按版本返回 CONNACK 拒绝码
+            ExternalAuthVerifier.verify(clientId, userName, password, remoteIp, mqttVersion,
+                    cleanStart, variableHeader.keepAliveTimeSeconds(), brokerConfig);
             handler.keepAliveVerify(clientId, ctx, variableHeader.keepAliveTimeSeconds())
                     .verifySuccess(ctx, clientId, cleanStart, remoteAddress, connectMessage);
         } catch (ConnectException e) {
@@ -144,6 +153,22 @@ public class ConnectCtrl extends BaseCtrl {
                 connectSemaphore.release();
             }
         }
+    }
+
+    /** REPLACE 模式下仅跳过普通客户端的本地密码校验；内置管理员与匿名连接仍按本地策略处理 */
+    private boolean shouldSkipLocalPassword(String username, byte[] password) {
+        ExternalAuthConfig ext = brokerConfig.getExternalAuth();
+        if (ext == null || !ext.isEnabled()
+                || !ExternalAuthConfig.MODE_REPLACE.equalsIgnoreCase(ext.getMode())) {
+            return false;
+        }
+        String builtin = brokerConfig.getUser();
+        if (builtin != null && builtin.equals(username)) {
+            return false;
+        }
+        boolean noUsername = username == null || username.isBlank();
+        boolean noPassword = password == null || password.length == 0;
+        return !(noUsername && noPassword);
     }
 
     private void handleEnhancedAuth(ChannelHandlerContext ctx, MqttConnectMessage connectMessage,

@@ -3,6 +3,7 @@ package com.jmqtt.core.mqtt.control;
 import com.jmqtt.core.cluster.ClusterConfig;
 import com.jmqtt.core.exception.ConnectException;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
+import com.jmqtt.core.mqtt.auth.external.ExternalAuthVerifier;
 import com.jmqtt.core.mqtt.auth.scram.*;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.mqtt.config.ScramConfig;
@@ -159,8 +160,21 @@ public class AuthCtrl extends BaseCtrl {
             }
             if (!jmqttAuth.connectVerify(clientId, scramUsername)) {
                 log.warn("CONNECT denied by ACL, clientId={}, username={}", clientId, scramUsername);
+                clearPendingAuth(ctx);
                 ctx.writeAndFlush(MessageUtil.getConnectAckMessage(
                         MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5, false, null))
+                        .addListener(future -> { if (future.isDone()) ctx.close(); });
+                return;
+            }
+            try {
+                ExternalAuthVerifier.verify(clientId, scramUsername, null,
+                        ChannelHelper.getRemoteIp(ctx.channel()), MqttVersion.MQTT_5.protocolLevel(),
+                        cleanStart, variableHeader.keepAliveTimeSeconds(), brokerConfig);
+            } catch (ConnectException denied) {
+                log.warn("CONNECT denied by external auth, clientId={}, username={}, code={}",
+                        clientId, scramUsername, denied.getReasonCode());
+                clearPendingAuth(ctx);
+                ctx.writeAndFlush(MessageUtil.getConnectAckMessage(denied.getReasonCode(), false, null))
                         .addListener(future -> { if (future.isDone()) ctx.close(); });
                 return;
             }
@@ -168,14 +182,18 @@ public class AuthCtrl extends BaseCtrl {
             handler.keepAliveVerify(clientId, ctx, variableHeader.keepAliveTimeSeconds())
                     .verifySuccess(ctx, clientId, cleanStart, remoteAddress, connectMessage);
 
-            ctx.channel().attr(ChannelUtil.SCRAM_STATE_KEY).set(null);
-            ctx.channel().attr(ChannelUtil.PENDING_CLIENT_ID_KEY).set(null);
-            ctx.channel().attr(ChannelUtil.CONNECT_MESSAGE_KEY).set(null);
-            ctx.channel().attr(ChannelUtil.CONNECT_HANDLER_KEY).set(null);
-            ctx.channel().attr(ChannelUtil.CONNACK_AUTH_PROPS_KEY).set(null);
+            clearPendingAuth(ctx);
         } else {
             throw new IllegalArgumentException("unexpected phase: " + state.getPhase());
         }
+    }
+
+    private static void clearPendingAuth(ChannelHandlerContext ctx) {
+        ctx.channel().attr(ChannelUtil.SCRAM_STATE_KEY).set(null);
+        ctx.channel().attr(ChannelUtil.PENDING_CLIENT_ID_KEY).set(null);
+        ctx.channel().attr(ChannelUtil.CONNECT_MESSAGE_KEY).set(null);
+        ctx.channel().attr(ChannelUtil.CONNECT_HANDLER_KEY).set(null);
+        ctx.channel().attr(ChannelUtil.CONNACK_AUTH_PROPS_KEY).set(null);
     }
 
     private void handleReAuthenticate(ChannelHandlerContext ctx, ScramState state, byte[] authData) {

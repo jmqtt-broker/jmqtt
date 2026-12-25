@@ -1,6 +1,7 @@
 package com.jmqtt.core.mqtt.config;
 
 import com.jmqtt.core.cluster.PersistRegion;
+import com.jmqtt.core.mqtt.auth.external.ExternalAuthConfig;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -62,6 +63,9 @@ public class BrokerConfig {
 
     // SCRAM 增强认证配置
     private ScramConfig scram = new ScramConfig();
+
+    // 外部 HTTP 连接认证配置（集群同步）
+    private ExternalAuthConfig externalAuth = new ExternalAuthConfig();
 
     // Ignite DataRegion 内存与持久化配置
     private IgniteRegionConfig ignite = new IgniteRegionConfig();

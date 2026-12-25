@@ -12,13 +12,13 @@ import {
   Shield,
   Lock,
   Filter,
-  Send,
-  Play,
   RefreshCw,
   Network,
   Server,
-  Waypoints
+  Waypoints,
+  Globe
 } from 'lucide-react';
+import ExternalAuthSection, { toExternalAuthForm } from './ExternalAuthSection';
 import {
   getBrokerConfig,
   updateBrokerConfig,
@@ -26,42 +26,6 @@ import {
   type BrokerConfigVO,
   type BrokerConfigForm
 } from '../api';
-
-interface WebhookConfig {
-  enabled: boolean;
-  url: string;
-  timeout: number;
-}
-
-interface Webhooks {
-  clientAuth: WebhookConfig;
-  blacklistCheck: WebhookConfig;
-  subscribeAuth: WebhookConfig;
-  publishAuth: WebhookConfig;
-}
-
-const defaultWebhooks: Webhooks = {
-  clientAuth: {
-    enabled: false,
-    url: 'http://localhost:8080/webhook/client-auth',
-    timeout: 5000
-  },
-  blacklistCheck: {
-    enabled: false,
-    url: 'http://localhost:8080/webhook/blacklist-check',
-    timeout: 3000
-  },
-  subscribeAuth: {
-    enabled: false,
-    url: 'http://localhost:8080/webhook/subscribe-auth',
-    timeout: 5000
-  },
-  publishAuth: {
-    enabled: false,
-    url: 'http://localhost:8080/webhook/publish-auth',
-    timeout: 5000
-  }
-};
 
 const qosOptions = [
   { value: 0, label: 'QoS 0 - 最多一次', description: '消息可能丢失' },
@@ -231,16 +195,17 @@ const ReadonlyRows: React.FC<{ items: { label: string; value: React.ReactNode }[
 export default function MqttConfig() {
   const [config, setConfig] = useState<BrokerConfigVO | null>(null);
   const [form, setForm] = useState<BrokerConfigVO | null>(null);
-  const [webhooks, setWebhooks] = useState<Webhooks>(defaultWebhooks);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [savingSection, setSavingSection] = useState<string | null>(null);
   const [savingSwitch, setSavingSwitch] = useState<Partial<Record<SwitchKey, boolean>>>({});
+  const [switchingExternalAuth, setSwitchingExternalAuth] = useState<
+    Partial<Record<'enabled' | 'cacheEnabled' | 'tlsInsecureSkipVerify', boolean>>
+  >({});
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isSuperuser, setIsSuperuser] = useState<boolean | null>(null);
   const [activeTab, setActiveTab] = useState<'mqtt' | 'webhook'>('mqtt');
-  const [testResult, setTestResult] = useState<{hook: string; success: boolean; message: string} | null>(null);
   const savedTimer = useRef<number | undefined>(undefined);
 
   const flashSaved = useCallback(() => {
@@ -343,6 +308,48 @@ export default function MqttConfig() {
     }
   };
 
+  const externalAuthDirty = () =>
+    !!form && !!config &&
+    JSON.stringify(toExternalAuthForm(form.externalAuth)) !== JSON.stringify(toExternalAuthForm(config.externalAuth));
+
+  const submitExternalAuth = async () => {
+    if (!form || !config || readonly || savingSection) return;
+    setSavingSection('externalAuth');
+    setSaveError(null);
+    try {
+      const updated = await updateBrokerConfig({ externalAuth: toExternalAuthForm(form.externalAuth) });
+      setConfig(updated);
+      setForm(prev => prev ? { ...prev, externalAuth: updated.externalAuth } : updated);
+      flashSaved();
+    } catch (e: any) {
+      setSaveError(e?.message || '保存外部 HTTP 认证配置失败');
+    } finally {
+      setSavingSection(null);
+    }
+  };
+
+  type ExternalSwitchKey = 'enabled' | 'cacheEnabled' | 'tlsInsecureSkipVerify';
+  const handleExternalAuthSwitch = async (key: ExternalSwitchKey, checked: boolean) => {
+    if (!form || !config || readonly || switchingExternalAuth[key]) return;
+    const previous = config.externalAuth[key];
+    setForm(prev => prev ? { ...prev, externalAuth: { ...prev.externalAuth, [key]: checked } } : prev);
+    setSwitchingExternalAuth(prev => ({ ...prev, [key]: true }));
+    setSaveError(null);
+    try {
+      const updated = await updateBrokerConfig({ externalAuth: { [key]: checked } });
+      setConfig(updated);
+      setForm(prev => prev
+        ? { ...prev, externalAuth: { ...prev.externalAuth, [key]: updated.externalAuth[key] } }
+        : updated);
+      flashSaved();
+    } catch (e: any) {
+      setForm(prev => prev ? { ...prev, externalAuth: { ...prev.externalAuth, [key]: previous } } : prev);
+      setSaveError(e?.message || '开关更新失败，已恢复原值');
+    } finally {
+      setSwitchingExternalAuth(prev => ({ ...prev, [key]: false }));
+    }
+  };
+
   const toggleMechanism = (mechanism: string) => {
     if (!form || readonly) return;
     const current = form.scramSupportedMechanisms;
@@ -354,77 +361,6 @@ export default function MqttConfig() {
     }
   };
 
-  const updateWebhook = (key: keyof Webhooks, field: keyof WebhookConfig, value: any) => {
-    setWebhooks(prev => ({
-      ...prev,
-      [key]: { ...prev[key], [field]: value }
-    }));
-  };
-
-  const testWebhook = async (hookKey: keyof Webhooks, hookName: string) => {
-    const hook = webhooks[hookKey];
-    if (!hook.enabled || !hook.url) {
-      setTestResult({ hook: hookName, success: false, message: 'Webhook 未启用或 URL 为空' });
-      return;
-    }
-
-    setTestResult({ hook: hookName, success: true, message: '测试请求已发送，等待响应...' });
-    await new Promise(resolve => setTimeout(resolve, 1000));
-
-    const mockResponse = { code: 0, msg: 'success' };
-    if (mockResponse.code === 0) {
-      setTestResult({ hook: hookName, success: true, message: `测试成功: ${mockResponse.msg}` });
-    } else {
-      setTestResult({ hook: hookName, success: false, message: `测试失败: ${mockResponse.msg}` });
-    }
-    setTimeout(() => setTestResult(null), 3000);
-  };
-
-  const webhookConfigs = [
-    {
-      key: 'clientAuth' as keyof Webhooks,
-      title: '客户端登录认证',
-      icon: Lock,
-      description: 'MQTT 客户端连接时的登录认证 Hook',
-      params: [
-        { name: 'clientId', type: 'string', desc: '客户端 ID' },
-        { name: 'username', type: 'string', desc: '用户名' },
-        { name: 'password', type: 'string', desc: '密码' }
-      ]
-    },
-    {
-      key: 'blacklistCheck' as keyof Webhooks,
-      title: '黑名单校验',
-      icon: Shield,
-      description: '检查客户端是否在黑名单中',
-      params: [
-        { name: 'clientId', type: 'string', desc: '客户端 ID' },
-        { name: 'ip', type: 'string', desc: '客户端 IP 地址' },
-        { name: 'port', type: 'number', desc: '客户端端口' }
-      ]
-    },
-    {
-      key: 'subscribeAuth' as keyof Webhooks,
-      title: '订阅权限校验',
-      icon: Filter,
-      description: '判断客户端是否有权限订阅该 Topic',
-      params: [
-        { name: 'clientId', type: 'string', desc: '客户端 ID' },
-        { name: 'topic', type: 'string', desc: '订阅主题' }
-      ]
-    },
-    {
-      key: 'publishAuth' as keyof Webhooks,
-      title: '发布权限校验',
-      icon: Send,
-      description: '判断客户端是否有权限向该 Topic 发布消息',
-      params: [
-        { name: 'clientId', type: 'string', desc: '客户端 ID' },
-        { name: 'topic', type: 'string', desc: '发布主题' }
-      ]
-    }
-  ];
-
   return (
     <div className="p-6 space-y-6">
       <div className="flex items-center justify-between">
@@ -435,33 +371,31 @@ export default function MqttConfig() {
           </h1>
           <p className="text-slate-400 mt-1">配置 MQTT Broker 运行参数与 Webhook</p>
         </div>
-        {activeTab === 'mqtt' && (
-          <div className="flex items-center gap-3">
-            {saved && (
-              <motion.div
-                initial={{ opacity: 0, x: 20 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: 20 }}
-                className="flex items-center gap-2 text-emerald-400"
-              >
-                <CheckCircle2 className="w-5 h-5" />
-                <span className="text-sm">保存成功</span>
-              </motion.div>
-            )}
-            <button
-              type="button"
-              onClick={loadConfig}
-              title="重新加载集群当前配置"
-              className="flex items-center gap-2 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg transition-colors"
+        <div className="flex items-center gap-3">
+          {saved && (
+            <motion.div
+              initial={{ opacity: 0, x: 20 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: 20 }}
+              className="flex items-center gap-2 text-emerald-400"
             >
-              <RefreshCw className="w-4 h-4" />
-              刷新
-            </button>
-          </div>
-        )}
+              <CheckCircle2 className="w-5 h-5" />
+              <span className="text-sm">保存成功</span>
+            </motion.div>
+          )}
+          <button
+            type="button"
+            onClick={loadConfig}
+            title="重新加载集群当前配置"
+            className="flex items-center gap-2 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg transition-colors"
+          >
+            <RefreshCw className="w-4 h-4" />
+            刷新
+          </button>
+        </div>
       </div>
 
-      {(isSuperuser === false) && activeTab === 'mqtt' && (
+      {isSuperuser === false && (
         <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-sm flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
           当前账户为只读权限，仅超级用户可修改 MQTT 配置。
@@ -493,40 +427,23 @@ export default function MqttConfig() {
         </button>
       </div>
 
-      {testResult && (
-        <motion.div
-          initial={{ opacity: 0, y: -10 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -10 }}
-          className={`p-4 rounded-lg flex items-center gap-3 ${
-            testResult.success ? 'bg-emerald-500/20 text-emerald-400' : 'bg-red-500/20 text-red-400'
-          }`}
-        >
-          {testResult.success ? <CheckCircle2 className="w-5 h-5" /> : <AlertCircle className="w-5 h-5" />}
-          <div>
-            <p className="font-medium">{testResult.hook}</p>
-            <p className="text-sm opacity-80">{testResult.message}</p>
-          </div>
-        </motion.div>
+      {saveError && (
+        <div className="p-3 rounded-lg bg-red-500/20 text-red-400 text-sm flex items-center gap-2">
+          <AlertCircle className="w-4 h-4" />
+          {saveError}
+        </div>
       )}
 
-      {activeTab === 'mqtt' ? (
-        loadError ? (
-          <div className="p-4 rounded-lg bg-red-500/20 text-red-400 flex items-center gap-3">
-            <AlertCircle className="w-5 h-5" />
-            <span>{loadError}</span>
-            <button onClick={loadConfig} className="ml-auto underline text-sm">重试</button>
-          </div>
-        ) : loading || !form ? (
-          <div className="text-slate-400 text-sm py-10 text-center">正在加载 MQTT 配置...</div>
-        ) : (
-          <div className="space-y-6">
-            {saveError && (
-              <div className="p-3 rounded-lg bg-red-500/20 text-red-400 text-sm flex items-center gap-2">
-                <AlertCircle className="w-4 h-4" />
-                {saveError}
-              </div>
-            )}
+      {loadError ? (
+        <div className="p-4 rounded-lg bg-red-500/20 text-red-400 flex items-center gap-3">
+          <AlertCircle className="w-5 h-5" />
+          <span>{loadError}</span>
+          <button onClick={loadConfig} className="ml-auto underline text-sm">重试</button>
+        </div>
+      ) : loading || !form || !config ? (
+        <div className="text-slate-400 text-sm py-10 text-center">正在加载 MQTT 配置...</div>
+      ) : activeTab === 'mqtt' ? (
+        <div className="space-y-6">
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <ConfigSection
                 title="消息配置"
@@ -1056,119 +973,29 @@ export default function MqttConfig() {
                   </div>
                 </div>
               </ConfigSection>
-            </div>
-          </div>
-        )
-      ) : (
-        <div className="space-y-6">
-          <div className="bg-slate-800/50 border border-slate-700/50 rounded-xl p-6">
-            <div className="flex items-center gap-3 mb-4">
-              <div className="p-2 bg-blue-500/20 rounded-lg">
-                <Webhook className="w-5 h-5 text-blue-400" />
-              </div>
-              <div>
-                <h3 className="text-lg font-semibold text-white">Webhook 说明</h3>
-                <p className="text-slate-400 text-sm">所有 Webhook 使用 HTTP POST 请求，参数以 JSON 格式发送</p>
-              </div>
-            </div>
-            <div className="bg-slate-900/50 rounded-lg p-4">
-              <p className="text-slate-300 text-sm mb-2">响应格式：</p>
-              <pre className="text-slate-400 text-sm font-mono">
-{`{
-  "code": 0,    // 0 表示通过，非 0 表示未通过
-  "msg": ""     // 未通过时的原因说明
-}`}
-              </pre>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {webhookConfigs.map((webhook) => {
-              const hook = webhooks[webhook.key];
-              return (
-                <motion.div
-                  key={webhook.key}
-                  initial={{ opacity: 0, y: 20 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="bg-slate-800/50 border border-slate-700/50 rounded-xl p-6"
-                >
-                  <div className="flex items-center justify-between mb-4">
-                    <div className="flex items-center gap-3">
-                      <div className="p-2 bg-blue-500/20 rounded-lg">
-                        <webhook.icon className="w-5 h-5 text-blue-400" />
-                      </div>
-                      <div>
-                        <h3 className="text-lg font-semibold text-white">{webhook.title}</h3>
-                        <p className="text-slate-400 text-sm">{webhook.description}</p>
-                      </div>
-                    </div>
-                    <button
-                      onClick={() => updateWebhook(webhook.key, 'enabled', !hook.enabled)}
-                      className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                        hook.enabled ? 'bg-blue-500' : 'bg-slate-600'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                          hook.enabled ? 'translate-x-6' : 'translate-x-1'
-                        }`}
-                      />
-                    </button>
-                  </div>
-
-                  <div className="space-y-4">
-                    <div>
-                      <label className="text-slate-300 text-sm font-medium mb-2 block">请求 URL</label>
-                      <input
-                        type="text"
-                        value={hook.url}
-                        onChange={(e) => updateWebhook(webhook.key, 'url', e.target.value)}
-                        disabled={!hook.enabled}
-                        className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
-                        placeholder="http://localhost:8080/webhook/..."
-                      />
-                    </div>
-
-                    <div>
-                      <label className="text-slate-300 text-sm font-medium mb-2 block">超时时间 (ms)</label>
-                      <input
-                        type="number"
-                        value={hook.timeout}
-                        onChange={(e) => updateWebhook(webhook.key, 'timeout', parseInt(e.target.value) || 5000)}
-                        disabled={!hook.enabled}
-                        className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
-                        min={1000}
-                        max={30000}
-                        step={1000}
-                      />
-                    </div>
-
-                    <div>
-                      <label className="text-slate-300 text-sm font-medium mb-2 block">请求参数</label>
-                      <div className="bg-slate-900/50 rounded-lg p-3">
-                        {webhook.params.map((param, idx) => (
-                          <div key={param.name} className={`flex items-center justify-between py-1 ${idx !== webhook.params.length - 1 ? 'border-b border-slate-700/50' : ''}`}>
-                            <span className="text-slate-300 text-sm font-mono">{param.name}</span>
-                            <span className="text-slate-500 text-xs">{param.type}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <button
-                      onClick={() => testWebhook(webhook.key, webhook.title)}
-                      disabled={!hook.enabled}
-                      className="w-full flex items-center justify-center gap-2 px-4 py-2 bg-slate-700 hover:bg-slate-600 disabled:bg-slate-800 disabled:text-slate-500 text-slate-200 rounded-lg transition-colors"
-                    >
-                      <Play className="w-4 h-4" />
-                      测试 Webhook
-                    </button>
-                  </div>
-                </motion.div>
-              );
-            })}
           </div>
         </div>
+      ) : (
+        <ConfigSection
+          title="外部 HTTP 认证"
+          icon={Globe}
+          onSave={submitExternalAuth}
+          saving={savingSection === 'externalAuth'}
+          dirty={externalAuthDirty()}
+          readonly={readonly}
+          headerExtra={<span className="text-xs text-slate-400">POST JSON · 集群同步</span>}
+        >
+          <ExternalAuthSection
+            value={form.externalAuth}
+            baseValue={config.externalAuth}
+            readonly={readonly}
+            saving={savingSection === 'externalAuth'}
+            switching={switchingExternalAuth}
+            onChange={next => updateConfig('externalAuth', next)}
+            onSwitch={handleExternalAuthSwitch}
+            onClearCache={() => {}}
+          />
+        </ConfigSection>
       )}
     </div>
   );

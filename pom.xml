@@ -53,6 +53,7 @@
         <ignite.version>2.18.0</ignite.version>
         <snakeyaml.version>2.7</snakeyaml.version>
         <ssl.version>2.0.65.Final</ssl.version>
+        <httpclient5.version>5.4.4</httpclient5.version>
         <ignite.jvm.opts>
             -XX:MaxDirectMemorySize=8g
             --add-opens=java.base/java.lang=ALL-UNNAMED
@@ -119,6 +120,11 @@
                 <groupId>org.yaml</groupId>
                 <artifactId>snakeyaml</artifactId>
                 <version>${snakeyaml.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.httpcomponents.client5</groupId>
+                <artifactId>httpclient5</artifactId>
+                <version>${httpclient5.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

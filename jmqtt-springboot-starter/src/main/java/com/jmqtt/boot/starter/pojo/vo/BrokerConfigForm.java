@@ -32,10 +32,44 @@ public class BrokerConfigForm {
     private List<String> scramSupportedMechanisms;
     private Integer scramAuthTimeoutSec;
 
+    /** 外部 HTTP 认证配置（null 表示不修改该分组） */
+    private ExternalAuthForm externalAuth;
+
     /** Netty 动态连接参数（对应全局配置路径 netty.*） */
     private Boolean nettyNoDelay;
     private Boolean nettySoKeepAlive;
     private Integer nettyTcpSndBuf;
     private Integer nettyTcpRcvBuf;
     private Boolean nettyPooledByteBufAllocatorEnable;
+
+    /** 外部 HTTP 认证更新表单：null 字段表示不修改 */
+    @Data
+    public static class ExternalAuthForm {
+        private Boolean enabled;
+        private String url;
+        private String mode;
+        private String failPolicy;
+        private List<HeaderForm> headers;
+        private String bodyTemplate;
+        private Integer connectTimeoutMs;
+        private Integer responseTimeoutMs;
+        private Integer leaseTimeoutMs;
+        private Integer retries;
+        private Integer poolMaxTotal;
+        private Integer poolMaxPerRoute;
+        private Long idleTimeoutMs;
+        private Long maxConnLifeMs;
+        private Integer validateAfterInactivityMs;
+        private Boolean tlsInsecureSkipVerify;
+        private Boolean cacheEnabled;
+        private Integer cacheSuccessTtlSec;
+        private Integer cacheDenyTtlSec;
+        private Integer cacheMaxSize;
+    }
+
+    @Data
+    public static class HeaderForm {
+        private String name;
+        private String value;
+    }
 }

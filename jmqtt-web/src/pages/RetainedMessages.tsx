@@ -2,10 +2,20 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   FileText, Trash2, Plus, X, Clock, MessageSquare, Tag, Hash, Copy, CheckCircle2,
-  AlertCircle, Search, User, ChevronLeft, ChevronRight, RefreshCw, Shield
+  AlertCircle, Search, User, ChevronLeft, ChevronRight, RefreshCw, Shield, Settings
 } from 'lucide-react';
 import type { RetainedMessage } from '../types/mqtt';
 import { getRetainedMessages, publishRetainedMessage, deleteRetainedMessage, getMe } from '../api';
+import PageSettingsDrawer, { type SettingsField } from './PageSettingsDrawer';
+
+const SETTINGS_FIELDS: SettingsField[] = [
+  {
+    key: 'retainAvailable',
+    label: '支持保留消息',
+    description: '关闭后 Broker 不再保存新的保留消息，并在 CONNACK 中通告 Retain Available = 0',
+    type: 'switch'
+  }
+];
 
 const DEFAULT_PAGE_SIZE = 10;
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
@@ -99,6 +109,7 @@ export default function RetainedMessages() {
   const [isSuperuser, setIsSuperuser] = useState<boolean | null>(null);
   const [selectedMessage, setSelectedMessage] = useState<RetainedMessage | null>(null);
   const [showDetailDrawer, setShowDetailDrawer] = useState(false);
+  const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [messageToDelete, setMessageToDelete] = useState<string | null>(null);
@@ -279,6 +290,14 @@ export default function RetainedMessages() {
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             刷新
+          </button>
+          <button
+            onClick={() => setShowSettingsDrawer(true)}
+            title="保留消息配置"
+            className="flex items-center gap-2 px-3 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors"
+          >
+            <Settings className="w-4 h-4" />
+            设置
           </button>
           <button
             onClick={() => { setPublishError(''); setShowCreateModal(true); }}
@@ -688,6 +707,14 @@ export default function RetainedMessages() {
           </motion.div>
         </div>
       )}
+      <PageSettingsDrawer
+        open={showSettingsDrawer}
+        title="保留消息设置"
+        subtitle="与「MQTT 配置」中的保留消息开关等效，集群同步"
+        fields={SETTINGS_FIELDS}
+        readonly={isSuperuser !== true}
+        onClose={() => setShowSettingsDrawer(false)}
+      />
     </div>
   );
 }

@@ -21,7 +21,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public class LocalSessionStore implements SessionStore {
 
     private final SubscriptionMatcher subscriptionMatcher;
-    private final long maxOfflineMsgNum;
+    /** 构造期兜底值；运行时优先从集群全局配置动态读取，见 getMaxOfflineMsgNum() */
+    private long maxOfflineMsgNum;
 
     private final Map<String, SessionState> sessionCache = new ConcurrentHashMap<>(512);
 
@@ -44,6 +45,10 @@ public class LocalSessionStore implements SessionStore {
         } catch (Exception ignored) {
         }
         return maxOfflineMsgNum;
+    }
+
+    public void setMaxOfflineMsgNum(long maxOfflineMsgNum) {
+        this.maxOfflineMsgNum = maxOfflineMsgNum;
     }
 
     @Override

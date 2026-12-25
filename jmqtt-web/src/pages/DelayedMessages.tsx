@@ -2,10 +2,28 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Clock, Trash2, X, User, MessageSquare, AlertCircle, Tag, Hash, Copy,
-  CheckCircle2, FileText, ChevronLeft, ChevronRight, Search, RefreshCw, Shield, Server
+  CheckCircle2, FileText, ChevronLeft, ChevronRight, Search, RefreshCw, Shield, Server, Settings
 } from 'lucide-react';
 import type { DelayedMessage } from '../types/mqtt';
 import { getDelayedMessages, deleteDelayedMessage, getMe } from '../api';
+import PageSettingsDrawer, { type SettingsField } from './PageSettingsDrawer';
+
+const SETTINGS_FIELDS: SettingsField[] = [
+  {
+    key: 'enableDelayPub',
+    label: '启用延时发布',
+    description: '允许通过 $delayed/{seconds}/{topic} 发布延时消息',
+    type: 'switch'
+  },
+  {
+    key: 'maxDelayPubConcurrency',
+    label: '延迟发布最大并发数',
+    description: '同时等待投递的延时任务上限，超过直接丢弃',
+    type: 'number',
+    min: 1,
+    max: 65535
+  }
+];
 
 const DEFAULT_PAGE_SIZE = 10;
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
@@ -76,6 +94,7 @@ export default function DelayedMessages() {
   const [isSuperuser, setIsSuperuser] = useState<boolean | null>(null);
   const [selectedMessage, setSelectedMessage] = useState<DelayedMessage | null>(null);
   const [showDetailDrawer, setShowDetailDrawer] = useState(false);
+  const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [messageToDelete, setMessageToDelete] = useState<DelayedMessage | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -229,14 +248,24 @@ export default function DelayedMessages() {
           <Clock className="w-6 h-6 text-purple-400" />
           <h1 className="text-2xl font-bold text-white">延时消息管理</h1>
         </div>
-        <button
-          onClick={() => loadMessages(page, pageSize, appliedClient, appliedTopic)}
-          disabled={loading}
-          className="flex items-center gap-2 px-3 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors disabled:opacity-50"
-        >
-          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          刷新
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => loadMessages(page, pageSize, appliedClient, appliedTopic)}
+            disabled={loading}
+            className="flex items-center gap-2 px-3 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors disabled:opacity-50"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            刷新
+          </button>
+          <button
+            onClick={() => setShowSettingsDrawer(true)}
+            title="延时发布配置"
+            className="flex items-center gap-2 px-3 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors"
+          >
+            <Settings className="w-4 h-4" />
+            设置
+          </button>
+        </div>
       </div>
 
       {isSuperuser === false && (
@@ -583,6 +612,15 @@ export default function DelayedMessages() {
           </motion.div>
         </div>
       )}
+
+      <PageSettingsDrawer
+        open={showSettingsDrawer}
+        title="延时发布设置"
+        subtitle="与「MQTT 配置」中的延时发布配置等效，集群同步"
+        fields={SETTINGS_FIELDS}
+        readonly={isSuperuser !== true}
+        onClose={() => setShowSettingsDrawer(false)}
+      />
     </div>
   );
 }

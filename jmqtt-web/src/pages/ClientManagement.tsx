@@ -6,7 +6,10 @@ import {
   ChevronLeft, ChevronRight, RefreshCw, Clock, Power, Shield
 } from 'lucide-react';
 import type { ClientSession, ClientStatus } from '../types/mqtt';
-import { getClients, getMe, disconnectClient } from '../api';
+import {
+  getClients, getMe, disconnectClient, createBlacklistEntry,
+  type BlacklistEntryPayload
+} from '../api';
 
 const DEFAULT_PAGE_SIZE = 10;
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
@@ -56,6 +59,65 @@ function renderExpireTime(expireTime: number | null | undefined, now: number) {
   return <span>{formatTime(expireTime)}</span>;
 }
 
+type BlacklistType = 'CLIENT_ID' | 'USERNAME' | 'IP';
+type DurationUnit = 'minutes' | 'hours' | 'days';
+
+interface BlacklistFormState {
+  type: BlacklistType;
+  value: string;
+  isPermanent: boolean;
+  duration: number;
+  durationUnit: DurationUnit;
+  reason: string;
+}
+
+const DURATION_MULTIPLIERS: Record<DurationUnit, number> = {
+  minutes: 60 * 1000,
+  hours: 60 * 60 * 1000,
+  days: 24 * 60 * 60 * 1000
+};
+
+function extractIp(address?: string | null): string {
+  if (!address) return '';
+  let s = address.trim();
+  if (s.startsWith('/')) s = s.slice(1);
+  if (s.startsWith('[')) {
+    const end = s.indexOf(']');
+    return end > 0 ? s.slice(1, end) : s;
+  }
+  const colon = s.lastIndexOf(':');
+  if (colon > 0 && s.indexOf(':') === colon && /^\d+$/.test(s.slice(colon + 1))) {
+    return s.slice(0, colon);
+  }
+  return s;
+}
+
+function isValidIpv4(ip: string): boolean {
+  const parts = ip.split('.');
+  return parts.length === 4 && parts.every(p => /^\d{1,3}$/.test(p) && Number(p) <= 255);
+}
+
+/** 前端预校验精确 IP 或 CIDR，最终以服务端校验为准 */
+function isValidIpSpec(spec: string): boolean {
+  const text = spec.trim();
+  const slash = text.indexOf('/');
+  const ip = slash < 0 ? text : text.substring(0, slash);
+  const prefix = slash < 0 ? null : text.substring(slash + 1);
+  const isV4 = isValidIpv4(ip);
+  const isV6 = !isV4 && ip.includes(':') && /^[0-9a-fA-F:.]+$/.test(ip);
+  if (!isV4 && !isV6) return false;
+  if (prefix === null) return true;
+  if (!/^\d+$/.test(prefix)) return false;
+  const p = Number(prefix);
+  return p >= 0 && p <= (isV4 ? 32 : 128);
+}
+
+function clientBlacklistValue(client: ClientSession, type: BlacklistType): string {
+  if (type === 'CLIENT_ID') return client.clientId || '';
+  if (type === 'USERNAME') return client.username || '';
+  return extractIp(client.address);
+}
+
 const STATUS_META: Record<ClientStatus, { label: string; badge: string; dot: string }> = {
   ONLINE: { label: '在线', badge: 'bg-emerald-500/15 text-emerald-400', dot: 'bg-emerald-400' },
   OFFLINE: { label: '离线', badge: 'bg-amber-500/15 text-amber-400', dot: 'bg-amber-400' },
@@ -79,6 +141,17 @@ export default function ClientManagement() {
   const [disconnectTarget, setDisconnectTarget] = useState<ClientSession | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
   const [disconnectError, setDisconnectError] = useState('');
+  const [blacklistTarget, setBlacklistTarget] = useState<ClientSession | null>(null);
+  const [blacklistForm, setBlacklistForm] = useState<BlacklistFormState>({
+    type: 'CLIENT_ID',
+    value: '',
+    isPermanent: true,
+    duration: 1,
+    durationUnit: 'hours',
+    reason: ''
+  });
+  const [blacklisting, setBlacklisting] = useState(false);
+  const [blacklistError, setBlacklistError] = useState('');
   const [now, setNow] = useState<number>(() => Date.now());
 
   const fetchClients = async (p: number, ps: number, kw: string, version: string) => {
@@ -205,6 +278,72 @@ export default function ClientManagement() {
     }
   };
 
+  const openBlacklist = (client: ClientSession) => {
+    setBlacklistError('');
+    setBlacklistTarget(client);
+    setBlacklistForm({
+      type: 'CLIENT_ID',
+      value: client.clientId || '',
+      isPermanent: true,
+      duration: 1,
+      durationUnit: 'hours',
+      reason: ''
+    });
+  };
+
+  const switchBlacklistType = (type: BlacklistType) => {
+    if (!blacklistTarget) return;
+    setBlacklistError('');
+    setBlacklistForm(prev => ({
+      ...prev,
+      type,
+      value: clientBlacklistValue(blacklistTarget, type)
+    }));
+  };
+
+  const confirmBlacklist = async () => {
+    if (!blacklistTarget) return;
+    const value = blacklistForm.value.trim();
+    if (!value) {
+      setBlacklistError('封禁值不能为空');
+      return;
+    }
+    if (value.length > 128) {
+      setBlacklistError('封禁值不能超过 128 个字符');
+      return;
+    }
+    if (blacklistForm.type === 'IP' && !isValidIpSpec(value)) {
+      setBlacklistError('请输入有效的 IP 地址或 CIDR 网段（如 192.168.1.1 或 192.168.1.0/24）');
+      return;
+    }
+    if (!blacklistForm.isPermanent && (blacklistForm.duration <= 0 || blacklistForm.duration > 36500)) {
+      setBlacklistError('封禁时长需在 1 ~ 36500 之间');
+      return;
+    }
+    const payload: BlacklistEntryPayload = {
+      type: blacklistForm.type,
+      value,
+      enabled: true,
+      expireAt: blacklistForm.isPermanent
+        ? 0
+        : Date.now() + blacklistForm.duration * DURATION_MULTIPLIERS[blacklistForm.durationUnit],
+      reason: blacklistForm.reason.trim() || null
+    };
+    try {
+      setBlacklisting(true);
+      setBlacklistError('');
+      await createBlacklistEntry(payload);
+      setBlacklistTarget(null);
+      // 规则变更会异步踢掉在线会话，等待服务端处理后再刷新列表
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await fetchClients(page, pageSize, appliedKeyword, protocolVersion);
+    } catch (e) {
+      setBlacklistError(e instanceof Error ? e.message : '加入黑名单失败');
+    } finally {
+      setBlacklisting(false);
+    }
+  };
+
   return (
     <div className="p-6">
       <div className="mb-6 flex items-center justify-between">
@@ -225,7 +364,7 @@ export default function ClientManagement() {
       {isSuperuser === false && (
         <div className="mb-4 flex items-center gap-2 px-4 py-3 bg-amber-500/10 border border-amber-500/30 rounded-lg text-amber-300 text-sm">
           <Shield className="w-4 h-4" />
-          当前账户不是超级用户，仅可查看客户端会话，无法断开连接。
+          当前账户不是超级用户，仅可查看客户端会话，无法断开连接或加入黑名单。
         </div>
       )}
 
@@ -348,9 +487,13 @@ export default function ClientManagement() {
                           <Power className="w-4 h-4" />
                         </button>
                         <button
-                          disabled
-                          className="p-2 text-amber-400/40 rounded-lg cursor-not-allowed"
-                          title="加入黑名单（暂未实现）"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openBlacklist(client);
+                          }}
+                          disabled={isSuperuser !== true}
+                          className="p-2 text-amber-400 hover:bg-amber-500/20 rounded-lg transition-colors disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                          title={isSuperuser !== true ? '仅超级用户可操作' : '加入黑名单'}
                         >
                           <Shield className="w-4 h-4" />
                         </button>
@@ -539,6 +682,160 @@ export default function ClientManagement() {
                   {disconnecting ? '断开中...' : '确认断开'}
                 </button>
               </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {blacklistTarget && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/50 flex items-center justify-center z-[60] p-4"
+            onClick={() => { if (!blacklisting) setBlacklistTarget(null); }}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-slate-800 rounded-xl border border-slate-700 max-w-lg w-full p-6 max-h-[90vh] overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-3 mb-4">
+                <div className="w-10 h-10 rounded-lg bg-amber-500/20 flex items-center justify-center flex-shrink-0">
+                  <Shield className="w-5 h-5 text-amber-400" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-white">加入黑名单</h3>
+                  <p className="text-slate-400 text-sm">
+                    为客户端 <span className="text-white font-mono break-all">{blacklistTarget.clientId}</span> 添加封禁规则
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={(e) => { e.preventDefault(); confirmBlacklist(); }} className="space-y-4">
+                <div>
+                  <label className="block text-slate-300 text-sm font-medium mb-1.5">封禁维度</label>
+                  <select
+                    value={blacklistForm.type}
+                    onChange={(e) => switchBlacklistType(e.target.value as BlacklistType)}
+                    disabled={blacklisting}
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-sm focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                  >
+                    <option value="CLIENT_ID">客户端ID</option>
+                    <option value="USERNAME" disabled={!blacklistTarget.username}>
+                      用户名{blacklistTarget.username ? '' : '（该客户端无用户名）'}
+                    </option>
+                    <option value="IP" disabled={!isValidIpSpec(extractIp(blacklistTarget.address))}>
+                      IP地址/IP段{isValidIpSpec(extractIp(blacklistTarget.address)) ? '' : '（未获取到有效IP）'}
+                    </option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-slate-300 text-sm font-medium mb-1.5">封禁值</label>
+                  <input
+                    type="text"
+                    value={blacklistForm.value}
+                    onChange={(e) => setBlacklistForm(prev => ({ ...prev, value: e.target.value }))}
+                    disabled={blacklisting}
+                    placeholder={blacklistForm.type === 'IP' ? '精确 IP 或 CIDR，如 192.168.1.0/24' : '输入封禁值'}
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-sm font-mono placeholder-slate-500 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                  />
+                  <p className="text-slate-500 text-xs mt-1">切换维度会自动带入该客户端对应的值，仍可手动修改</p>
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <label className="text-slate-300 text-sm font-medium">永久封禁</label>
+                  <button
+                    type="button"
+                    disabled={blacklisting}
+                    onClick={() => setBlacklistForm(prev => ({ ...prev, isPermanent: !prev.isPermanent }))}
+                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors disabled:opacity-50 ${
+                      blacklistForm.isPermanent ? 'bg-blue-500' : 'bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                        blacklistForm.isPermanent ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {!blacklistForm.isPermanent && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-300 text-sm font-medium mb-1.5">封禁时长</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={36500}
+                        value={blacklistForm.duration}
+                        onChange={(e) => setBlacklistForm(prev => ({ ...prev, duration: parseInt(e.target.value, 10) || 0 }))}
+                        disabled={blacklisting}
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-sm focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-300 text-sm font-medium mb-1.5">单位</label>
+                      <select
+                        value={blacklistForm.durationUnit}
+                        onChange={(e) => setBlacklistForm(prev => ({ ...prev, durationUnit: e.target.value as DurationUnit }))}
+                        disabled={blacklisting}
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-sm focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                      >
+                        <option value="minutes">分钟</option>
+                        <option value="hours">小时</option>
+                        <option value="days">天</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-slate-300 text-sm font-medium mb-1.5">封禁原因（可选）</label>
+                  <input
+                    type="text"
+                    value={blacklistForm.reason}
+                    onChange={(e) => setBlacklistForm(prev => ({ ...prev, reason: e.target.value }))}
+                    disabled={blacklisting}
+                    placeholder="记录封禁原因，便于审计"
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                  />
+                </div>
+
+                <p className="text-slate-400 text-xs leading-relaxed">
+                  规则保存后同步至集群所有节点；若该客户端当前在线，将被立即踢下线，后续重连按 MQTT 版本返回拒绝码（5.0: 0x8A / 3.x: 0x05）。
+                </p>
+
+                {blacklistError && (
+                  <div className="flex items-center gap-2 px-3 py-2 bg-red-500/10 border border-red-500/30 rounded-lg text-red-300 text-sm">
+                    <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                    {blacklistError}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setBlacklistTarget(null)}
+                    disabled={blacklisting}
+                    className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors disabled:opacity-50"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={blacklisting}
+                    className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-sm transition-colors disabled:opacity-50"
+                  >
+                    {blacklisting ? '保存中...' : '确认加入黑名单'}
+                  </button>
+                </div>
+              </form>
             </motion.div>
           </motion.div>
         )}

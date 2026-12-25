@@ -141,6 +141,7 @@ public class JmqttBroker {
         this.nettyServer.stop();
         TimerUtil.stop();
         this.messageDispatcher.stop();
+        com.jmqtt.core.mqtt.auth.external.ExternalAuthClient.getInstance().close();
         JmqttCluster.shutdown();
         log.info("Jmqtt broker shutdown!");
     }

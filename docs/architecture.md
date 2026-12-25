@@ -1005,6 +1005,9 @@ if (Boolean.TRUE.equals(option.getNoLocal())
 | `maxOfflineMsgNum` | long | `1000` | 单客户端最大离线消息数，超过时自动 trim 最早的 |
 | `maxSubscriptionsPerClient` | Integer | `50` | 单客户端最大订阅数（重复订阅同一主题不重复计数） |
 | `maxSubscriptionLevel` | Integer | `20` | 订阅主题最大层级数（共享订阅剥离 `$share/{group}/` 后计数） |
+| `externalAuth.enabled` | boolean | `false` | 外部 HTTP 连接认证总开关 |
+| `externalAuth.mode` | String | `REPLACE` | `REPLACE`=跳过本地密码校验由外部决定；`APPEND`=本地通过后再调用外部 |
+| `externalAuth.cacheEnabled` | boolean | `true` | 认证结果缓存开关（Caffeine，成功/拒绝 TTL 可分设） |
 | `enableDownTopicAlias` | boolean | `true` | 下行 TopicAlias 总开关 |
 | `enableDelayPub` | boolean | `true` | 延迟发布（`$delayed/*`）总开关 |
 | `maxDelayPubConcurrency` | Integer | `65535` | 最大并发延迟消息数 |
@@ -1396,7 +1399,7 @@ QUIC 支持的核心设计优势是**业务代码完全不需要修改**：
 
 各节点通过 CQ 维护按 `type` 分组的本地快照，判定零网络 I/O；规则 CRUD 另走 Ignite Messaging 广播，CQ 回调只更新本地内存、绝不写缓存。规则变更（新增/启用/编辑）后异步执行 `kickBlockedSessions()`：本节点命中会话直接 `ClientDisconnectUtil.disconnectLocal()`，集群其它节点命中会话按 `SessionState.brokerId` 单播 `CLIENT_DISCONNECT` 至 owner 节点；5.0 发 DISCONNECT `0x98`，3.x 直接关连接，走正常下线流程。解封无需额外动作，下次 CONNECT 自然放行。
 
-控制台：`/jmqtt-api/blacklist`（分页查询支持 `type`/`status`/`keyword` 过滤，CRUD + 启停，查询对登录用户开放，写操作仅超管），前端「系统设置 → 黑名单管理」已由 mock 数据切换为真实接口。
+控制台：`/jmqtt-api/blacklist`（分页查询支持 `type`/`status`/`keyword` 过滤，CRUD + 启停，查询对登录用户开放，写操作仅超管），前端「系统设置 → 黑名单管理」已由 mock 数据切换为真实接口；「客户端管理 → 操作栏 → 加入黑名单」弹窗可一键按 CLIENT_ID / USERNAME / IP（从 `address` 提取并支持 CIDR）预填并创建封禁规则，支持永久与限时，仅超管可操作。
 
 ## 21. 订阅限额（单客户端订阅数 / 主题层级）
 
@@ -1412,3 +1415,45 @@ QUIC 支持的核心设计优势是**业务代码完全不需要修改**：
 - **数量超限**：以 `sessionStore.getSubscriptions(clientId)` 现有订阅主题集合为基数，同一 SUBSCRIBE 报文内重复主题以及重订阅已有主题均不重复计数；超限时返回 SUBACK `0x97`（Quota exceeded，仅 5.0）/ `0x80`（3.x）。
 
 限额拒绝逐条返回 SUBACK 失败原因码，不关闭连接、不影响同报文中其它订阅，也不推送保留消息；配置值 `<= 0` 视为不限。调低上限不会主动清理已有订阅，待客户端退订或会话过期后逐步低于上限。
+
+## 22. 外部 HTTP 连接认证
+
+### 22.1 配置与同步
+
+`BrokerConfig.externalAuth`（`ExternalAuthConfig`，普通 POJO）由 `ConfigSync` 自动纳入 `jmqtt-global-broker-config` 集群全局配置，页面保存后广播到全部节点、无需重启。核心参数：`enabled`（默认 `false`）、`url`（仅 http/https，≤1024 字符）、`mode`（默认 `REPLACE`，可选 `APPEND`）、`failPolicy`（`DENY`/`ALLOW`，默认 `DENY`）、`headers`（静态请求头键值列表，禁止 Host/Content-Length/Connection/Transfer-Encoding）、`bodyTemplate`（默认 JSON 模板，支持 `${clientId}`/`${username}`/`${password}`/`${remoteIp}`/`${protocolVersion}`/`${cleanStart}`/`${keepAlive}`，在引号内做 JSON 字符串转义，保存时样例渲染校验）、超时（`connectTimeoutMs=1000` / `responseTimeoutMs=3000` / `leaseTimeoutMs=500` / `retries=0`）、HttpClient5 连接池（`poolMaxTotal=200` / `poolMaxPerRoute=200` / `idleTimeoutMs=60000` / `maxConnLifeMs=300000` / `validateAfterInactivityMs=2000` / `tlsInsecureSkipVerify=false`）、认证缓存（`cacheEnabled=true` / `cacheSuccessTtlSec=60` / `cacheDenyTtlSec=10` / `cacheMaxSize=10000`）。
+
+### 22.2 认证链路与豁免
+
+- 常规 CONNECT（`ConnectCtrl`）：`versionVerify → clientIdVerify → 黑名单① → [本地密码校验 / 外部替代] → 黑名单② → connectVerify(ACL) → 外部 HTTP → keepAliveVerify → verifySuccess`。
+- `REPLACE`（默认）跳过 `DefaultJmqttAuth.authentication`（不查本地用户表），由外部服务唯一决定认证结果；`APPEND` 先本地校验通过再调用外部服务。
+- **内置管理员豁免**：`username.equals(broker.user)` 时两种模式均走本地密码校验且完全不调用外部服务；匿名连接由 `broker.anonymous` 控制，不调用外部服务。
+- SCRAM 增强认证（`AuthCtrl.handleContinue`）：本地 SCRAM 校验通过后追加外部调用，两种模式均执行；内置管理员豁免；拒绝时返回 CONNACK `0x87`（异常兜底 `0x88`）。
+- 拒绝码：业务拒绝（`200 allow=false` / `401` / `403`）→ 5.0 `0x87`、3.x `0x05`；超时/5xx/非 JSON/连接失败且 `failPolicy=DENY` → 5.0 `0x88`、3.x `0x03`。
+
+### 22.3 客户端与认证缓存
+
+`ExternalAuthClient` 单例持有 `AtomicReference`/volatile 配置指纹驱动的 `PoolingHttpClientConnectionManager`（HttpClient5 5.4.4，经 shade 打入 core jar），配置变更时懒重建并异步关闭旧连接池；`Broker.shutdown()` 统一释放。请求/响应体上限 16KB，`message` 截断 200 字符，密码与敏感头不进日志。
+
+Caffeine 认证缓存（独立 Cache 实例，非 `CacheHelper`）：
+
+- Key = `SHA-256(cacheFingerprint + 渲染后 JSON 请求体 + remoteIp)`，密码仅以摘要参与、不落明文；配置（URL/模板/请求头）变更即自动失效。
+- 仅缓存明确业务判定（`200 allow=true/false`、`401/403`），成功 TTL 默认 60s、拒绝 TTL 默认 10s；超时/5xx/非 JSON/failPolicy 兜底结果不缓存。
+- `Cache.get(key, mappingFn)` 保证同 key 并发单飞；缓存仅作用于外部 HTTP 层，黑名单与 ACL 实时判定。
+- `LongAdder` 统计 `total/allow/deny/error/timeout/cacheHit/cacheMiss` 与缓存/连接池快照，管理端只读展示并支持超管清空本节点缓存。
+
+### 22.4 管理接口与页面
+
+控制台「Webhook 配置 → 外部 HTTP 认证」支持分区保存、开关即时生效、请求头增删（明文回显，默认掩码展示且可点眼睛切换；清空值并保存即置空）、测试连接与缓存清空/统计，并在请求体模板下方展示「接口返回示例与说明」（放行/拒绝/401·403 示例及状态码、MQTT CONNACK、缓存判定表）；Webhook 配置页已移除原先的 mock Webhook 卡片与响应格式说明。接口：`GET/PUT /jmqtt-api/broker-config`（`externalAuth` 嵌套对象）、`POST /jmqtt-api/broker-config/external-auth/test`、`POST /jmqtt-api/broker-config/external-auth/cache/clear`、`GET /jmqtt-api/broker-config/external-auth/stats`；写操作仅超管。
+
+## 23. 业务页面设置抽屉
+
+四个业务页面通过统一的 `PageSettingsDrawer` 右侧抽屉维护与「MQTT 配置」等效的 `BrokerConfig` 字段，打开时拉取 `GET /jmqtt-api/broker-config`，开关切换立即调用 `PUT /jmqtt-api/broker-config` 生效，数值项点「保存」提交；所有修改经 `ConfigSync` 同步全集群，非超管只读。
+
+| 页面 | 可配置项 |
+|------|----------|
+| 延时消息管理 | `enableDelayPub`（启用延时发布）、`maxDelayPubConcurrency`（延迟发布最大并发数 1~65535） |
+| 离线消息管理 | `maxOfflineMsgNum`（单客户端最大离线消息数 1~1000000）、`defaultSessionTimeout`（会话过期间隔 0~2147483647 秒） |
+| 保留消息管理 | `retainAvailable`（支持保留消息） |
+| 订阅管理 | `wildcardSubscriptionAvailable`、`sharedSubscriptionAvailable`、`subscriptionIdentifierAvailable`、`maxSubscriptionsPerClient`（1~10000）、`maxSubscriptionLevel`（1~128） |
+
+`LocalSessionStore.maxOfflineMsgNum` 已由 `final` 改为可变字段（保留构造期兜底值），`getMaxOfflineMsgNum()` 始终优先读取集群全局配置，因此调大/调小上限后新消息入库即按新值裁剪。

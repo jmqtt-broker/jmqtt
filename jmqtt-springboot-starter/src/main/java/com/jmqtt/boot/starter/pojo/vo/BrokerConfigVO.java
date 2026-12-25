@@ -2,6 +2,7 @@ package com.jmqtt.boot.starter.pojo.vo;
 
 import com.jmqtt.core.cluster.ClusterConfig;
 import com.jmqtt.core.mqtt.JmqttContext;
+import com.jmqtt.core.mqtt.auth.external.ExternalAuthConfig;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
 import com.jmqtt.core.netty.config.NettyConfig;
 import lombok.Data;
@@ -65,6 +66,8 @@ public class BrokerConfigVO {
     private Integer scramSaltLength;
     /** SCRAM 认证最大尝试次数（预留参数） */
     private Integer scramMaxAttempts;
+    /** 外部 HTTP 认证配置 */
+    private ExternalAuthVO externalAuth;
 
     /** Netty 动态连接参数：新连接禁用 Nagle 算法 */
     private Boolean nettyNoDelay;
@@ -114,6 +117,7 @@ public class BrokerConfigVO {
         vo.setScramIterations(b.getScram().getIterations());
         vo.setScramSaltLength(b.getScram().getSaltLength());
         vo.setScramMaxAttempts(b.getScram().getMaxAttempts());
+        vo.setExternalAuth(toExternalAuthVO(b.getExternalAuth()));
 
         StartupConfig startup = new StartupConfig();
         startup.setBuiltinUser(b.getUser());
@@ -179,6 +183,46 @@ public class BrokerConfigVO {
         return vo;
     }
 
+    private static ExternalAuthVO toExternalAuthVO(ExternalAuthConfig c) {
+        ExternalAuthVO vo = new ExternalAuthVO();
+        if (c == null) {
+            return vo;
+        }
+        vo.setEnabled(c.isEnabled());
+        vo.setUrl(c.getUrl());
+        vo.setMode(c.getMode());
+        vo.setFailPolicy(c.getFailPolicy());
+        vo.setBodyTemplate(c.getBodyTemplate());
+        vo.setConnectTimeoutMs(c.getConnectTimeoutMs());
+        vo.setResponseTimeoutMs(c.getResponseTimeoutMs());
+        vo.setLeaseTimeoutMs(c.getLeaseTimeoutMs());
+        vo.setRetries(c.getRetries());
+        vo.setPoolMaxTotal(c.getPoolMaxTotal());
+        vo.setPoolMaxPerRoute(c.getPoolMaxPerRoute());
+        vo.setIdleTimeoutMs(c.getIdleTimeoutMs());
+        vo.setMaxConnLifeMs(c.getMaxConnLifeMs());
+        vo.setValidateAfterInactivityMs(c.getValidateAfterInactivityMs());
+        vo.setTlsInsecureSkipVerify(c.isTlsInsecureSkipVerify());
+        vo.setCacheEnabled(c.isCacheEnabled());
+        vo.setCacheSuccessTtlSec(c.getCacheSuccessTtlSec());
+        vo.setCacheDenyTtlSec(c.getCacheDenyTtlSec());
+        vo.setCacheMaxSize(c.getCacheMaxSize());
+        List<HeaderVO> headers = new ArrayList<>();
+        if (c.getHeaders() != null) {
+            for (ExternalAuthConfig.Header h : c.getHeaders()) {
+                if (h == null || h.getName() == null) continue;
+                HeaderVO hv = new HeaderVO();
+                hv.setName(h.getName());
+                boolean configured = h.getValue() != null && !h.getValue().isEmpty();
+                hv.setValue(h.getValue() == null ? "" : h.getValue());
+                hv.setConfigured(configured);
+                headers.add(hv);
+            }
+        }
+        vo.setHeaders(headers);
+        return vo;
+    }
+
     private static RegionDefVO toRegion(BrokerConfig.IgniteRegionConfig.RegionDef def) {
         RegionDefVO vo = new RegionDefVO();
         if (def != null) {
@@ -189,6 +233,38 @@ public class BrokerConfigVO {
             vo.setWalMode(def.getWalMode());
         }
         return vo;
+    }
+
+    /** 外部 HTTP 认证配置（请求头值明文回显） */
+    @Data
+    public static class ExternalAuthVO {
+        private Boolean enabled;
+        private String url;
+        private String mode;
+        private String failPolicy;
+        private List<HeaderVO> headers;
+        private String bodyTemplate;
+        private Integer connectTimeoutMs;
+        private Integer responseTimeoutMs;
+        private Integer leaseTimeoutMs;
+        private Integer retries;
+        private Integer poolMaxTotal;
+        private Integer poolMaxPerRoute;
+        private Long idleTimeoutMs;
+        private Long maxConnLifeMs;
+        private Integer validateAfterInactivityMs;
+        private Boolean tlsInsecureSkipVerify;
+        private Boolean cacheEnabled;
+        private Integer cacheSuccessTtlSec;
+        private Integer cacheDenyTtlSec;
+        private Integer cacheMaxSize;
+    }
+
+    @Data
+    public static class HeaderVO {
+        private String name;
+        private String value;
+        private Boolean configured;
     }
 
     @Data

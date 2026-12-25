@@ -8,16 +8,25 @@ import com.jmqtt.boot.starter.session.CurrentUser;
 import com.jmqtt.boot.starter.session.JConst;
 import com.jmqtt.core.config.ConfigSync;
 import com.jmqtt.core.mqtt.JmqttContext;
+import com.jmqtt.core.mqtt.auth.external.ExternalAuthClient;
+import com.jmqtt.core.mqtt.auth.external.ExternalAuthConfig;
+import com.jmqtt.core.mqtt.auth.external.ExternalAuthContext;
+import com.jmqtt.core.mqtt.auth.external.ExternalAuthDecision;
+import com.jmqtt.core.mqtt.auth.external.ExternalAuthTemplate;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
+import lombok.Data;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -77,6 +86,7 @@ public class BrokerConfigController {
         putIntPath(updates, "netty.tcpSndBuf", form.getNettyTcpSndBuf(), 1024, 16 * 1024 * 1024, "TCP 发送缓冲");
         putIntPath(updates, "netty.tcpRcvBuf", form.getNettyTcpRcvBuf(), 1024, 16 * 1024 * 1024, "TCP 接收缓冲");
         putBoolPath(updates, "netty.pooledByteBufAllocatorEnable", form.getNettyPooledByteBufAllocatorEnable());
+        applyExternalAuth(updates, form.getExternalAuth());
 
         if (!updates.isEmpty()) {
             ConfigSync.updateGlobalConfig(updates);
@@ -148,5 +158,212 @@ public class BrokerConfigController {
             valid.add(m);
         }
         updates.put(PREFIX + "scram.supportedMechanisms", new java.util.ArrayList<>(valid));
+    }
+
+    private static final Set<String> FORBIDDEN_HEADERS = Set.of(
+            "host", "content-length", "connection", "transfer-encoding"
+    );
+    private static final Set<String> ALLOWED_MODES = Set.of(
+            ExternalAuthConfig.MODE_APPEND, ExternalAuthConfig.MODE_REPLACE
+    );
+    private static final Set<String> ALLOWED_FAIL_POLICIES = Set.of(
+            ExternalAuthConfig.FAIL_DENY, ExternalAuthConfig.FAIL_ALLOW
+    );
+
+    private static void applyExternalAuth(Map<String, Object> updates,
+                                          BrokerConfigForm.ExternalAuthForm ext) {
+        if (ext == null) {
+            return;
+        }
+        String path = PREFIX + "externalAuth.";
+        putBoolPath(updates, path + "enabled", ext.getEnabled());
+        if (ext.getMode() != null) {
+            String mode = ext.getMode().trim().toUpperCase(Locale.ROOT);
+            if (!ALLOWED_MODES.contains(mode)) {
+                throw new JmqttWebException("外部认证模式仅支持 APPEND 或 REPLACE");
+            }
+            updates.put(path + "mode", mode);
+        }
+        if (ext.getFailPolicy() != null) {
+            String policy = ext.getFailPolicy().trim().toUpperCase(Locale.ROOT);
+            if (!ALLOWED_FAIL_POLICIES.contains(policy)) {
+                throw new JmqttWebException("外部认证异常策略仅支持 DENY 或 ALLOW");
+            }
+            updates.put(path + "failPolicy", policy);
+        }
+        if (ext.getUrl() != null) {
+            String url = ext.getUrl().trim();
+            if (!url.isEmpty() && !ExternalAuthClient.isValidUrl(url)) {
+                throw new JmqttWebException("外部认证 URL 仅支持 http:// 或 https://，且长度不超过 1024 字符");
+            }
+            updates.put(path + "url", url);
+        }
+        if (ext.getBodyTemplate() != null) {
+            try {
+                ExternalAuthTemplate.validateTemplate(ext.getBodyTemplate());
+            } catch (IllegalArgumentException e) {
+                throw new JmqttWebException("请求体模板无效: " + e.getMessage());
+            }
+            updates.put(path + "bodyTemplate", ext.getBodyTemplate());
+        }
+        putIntPath(updates, path + "connectTimeoutMs", ext.getConnectTimeoutMs(), 100, 10000, "建连超时");
+        putIntPath(updates, path + "responseTimeoutMs", ext.getResponseTimeoutMs(), 100, 30000, "响应超时");
+        putIntPath(updates, path + "leaseTimeoutMs", ext.getLeaseTimeoutMs(), 50, 5000, "连接池等待超时");
+        putIntPath(updates, path + "retries", ext.getRetries(), 0, 2, "建连重试次数");
+        putIntPath(updates, path + "poolMaxTotal", ext.getPoolMaxTotal(), 1, 2000, "连接池最大连接数");
+        putIntPath(updates, path + "poolMaxPerRoute", ext.getPoolMaxPerRoute(), 1, 2000, "单路由最大连接数");
+        putLongPath(updates, path + "idleTimeoutMs", ext.getIdleTimeoutMs(), 1000, 3_600_000L, "空闲连接回收时间");
+        putLongPath(updates, path + "maxConnLifeMs", ext.getMaxConnLifeMs(), 1000, 3_600_000L, "连接最大存活时间");
+        putIntPath(updates, path + "validateAfterInactivityMs", ext.getValidateAfterInactivityMs(),
+                0, 60000, "连接复用前校验间隔");
+        putBoolPath(updates, path + "tlsInsecureSkipVerify", ext.getTlsInsecureSkipVerify());
+        putBoolPath(updates, path + "cacheEnabled", ext.getCacheEnabled());
+        putIntPath(updates, path + "cacheSuccessTtlSec", ext.getCacheSuccessTtlSec(), 0, 3600, "允许结果缓存 TTL");
+        putIntPath(updates, path + "cacheDenyTtlSec", ext.getCacheDenyTtlSec(), 0, 600, "拒绝结果缓存 TTL");
+        putIntPath(updates, path + "cacheMaxSize", ext.getCacheMaxSize(), 100, 100000, "认证缓存最大条目数");
+        if (ext.getHeaders() != null) {
+            updates.put(path + "headers", buildHeaders(ext.getHeaders()));
+        }
+    }
+
+    private static void putLongPath(Map<String, Object> updates, String path, Long value,
+                                    long min, long max, String label) {
+        if (value == null) {
+            return;
+        }
+        if (value < min || value > max) {
+            throw new JmqttWebException(label + " 取值范围为 " + min + " ~ " + max);
+        }
+        updates.put(path, value);
+    }
+
+    private static List<ExternalAuthConfig.Header> buildHeaders(List<BrokerConfigForm.HeaderForm> submitted) {
+        if (submitted.size() > 50) {
+            throw new JmqttWebException("请求头数量不能超过 50 个");
+        }
+        List<ExternalAuthConfig.Header> result = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (BrokerConfigForm.HeaderForm hf : submitted) {
+            if (hf == null || StrUtil.isBlank(hf.getName())) {
+                continue;
+            }
+            String name = hf.getName().trim();
+            if (name.length() > 128) {
+                throw new JmqttWebException("请求头名称不能超过 128 个字符");
+            }
+            if (FORBIDDEN_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {
+                throw new JmqttWebException("禁止设置保留请求头: " + name);
+            }
+            if (!seen.add(name.toLowerCase(Locale.ROOT))) {
+                throw new JmqttWebException("请求头重复: " + name);
+            }
+            String value = hf.getValue() == null ? "" : hf.getValue();
+            if (value.length() > 1024) {
+                throw new JmqttWebException("请求头值不能超过 1024 个字符: " + name);
+            }
+            result.add(new ExternalAuthConfig.Header(name, value));
+        }
+        return result;
+    }
+
+    private static ExternalAuthConfig currentExternalAuth() {
+        BrokerConfig broker = JmqttContext.getJmqttConfig().getBroker();
+        return broker.getExternalAuth() == null ? new ExternalAuthConfig() : broker.getExternalAuth();
+    }
+
+    /** 测试外部 HTTP 认证（使用当前表单配置，不落库；仅超级用户） */
+    @PostMapping("/external-auth/test")
+    public ExternalAuthDecision testExternalAuth(@RequestBody(required = false) ExternalAuthTestForm form) {
+        requireSuperuser();
+        ExternalAuthTestForm req = form == null ? new ExternalAuthTestForm() : form;
+        ExternalAuthConfig cfg = mergeConfigForTest(currentExternalAuth(), req.getExternalAuth());
+        if (!ExternalAuthClient.isValidUrl(cfg.getUrl())) {
+            throw new JmqttWebException("请先填写合法的外部认证 URL（http/https）");
+        }
+        ExternalAuthContext ctx = new ExternalAuthContext();
+        ctx.setClientId(req.getClientId() == null ? "test-client" : req.getClientId());
+        ctx.setUsername(req.getUsername() == null ? "test-user" : req.getUsername());
+        ctx.setPassword(req.getPassword() == null ? null : req.getPassword().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        ctx.setRemoteIp(req.getRemoteIp() == null ? "127.0.0.1" : req.getRemoteIp());
+        ctx.setProtocolVersion(req.getProtocolVersion() == null ? 5 : req.getProtocolVersion());
+        ctx.setCleanStart(Boolean.TRUE.equals(req.getCleanStart()));
+        ctx.setKeepAlive(req.getKeepAlive() == null ? 60 : req.getKeepAlive());
+        return ExternalAuthClient.getInstance().verify(cfg, ctx, true);
+    }
+
+    /** 清空本节点认证缓存（仅超级用户） */
+    @PostMapping("/external-auth/cache/clear")
+    public Map<String, Object> clearExternalAuthCache() {
+        requireSuperuser();
+        ExternalAuthClient.getInstance().clearCache();
+        return ExternalAuthClient.getInstance().stats();
+    }
+
+    /** 认证调用与缓存统计（所有登录用户可读） */
+    @GetMapping("/external-auth/stats")
+    public Map<String, Object> externalAuthStats() {
+        return ExternalAuthClient.getInstance().stats();
+    }
+
+    private static ExternalAuthConfig mergeConfigForTest(ExternalAuthConfig base,
+                                                         BrokerConfigForm.ExternalAuthForm patch) {
+        ExternalAuthConfig c = new ExternalAuthConfig();
+        c.setEnabled(true);
+        c.setUrl(base.getUrl());
+        c.setMode(base.getMode());
+        c.setFailPolicy(base.getFailPolicy());
+        c.setHeaders(base.getHeaders() == null ? new ArrayList<>() : new ArrayList<>(base.getHeaders()));
+        c.setBodyTemplate(base.getBodyTemplate());
+        c.setConnectTimeoutMs(base.getConnectTimeoutMs());
+        c.setResponseTimeoutMs(base.getResponseTimeoutMs());
+        c.setLeaseTimeoutMs(base.getLeaseTimeoutMs());
+        c.setRetries(base.getRetries());
+        c.setPoolMaxTotal(base.getPoolMaxTotal());
+        c.setPoolMaxPerRoute(base.getPoolMaxPerRoute());
+        c.setIdleTimeoutMs(base.getIdleTimeoutMs());
+        c.setMaxConnLifeMs(base.getMaxConnLifeMs());
+        c.setValidateAfterInactivityMs(base.getValidateAfterInactivityMs());
+        c.setTlsInsecureSkipVerify(base.isTlsInsecureSkipVerify());
+        c.setCacheEnabled(base.isCacheEnabled());
+        c.setCacheSuccessTtlSec(base.getCacheSuccessTtlSec());
+        c.setCacheDenyTtlSec(base.getCacheDenyTtlSec());
+        c.setCacheMaxSize(base.getCacheMaxSize());
+        if (patch == null) {
+            return c;
+        }
+        if (patch.getUrl() != null) c.setUrl(patch.getUrl().trim());
+        if (patch.getMode() != null) c.setMode(patch.getMode().trim().toUpperCase(Locale.ROOT));
+        if (patch.getFailPolicy() != null) c.setFailPolicy(patch.getFailPolicy().trim().toUpperCase(Locale.ROOT));
+        if (patch.getBodyTemplate() != null) c.setBodyTemplate(patch.getBodyTemplate());
+        if (patch.getHeaders() != null) c.setHeaders(buildHeaders(patch.getHeaders()));
+        if (patch.getConnectTimeoutMs() != null) c.setConnectTimeoutMs(patch.getConnectTimeoutMs());
+        if (patch.getResponseTimeoutMs() != null) c.setResponseTimeoutMs(patch.getResponseTimeoutMs());
+        if (patch.getLeaseTimeoutMs() != null) c.setLeaseTimeoutMs(patch.getLeaseTimeoutMs());
+        if (patch.getRetries() != null) c.setRetries(patch.getRetries());
+        if (patch.getPoolMaxTotal() != null) c.setPoolMaxTotal(patch.getPoolMaxTotal());
+        if (patch.getPoolMaxPerRoute() != null) c.setPoolMaxPerRoute(patch.getPoolMaxPerRoute());
+        if (patch.getIdleTimeoutMs() != null) c.setIdleTimeoutMs(patch.getIdleTimeoutMs());
+        if (patch.getMaxConnLifeMs() != null) c.setMaxConnLifeMs(patch.getMaxConnLifeMs());
+        if (patch.getValidateAfterInactivityMs() != null) c.setValidateAfterInactivityMs(patch.getValidateAfterInactivityMs());
+        if (patch.getTlsInsecureSkipVerify() != null) c.setTlsInsecureSkipVerify(patch.getTlsInsecureSkipVerify());
+        return c;
+    }
+
+    private static void requireSuperuser() {
+        if (!CurrentUser.isSuperuser()) {
+            throw new JmqttWebException("仅超级用户可执行此操作");
+        }
+    }
+
+    @Data
+    public static class ExternalAuthTestForm {
+        private String clientId;
+        private String username;
+        private String password;
+        private String remoteIp;
+        private Integer protocolVersion;
+        private Boolean cleanStart;
+        private Integer keepAlive;
+        private BrokerConfigForm.ExternalAuthForm externalAuth;
     }
 }

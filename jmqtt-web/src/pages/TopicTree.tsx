@@ -22,8 +22,48 @@ import {
   Copy,
   CheckCircle2
 } from 'lucide-react';
-import { getSubscriptions, getSubscriptionTreeChildren } from '../api';
+import { getSubscriptions, getSubscriptionTreeChildren, getMe } from '../api';
 import type { TopicNode, SubscriptionVO } from '../types/mqtt';
+import PageSettingsDrawer, { type SettingsField } from './PageSettingsDrawer';
+
+const SETTINGS_FIELDS: SettingsField[] = [
+  {
+    key: 'wildcardSubscriptionAvailable',
+    label: '支持通配符订阅',
+    description: '允许订阅主题中使用 + 与 # 通配符',
+    type: 'switch'
+  },
+  {
+    key: 'sharedSubscriptionAvailable',
+    label: '支持共享订阅',
+    description: '允许使用 $share/{group}/{filter} 形式的共享订阅',
+    type: 'switch'
+  },
+  {
+    key: 'subscriptionIdentifierAvailable',
+    label: '支持订阅标识符',
+    description: 'MQTT 5.0 允许在 SUBSCRIBE 中携带 Subscription Identifier',
+    type: 'switch'
+  },
+  {
+    key: 'maxSubscriptionsPerClient',
+    label: '单客户端最大订阅数',
+    description: '单个客户端可同时维持的订阅上限，超出时 SUBACK 返回拒绝原因码',
+    type: 'number',
+    min: 1,
+    max: 10000,
+    unit: '条'
+  },
+  {
+    key: 'maxSubscriptionLevel',
+    label: '订阅主题最大层级数',
+    description: '按 / 分隔的主题层级上限，共享订阅先剥离 $share 前缀',
+    type: 'number',
+    min: 1,
+    max: 128,
+    unit: '层'
+  }
+];
 
 const DEFAULT_PAGE_SIZE = 10;
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
@@ -346,6 +386,12 @@ const TopicTree: React.FC = () => {
   const [selectedSubscription, setSelectedSubscription] = useState<SubscriptionVO | null>(null);
 
   const [view, setView] = useState<'tree' | 'list'>('list');
+  const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
+  const [isSuperuser, setIsSuperuser] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    getMe().then(me => setIsSuperuser(!!me.superuser)).catch(() => {});
+  }, []);
 
   const loadChildren = useCallback(async (path: string, force = false) => {
     if (!force && Object.prototype.hasOwnProperty.call(childrenByPath, path)) {
@@ -533,6 +579,14 @@ const TopicTree: React.FC = () => {
           >
             <RefreshCw className={`w-3.5 h-3.5 ${(view === 'tree' ? treeLoading : listLoading) ? 'animate-spin' : ''}`} />
             刷新
+          </button>
+          <button
+            onClick={() => setShowSettingsDrawer(true)}
+            title="订阅配置"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-sm transition-colors"
+          >
+            <Settings className="w-3.5 h-3.5" />
+            设置
           </button>
         </div>
       </div>
@@ -873,6 +927,15 @@ const TopicTree: React.FC = () => {
           />
         )}
       </AnimatePresence>
+
+      <PageSettingsDrawer
+        open={showSettingsDrawer}
+        title="订阅管理设置"
+        subtitle="与「MQTT 配置」中的订阅相关配置等效，集群同步"
+        fields={SETTINGS_FIELDS}
+        readonly={isSuperuser !== true}
+        onClose={() => setShowSettingsDrawer(false)}
+      />
     </div>
   );
 };
