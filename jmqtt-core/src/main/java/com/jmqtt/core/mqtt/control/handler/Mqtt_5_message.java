@@ -63,7 +63,7 @@ public class Mqtt_5_message extends Mqtt_3_4_message {
     @Override
     protected void handleQos1(ClientSession clientSession, Message message) {
         if (ReceiveMaximumManager.acquireInbound(clientSession.getClientId())) {
-            super.handleQos1(clientSession, message);
+            handleQos1Internal(clientSession, message);
         } else {
             MessageUtil.sendDisconnect(clientSession, Reason.RECEIVE_MAXIMUM_EXCEEDED);
         }
@@ -77,6 +77,7 @@ public class Mqtt_5_message extends Mqtt_3_4_message {
                 : Reason.NO_MATCHING_SUBSCRIBERS.getReasonCode();
         if (!sessionStore.existInboundMsg(clientId, message.getMsgId())) {
             if (ReceiveMaximumManager.acquireInbound(clientId)) {
+                recordInbound(message, 2);
                 sessionStore.cacheInboundMsg(message.getClientId(), message);
                 MqttMessage pubRecMessage = MessageUtil.getPubReplyMessage(message.getMsgId(),
                         MqttMessageType.PUBREC, reasonCode, null, false);
@@ -85,6 +86,7 @@ public class Mqtt_5_message extends Mqtt_3_4_message {
                 MessageUtil.sendDisconnect(clientSession, Reason.RECEIVE_MAXIMUM_EXCEEDED);
             }
         } else {
+            recordDupInbound(message);
             MqttMessage pubRecMessage = MessageUtil.getPubReplyMessage(message.getMsgId(),
                     MqttMessageType.PUBREC, reasonCode, null, true);
             clientSession.getCtx().writeAndFlush(pubRecMessage);

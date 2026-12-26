@@ -35,6 +35,9 @@ public class BrokerConfigForm {
     /** 外部 HTTP 认证配置（null 表示不修改该分组） */
     private ExternalAuthForm externalAuth;
 
+    /** 消息统计配置（null 表示不修改该分组） */
+    private MetricsConfigForm metrics;
+
     /** Netty 动态连接参数（对应全局配置路径 netty.*） */
     private Boolean nettyNoDelay;
     private Boolean nettySoKeepAlive;
@@ -71,5 +74,20 @@ public class BrokerConfigForm {
     public static class HeaderForm {
         private String name;
         private String value;
+    }
+
+    /** 消息统计更新表单：null 字段表示不修改 */
+    @Data
+    public static class MetricsConfigForm {
+        private Boolean enabled;
+        private Boolean persist;
+        private Integer tickIntervalSec;
+        private Integer flushIntervalSec;
+        private Integer historySeconds;
+        private Integer clientTtlSec;
+        private Integer subscriptionTtlSec;
+        private Integer maxTrackedClients;
+        private Integer maxTrackedSubscriptions;
+        private Boolean includeResendInDownlink;
     }
 }

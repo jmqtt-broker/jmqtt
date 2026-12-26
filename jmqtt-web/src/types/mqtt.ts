@@ -239,6 +239,24 @@ export interface SubscriptionVO {
   retainHandling?: number;
   subscriptionIdentifier?: number;
   userProperties?: Record<string, string>;
+  /** 该订阅的累计消息与流量统计（累计持久化于 COLD 区） */
+  metrics?: {
+    inbound: {
+      totalMessages: number;
+      totalBytes: number;
+      messagesPerSec: number;
+      bytesPerSec: number;
+    };
+    outbound: {
+      totalMessages: number;
+      totalBytes: number;
+      messagesPerSec: number;
+      bytesPerSec: number;
+      qos0Messages: number;
+      qos1Messages: number;
+      qos2Messages: number;
+    };
+  };
 }
 
 export interface ClientDetail {

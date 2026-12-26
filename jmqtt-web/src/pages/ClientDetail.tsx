@@ -3,10 +3,10 @@ import { useParams, NavLink } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Wifi, WifiOff, ArrowLeft, Settings, FileText, Power,
-  Copy, CheckCircle2, AlertCircle, Info, Bell, RefreshCw
+  Copy, CheckCircle2, AlertCircle, Info, Bell, RefreshCw, BarChart3
 } from 'lucide-react';
 import type { ClientSessionDetail, ClientStatus, ClientConnectionProps, ClientWillMessage } from '../types/mqtt';
-import { getClientDetail, getMe, disconnectClient } from '../api';
+import { getClientDetail, getMe, disconnectClient, getMetricsClientDetail, type MetricsClientVO } from '../api';
 
 const STATUS_META: Record<ClientStatus, { label: string; badge: string }> = {
   ONLINE: { label: '在线', badge: 'bg-emerald-500/20 text-emerald-400' },
@@ -39,6 +39,7 @@ function formatTime(ts?: number | null) {
 export default function ClientDetail() {
   const { clientId } = useParams<{ clientId: string }>();
   const [detail, setDetail] = useState<ClientSessionDetail | null>(null);
+  const [metrics, setMetrics] = useState<MetricsClientVO | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [activeTab, setActiveTab] = useState<'overview' | 'connection' | 'will'>('overview');
@@ -52,8 +53,13 @@ export default function ClientDetail() {
     try {
       setLoading(true);
       setError('');
-      const data = await getClientDetail(id);
-      setDetail(data);
+      const [data, metricData] = await Promise.allSettled([
+        getClientDetail(id),
+        getMetricsClientDetail(id)
+      ]);
+      if (data.status === 'fulfilled') setDetail(data.value);
+      else throw data.reason;
+      setMetrics(metricData.status === 'fulfilled' ? metricData.value : null);
     } catch (e) {
       setDetail(null);
       setError(e instanceof Error ? e.message : '加载客户端详情失败');
@@ -67,6 +73,21 @@ export default function ClientDetail() {
       loadDetail(clientId);
     }
   }, [clientId, loadDetail]);
+
+  // 消息速率为瞬时值，定时刷新避免详情长时间停留在旧数值
+  useEffect(() => {
+    if (!clientId) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      getMetricsClientDetail(clientId)
+        .then(v => { if (active) setMetrics(v); })
+        .catch(() => { /* 统计服务暂不可用时保留上次数值 */ });
+    }, 10_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [clientId]);
 
   useEffect(() => {
     getMe().then((me) => setIsSuperuser(!!me.superuser)).catch(() => setIsSuperuser(false));
@@ -246,6 +267,48 @@ export default function ClientDetail() {
       {activeTab === 'overview' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
+            <InfoCard title="消息统计（累计持久化于 COLD 区）">
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+                <div className="bg-slate-900/50 rounded-lg p-4">
+                  <p className="text-slate-400 text-xs mb-1">接收消息（上行）</p>
+                  <p className="text-blue-400 text-xl font-bold">{metrics ? metrics.metrics.inbound.totalMessages.toLocaleString('zh-CN') : '0'}</p>
+                  <p className="text-slate-500 text-xs">{metrics?.metrics.inbound.messagesPerSec.toLocaleString('zh-CN') ?? '0'}/s</p>
+                </div>
+                <div className="bg-slate-900/50 rounded-lg p-4">
+                  <p className="text-slate-400 text-xs mb-1">发送消息（下行）</p>
+                  <p className="text-emerald-400 text-xl font-bold">{metrics ? metrics.metrics.outbound.totalMessages.toLocaleString('zh-CN') : '0'}</p>
+                  <p className="text-slate-500 text-xs">{metrics?.metrics.outbound.messagesPerSec.toLocaleString('zh-CN') ?? '0'}/s</p>
+                </div>
+                <div className="bg-slate-900/50 rounded-lg p-4">
+                  <p className="text-slate-400 text-xs mb-1">消息速率（上 + 下）</p>
+                  <p className="text-purple-400 text-xl font-bold">
+                    {metrics ? (metrics.metrics.inbound.messagesPerSec + metrics.metrics.outbound.messagesPerSec).toLocaleString('zh-CN') : '0'}
+                  </p>
+                  <p className="text-slate-500 text-xs">msg/s</p>
+                </div>
+                <div className="bg-slate-900/50 rounded-lg p-4">
+                  <p className="text-slate-400 text-xs mb-1">上行累计流量</p>
+                  <p className="text-violet-400 text-xl font-bold">{formatBytes(metrics?.metrics.inbound.totalBytes ?? 0)}</p>
+                  <p className="text-slate-500 text-xs">当前 {formatBytes(metrics?.metrics.inbound.bytesPerSec ?? 0)}/s</p>
+                </div>
+                <div className="bg-slate-900/50 rounded-lg p-4">
+                  <p className="text-slate-400 text-xs mb-1">下行累计流量</p>
+                  <p className="text-amber-400 text-xl font-bold">{formatBytes(metrics?.metrics.outbound.totalBytes ?? 0)}</p>
+                  <p className="text-slate-500 text-xs">当前 {formatBytes(metrics?.metrics.outbound.bytesPerSec ?? 0)}/s</p>
+                </div>
+                <div className="bg-slate-900/50 rounded-lg p-4">
+                  <p className="text-slate-400 text-xs mb-1">订阅数</p>
+                  <p className="text-amber-400 text-xl font-bold">{detail.subscriptions.length}</p>
+                  <p className="text-slate-500 text-xs">活跃订阅</p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4 pt-3 border-t border-slate-700/50 text-xs text-slate-400">
+                <span className="flex items-center gap-1"><BarChart3 className="w-3.5 h-3.5" />上行 QoS 0/1/2：{metrics?.metrics.inbound.qos0Messages ?? 0} / {metrics?.metrics.inbound.qos1Messages ?? 0} / {metrics?.metrics.inbound.qos2Messages ?? 0}</span>
+                <span>下行 QoS 0/1/2：{metrics?.metrics.outbound.qos0Messages ?? 0} / {metrics?.metrics.outbound.qos1Messages ?? 0} / {metrics?.metrics.outbound.qos2Messages ?? 0}</span>
+                <span>统计节点数：{metrics?.onlineNodes ?? 0}</span>
+              </div>
+            </InfoCard>
+
             <InfoCard title="基本信息">
               <div className="grid grid-cols-2 gap-4">
                 <InfoItem label="所属节点" value={detail.brokerId || '-'} />
@@ -269,30 +332,6 @@ export default function ClientDetail() {
               </div>
             </InfoCard>
 
-            <InfoCard title="流量统计">
-              <div className="grid grid-cols-4 gap-4">
-                <div className="bg-slate-900/50 rounded-lg p-4">
-                  <p className="text-slate-400 text-xs mb-1">接收消息</p>
-                  <p className="text-emerald-400 text-xl font-bold">0</p>
-                  <p className="text-slate-500 text-xs">0 B</p>
-                </div>
-                <div className="bg-slate-900/50 rounded-lg p-4">
-                  <p className="text-slate-400 text-xs mb-1">发送消息</p>
-                  <p className="text-blue-400 text-xl font-bold">0</p>
-                  <p className="text-slate-500 text-xs">0 B</p>
-                </div>
-                <div className="bg-slate-900/50 rounded-lg p-4">
-                  <p className="text-slate-400 text-xs mb-1">订阅数</p>
-                  <p className="text-amber-400 text-xl font-bold">{detail.subscriptions.length}</p>
-                  <p className="text-slate-500 text-xs">活跃订阅</p>
-                </div>
-                <div className="bg-slate-900/50 rounded-lg p-4">
-                  <p className="text-slate-400 text-xs mb-1">消息速率</p>
-                  <p className="text-purple-400 text-xl font-bold">0.0</p>
-                  <p className="text-slate-500 text-xs">msg/s</p>
-                </div>
-              </div>
-            </InfoCard>
           </div>
 
           <div className="space-y-6">

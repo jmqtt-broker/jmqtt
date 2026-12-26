@@ -8,6 +8,7 @@ import com.jmqtt.core.common.Control;
 import com.jmqtt.core.mqtt.JmqttContext;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.helper.ReceiveMaximumManager;
+import com.jmqtt.core.mqtt.metrics.MessageMetricsCollector;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.MessageHeader;
 import com.jmqtt.core.mqtt.model.Subscription;
@@ -214,6 +215,11 @@ public class MessageDispatcher implements Control {
                 log.warn("message size exceeds max package size. clientId: {}, remainingLength: {}", session.getClientId(), remainingLength);
                 return;
             }
+            int deliverQos = MessageUtil.getMinQos(
+                    (int) message.getHeader(MessageHeader.QOS), subscription.getQos());
+            String topic = (String) message.getHeader(MessageHeader.TOPIC);
+            MessageMetricsCollector.getInstance().recordOutbound(
+                    session.getClientId(), topic, deliverQos, MessageUtil.getTotalPacketSize(remainingLength));
             session.getCtx().writeAndFlush(publishMessage).addListener(future -> {
                 if (future.isDone() && subscription.getQos() > 0 && session.isMqtt5()) {
                     ReceiveMaximumManager.releaseOutbound(session.getClientId());
@@ -236,6 +242,7 @@ public class MessageDispatcher implements Control {
     }
 
     private void storeOffline(Subscription subscription, Message message) {
+        MessageMetricsCollector.getInstance().recordOfflineEnqueued(subscription.getClientId());
         sessionStore.storeOfflineMsgLocalOnlyAsync(subscription.getClientId(), message, subscription.getOption());
     }
 

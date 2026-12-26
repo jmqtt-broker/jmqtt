@@ -9,6 +9,7 @@ import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.helper.Reason;
 import com.jmqtt.core.mqtt.helper.ReceiveMaximumManager;
+import com.jmqtt.core.mqtt.metrics.MessageMetricsCollector;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.MessageHeader;
 import com.jmqtt.core.mqtt.model.Subscription;
@@ -119,6 +120,7 @@ public class Mqtt_3_4_message implements MessageHandler {
         preMatchSubscriptions(message);
         switch (qos) {
             case MqttQoS.AT_MOST_ONCE:
+                recordInbound(message, 0);
                 dispatcherMessage(message);
                 break;
             case MqttQoS.AT_LEAST_ONCE:
@@ -130,6 +132,21 @@ public class Mqtt_3_4_message implements MessageHandler {
             default:
                 log.warn("publish wrong message, clientId = {}, qos = {}", message.getClientId(), qos);
         }
+    }
+
+    /** 上行计数：仅统计通过校验后的正常 PUBLISH，QoS 2 重发走 recordDupInbound，不进主速率。 */
+    protected void recordInbound(Message message, int qos) {
+        Number remainingLength = (Number) message.getHeader(MessageHeader.REMAINING_LENGTH);
+        long bytes = remainingLength == null ? 0
+                : MessageUtil.getTotalPacketSize(remainingLength.intValue());
+        MessageMetricsCollector.getInstance().recordInbound(message.getClientId(), qos, bytes);
+    }
+
+    protected void recordDupInbound(Message message) {
+        Number remainingLength = (Number) message.getHeader(MessageHeader.REMAINING_LENGTH);
+        long bytes = remainingLength == null ? 0
+                : MessageUtil.getTotalPacketSize(remainingLength.intValue());
+        MessageMetricsCollector.getInstance().recordDupInbound(message.getClientId(), bytes);
     }
 
     /**
@@ -155,6 +172,11 @@ public class Mqtt_3_4_message implements MessageHandler {
     }
 
     protected void handleQos1(ClientSession clientSession, Message message) {
+        handleQos1Internal(clientSession, message);
+    }
+
+    protected void handleQos1Internal(ClientSession clientSession, Message message) {
+        recordInbound(message, 1);
         byte reasonCode = hasMatchedSubscribers(message)
                 ? Reason.SUCCESS.getReasonCode()
                 : Reason.NO_MATCHING_SUBSCRIBERS.getReasonCode();
@@ -171,12 +193,14 @@ public class Mqtt_3_4_message implements MessageHandler {
                 ? Reason.SUCCESS.getReasonCode()
                 : Reason.NO_MATCHING_SUBSCRIBERS.getReasonCode();
         if (!sessionStore.existInboundMsg(clientId, message.getMsgId())) {
+            recordInbound(message, 2);
             sessionStore.cacheInboundMsg(message.getClientId(), message);
             MqttMessage pubRecMessage = MessageUtil.getPubReplyMessage(message.getMsgId(),
                     MqttMessageType.PUBREC, reasonCode, null, false);
             clientSession.getCtx().writeAndFlush(pubRecMessage);
         } else {
             // 客户端重发的消息，直接返回pubRec, 不释放配额
+            recordDupInbound(message);
             log.warn("publish message {} exist, clientId: {}.", message.getMsgId(), clientId);
             MqttMessage pubRecMessage = MessageUtil.getPubReplyMessage(message.getMsgId(),
                     MqttMessageType.PUBREC, reasonCode, null, true);

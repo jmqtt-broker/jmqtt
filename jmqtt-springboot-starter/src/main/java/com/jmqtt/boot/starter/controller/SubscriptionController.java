@@ -8,6 +8,7 @@ import com.jmqtt.boot.starter.pojo.vo.TopicTreeNodeVO;
 import com.jmqtt.boot.starter.session.JConst;
 import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.mqtt.JmqttContext;
+import com.jmqtt.core.mqtt.metrics.MetricsInspectionService;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
@@ -56,6 +57,7 @@ public class SubscriptionController {
         String clientKeyword = StrUtil.isBlank(clientId) ? null : clientId.trim().toLowerCase(Locale.ROOT);
         String topicKeyword = StrUtil.isBlank(topic) ? null : topic.trim().toLowerCase(Locale.ROOT);
 
+        Map<String, MetricsInspectionService.DirectionVO> metricsMap = MetricsInspectionService.subscriptionMetricsMap();
         List<SubscriptionVO> all = new ArrayList<>();
         try (QueryCursor<javax.cache.Cache.Entry<String, Subscription>> cursor = cache.query(new ScanQuery<>())) {
             for (javax.cache.Cache.Entry<String, Subscription> entry : cursor) {
@@ -72,7 +74,7 @@ public class SubscriptionController {
                 if (topicKeyword != null && !sub.getTopic().toLowerCase(Locale.ROOT).contains(topicKeyword)) {
                     continue;
                 }
-                all.add(toVO(sub));
+                all.add(toVO(sub, metricsMap));
             }
         } catch (Exception e) {
             log.warn("[Subscription] scan subscriptionCache failed", e);
@@ -124,6 +126,11 @@ public class SubscriptionController {
     }
 
     private SubscriptionVO toVO(Subscription sub) {
+        return toVO(sub, java.util.Map.of());
+    }
+
+    private SubscriptionVO toVO(Subscription sub,
+                                Map<String, MetricsInspectionService.DirectionVO> metricsMap) {
         SubscriptionVO vo = new SubscriptionVO();
         vo.setId(sub.getClientId() + ":" + sub.getTopic());
         vo.setClientId(sub.getClientId());
@@ -141,6 +148,7 @@ public class SubscriptionController {
         if (props != null && !props.isEmpty()) {
             vo.setUserProperties(new java.util.HashMap<>(props));
         }
+        vo.setMetrics(metricsMap.get(vo.getId()));
         return vo;
     }
 }

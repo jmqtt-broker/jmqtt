@@ -18,7 +18,8 @@ import {
   Link2,
   Clock,
   Shield,
-  ShieldCheck
+  ShieldCheck,
+  BarChart3
 } from 'lucide-react';
 
 interface SubMenuItem {
@@ -34,7 +35,8 @@ const monitorItems: SubMenuItem[] = [
   { path: '/monitor/topics', label: '订阅管理', icon: GitBranch },
   { path: '/monitor/retained', label: '保留消息', icon: Bookmark },
   { path: '/monitor/offline', label: '离线消息', icon: Mail },
-  { path: '/monitor/delayed', label: '延时消息', icon: Clock }
+  { path: '/monitor/delayed', label: '延时消息', icon: Clock },
+  { path: '/monitor/metrics', label: '消息统计', icon: BarChart3 }
 ];
 
 const clusterItem: SubMenuItem = { path: '/monitor/nodes', label: '集群管理', icon: Server };

@@ -26,6 +26,18 @@ import { getSubscriptions, getSubscriptionTreeChildren, getMe } from '../api';
 import type { TopicNode, SubscriptionVO } from '../types/mqtt';
 import PageSettingsDrawer, { type SettingsField } from './PageSettingsDrawer';
 
+function formatBytes(bytes: number | null | undefined): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let idx = 0;
+  let n = bytes;
+  while (n >= 1024 && idx < units.length - 1) {
+    n /= 1024;
+    idx++;
+  }
+  return `${n.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
 const SETTINGS_FIELDS: SettingsField[] = [
   {
     key: 'wildcardSubscriptionAvailable',
@@ -749,6 +761,7 @@ const TopicTree: React.FC = () => {
                     <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">主题</th>
                     <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">QoS</th>
                     <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">所属节点</th>
+                    <th className="px-4 py-3 text-left text-sm font-medium text-slate-400">累计下行消息 / 流量</th>
                     <th className="px-4 py-3 text-center text-sm font-medium text-slate-400">操作</th>
                   </tr>
                 </thead>
@@ -773,6 +786,15 @@ const TopicTree: React.FC = () => {
                         </span>
                       </td>
                       <td className="px-4 py-3 text-slate-400 text-sm font-mono break-all">{sub.brokerId || '-'}</td>
+                      <td className="px-4 py-3 text-sm text-slate-300">
+                        {sub.metrics ? (
+                          <span>
+                            {(sub.metrics.outbound.totalMessages || 0).toLocaleString('zh-CN')} 条
+                            <span className="text-slate-500 mx-1">/</span>
+                            {formatBytes(sub.metrics.outbound.totalBytes)}
+                          </span>
+                        ) : <span className="text-slate-600">-</span>}
+                      </td>
                       <td className="px-4 py-3 text-center">
                         <button
                           onClick={(e) => { e.stopPropagation(); setSelectedSubscription(sub); }}

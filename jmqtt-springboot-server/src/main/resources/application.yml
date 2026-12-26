@@ -61,7 +61,7 @@ jmqtt:
     port: 5705
     # 集群通信端口（缓存同步/跨节点消息/分布式操作），不配则默认 port + 1
     communication-port: 5706
-    seed-nodes: [ "127.0.0.1:5701" ]
+    seed-nodes: [ "127.0.0.1:5705" ]
     # ---- Docker / 跨机部署时打开以下配置 ----
     # 对外宣告地址（宿主机IP或NAT外部IP）。不配则节点广播容器内网IP，跨机无法互通。
     # advertised-address: 192.168.1.11

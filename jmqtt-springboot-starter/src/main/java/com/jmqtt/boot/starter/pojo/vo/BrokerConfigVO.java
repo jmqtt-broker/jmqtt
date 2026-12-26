@@ -69,6 +69,9 @@ public class BrokerConfigVO {
     /** 外部 HTTP 认证配置 */
     private ExternalAuthVO externalAuth;
 
+    /** 消息统计配置 */
+    private MetricsConfigVO metrics;
+
     /** Netty 动态连接参数：新连接禁用 Nagle 算法 */
     private Boolean nettyNoDelay;
     /** Netty 动态连接参数：新连接开启 TCP 保活 */
@@ -118,6 +121,7 @@ public class BrokerConfigVO {
         vo.setScramSaltLength(b.getScram().getSaltLength());
         vo.setScramMaxAttempts(b.getScram().getMaxAttempts());
         vo.setExternalAuth(toExternalAuthVO(b.getExternalAuth()));
+        vo.setMetrics(toMetricsConfigVO(b.getMetrics()));
 
         StartupConfig startup = new StartupConfig();
         startup.setBuiltinUser(b.getUser());
@@ -319,5 +323,38 @@ public class BrokerConfigVO {
         private String nodeStoragePath;
         private Boolean igniteLogEnabled;
         private Boolean cleanStorageOnStart;
+    }
+
+    /** 消息统计配置 */
+    @Data
+    public static class MetricsConfigVO {
+        private Boolean enabled;
+        private Boolean persist;
+        private Integer tickIntervalSec;
+        private Integer flushIntervalSec;
+        private Integer historySeconds;
+        private Integer clientTtlSec;
+        private Integer subscriptionTtlSec;
+        private Integer maxTrackedClients;
+        private Integer maxTrackedSubscriptions;
+        private Boolean includeResendInDownlink;
+    }
+
+    private static MetricsConfigVO toMetricsConfigVO(BrokerConfig.MetricsConfig m) {
+        MetricsConfigVO vo = new MetricsConfigVO();
+        if (m == null) {
+            return vo;
+        }
+        vo.setEnabled(m.isEnabled());
+        vo.setPersist(m.isPersist());
+        vo.setTickIntervalSec(m.getTickIntervalSec());
+        vo.setFlushIntervalSec(m.getFlushIntervalSec());
+        vo.setHistorySeconds(m.getHistorySeconds());
+        vo.setClientTtlSec(m.getClientTtlSec());
+        vo.setSubscriptionTtlSec(m.getSubscriptionTtlSec());
+        vo.setMaxTrackedClients(m.getMaxTrackedClients());
+        vo.setMaxTrackedSubscriptions(m.getMaxTrackedSubscriptions());
+        vo.setIncludeResendInDownlink(m.isIncludeResendInDownlink());
+        return vo;
     }
 }

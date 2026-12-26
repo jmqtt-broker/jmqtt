@@ -5,6 +5,7 @@ import com.jmqtt.core.cluster.ClusterAclStore;
 import com.jmqtt.core.common.Control;
 import com.jmqtt.core.mqtt.helper.MessageUtil;
 import com.jmqtt.core.mqtt.helper.Reason;
+import com.jmqtt.core.mqtt.metrics.MessageMetricsCollector;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.MessageHeader;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
@@ -14,6 +15,7 @@ import com.jmqtt.core.netty.session.ClientManager;
 import com.jmqtt.core.netty.session.ClientSession;
 import io.netty.handler.codec.mqtt.MqttMessage;
 import io.netty.handler.codec.mqtt.MqttMessageType;
+import io.netty.handler.codec.mqtt.MqttPublishMessage;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Collection;
@@ -68,6 +70,10 @@ public class ReSendDispatcher implements Control {
             return;
         }
         MqttMessage mqttMessage = func.apply(message);
+        if (mqttMessage instanceof MqttPublishMessage publishMessage) {
+            MessageMetricsCollector.getInstance().recordResend(clientId,
+                    MessageUtil.getTotalPacketSize(publishMessage.fixedHeader().remainingLength()));
+        }
         clientSession.getCtx().writeAndFlush(mqttMessage).addListener(future -> {
             if (!future.isSuccess()) {
                 log.warn("resend failed, clientId={}, msgId={}, cause={}",

@@ -10,6 +10,7 @@ import TopicTree from './pages/TopicTree';
 import RetainedMessages from './pages/RetainedMessages';
 import OfflineMessages from './pages/OfflineMessages';
 import ClusterNodes from './pages/ClusterNodes';
+import MessageMetrics from './pages/MessageMetrics';
 import MqttConfig from './pages/MqttConfig';
 import DataBridge from './pages/DataBridge';
 import DelayedMessages from './pages/DelayedMessages';
@@ -107,6 +108,7 @@ function AppContent() {
             <Route path="/monitor/offline" element={<OfflineMessages />} />
             <Route path="/monitor/delayed" element={<DelayedMessages />} />
             <Route path="/monitor/nodes" element={<ClusterNodes />} />
+            <Route path="/monitor/metrics" element={<MessageMetrics />} />
             <Route path="/bridge" element={<DataBridge />} />
             <Route path="/settings/users" element={<UserManagement />} />
             <Route path="/settings/mqtt" element={<MqttConfig />} />

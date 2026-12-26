@@ -11,6 +11,7 @@ import com.jmqtt.core.mqtt.auth.DefaultJmqttAuth;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.control.*;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
+import com.jmqtt.core.mqtt.metrics.MessageMetricsCollector;
 import com.jmqtt.core.mqtt.store.LocalMessageStore;
 import com.jmqtt.core.mqtt.store.LocalSessionStore;
 import com.jmqtt.core.mqtt.store.MessageStore;
@@ -130,6 +131,8 @@ public class JmqttBroker {
         this.messageDispatcher.start();
         // 调度任务管理
         TimerUtil.start();
+        // 消息统计采集器（COLD 区累计持久化）
+        MessageMetricsCollector.getInstance().start();
         // 启动网络通信
         this.nettyServer.start();
         Runtime.getRuntime().addShutdownHook(Thread.ofVirtual().unstarted(this::shutdown));
@@ -141,6 +144,8 @@ public class JmqttBroker {
         this.nettyServer.stop();
         TimerUtil.stop();
         this.messageDispatcher.stop();
+        // 必须在 JmqttCluster.shutdown() 之前完成最终 flush
+        MessageMetricsCollector.getInstance().shutdown();
         com.jmqtt.core.mqtt.auth.external.ExternalAuthClient.getInstance().close();
         JmqttCluster.shutdown();
         log.info("Jmqtt broker shutdown!");

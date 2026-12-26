@@ -323,6 +323,8 @@ export interface BrokerConfigVO {
   scramMaxAttempts: number;
   /** 外部 HTTP 认证配置 */
   externalAuth: ExternalAuthVO;
+  /** 消息统计配置 */
+  metrics: MetricsConfigVO;
   /** Netty 动态连接参数（集群同步，对新连接立即生效） */
   nettyNoDelay: boolean;
   nettySoKeepAlive: boolean;
@@ -368,6 +370,32 @@ export interface BrokerNettyStartupConfig {
   quicMaxStreamData: number;
   tcpBackLog: number;
   useEpoll: boolean;
+}
+
+export interface MetricsConfigVO {
+  enabled: boolean;
+  persist: boolean;
+  tickIntervalSec: number;
+  flushIntervalSec: number;
+  historySeconds: number;
+  clientTtlSec: number;
+  subscriptionTtlSec: number;
+  maxTrackedClients: number;
+  maxTrackedSubscriptions: number;
+  includeResendInDownlink: boolean;
+}
+
+export interface MetricsConfigForm {
+  enabled?: boolean;
+  persist?: boolean;
+  tickIntervalSec?: number;
+  flushIntervalSec?: number;
+  historySeconds?: number;
+  clientTtlSec?: number;
+  subscriptionTtlSec?: number;
+  maxTrackedClients?: number;
+  maxTrackedSubscriptions?: number;
+  includeResendInDownlink?: boolean;
 }
 
 export interface ExternalAuthHeaderVO {
@@ -467,8 +495,9 @@ export interface ExternalAuthTestForm {
 
 /** 仅提交变更字段，null/undefined 表示不修改 */
 export type BrokerConfigForm = Partial<Omit<BrokerConfigVO,
-  'startupConfig' | 'nettyStartupConfig' | 'clusterConfig' | 'scramIterations' | 'scramSaltLength' | 'scramMaxAttempts' | 'externalAuth'>> & {
+  'startupConfig' | 'nettyStartupConfig' | 'clusterConfig' | 'scramIterations' | 'scramSaltLength' | 'scramMaxAttempts' | 'externalAuth' | 'metrics'>> & {
   externalAuth?: ExternalAuthForm;
+  metrics?: MetricsConfigForm;
 };
 
 /** 获取当前集群生效的 MQTT 配置（所有登录用户可查看） */
@@ -697,4 +726,127 @@ export function getClusterNodeDetail(brokerId: string): Promise<ClusterNodeDetai
 
 export function getClusterCaches(): Promise<ClusterCacheVO[]> {
   return request<ClusterCacheVO[]>('/cluster/caches');
+}
+
+/** 消息统计：节点/集群/客户端/订阅的累计消息、累计流量与速率 */
+export interface MetricsCounterVO {
+  totalMessages: number;
+  totalBytes: number;
+  messagesPerSec: number;
+  bytesPerSec: number;
+  qos0Messages: number;
+  qos1Messages: number;
+  qos2Messages: number;
+  qos0Rate: number;
+  qos1Rate: number;
+  qos2Rate: number;
+  dupInboundMessages: number;
+  dupInboundBytes: number;
+  offlineEnqueued: number;
+  resendMessages: number;
+  resendBytes: number;
+}
+
+export interface MetricsDirectionVO {
+  inbound: MetricsCounterVO;
+  outbound: MetricsCounterVO;
+}
+
+export interface MetricsTrendPointVO {
+  inboundMessagesPerSec: number;
+  inboundBytesPerSec: number;
+  outboundMessagesPerSec: number;
+  outboundBytesPerSec: number;
+}
+
+export interface MetricsOverviewVO {
+  scope: 'cluster' | 'local';
+  onlineNodes: number;
+  total: MetricsDirectionVO;
+  trends: MetricsTrendPointVO[];
+}
+
+export interface MetricsNodeVO {
+  brokerId: string;
+  online: boolean;
+  local: boolean;
+  metrics: MetricsDirectionVO;
+}
+
+export interface MetricsNodeDetailVO {
+  metrics: MetricsNodeVO;
+  trends: MetricsTrendPointVO[];
+}
+
+export interface MetricsClientVO {
+  clientId: string;
+  onlineNodes: number;
+  metrics: MetricsDirectionVO;
+}
+
+export interface MetricsSubscriptionVO {
+  clientId: string;
+  topic: string;
+  onlineNodes: number;
+  metrics: MetricsDirectionVO;
+}
+
+export interface MetricsPageResult<T> {
+  items: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface MetricsClientsParams {
+  page?: number;
+  pageSize?: number;
+  keyword?: string;
+  sortBy?: string;
+}
+
+export interface MetricsSubscriptionsParams {
+  page?: number;
+  pageSize?: number;
+  clientId?: string;
+  topic?: string;
+  sortBy?: string;
+}
+
+export function getMetricsOverview(scope: 'cluster' | 'local' = 'cluster'): Promise<MetricsOverviewVO> {
+  return request<MetricsOverviewVO>('/metrics/overview?scope=' + scope);
+}
+
+export function getMetricsNodes(): Promise<MetricsNodeVO[]> {
+  return request<MetricsNodeVO[]>('/metrics/nodes');
+}
+
+export function getMetricsNodeDetail(brokerId: string): Promise<MetricsNodeDetailVO> {
+  return request<MetricsNodeDetailVO>('/metrics/nodes/' + encodeURIComponent(brokerId));
+}
+
+export function getMetricsClients(params: MetricsClientsParams = {}): Promise<MetricsPageResult<MetricsClientVO>> {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') query.set(k, String(v));
+  });
+  const qs = query.toString();
+  return request<MetricsPageResult<MetricsClientVO>>('/metrics/clients' + (qs ? '?' + qs : ''));
+}
+
+export function getMetricsClientDetail(clientId: string): Promise<MetricsClientVO> {
+  return request<MetricsClientVO>('/metrics/clients/' + encodeURIComponent(clientId));
+}
+
+export function getMetricsSubscriptions(params: MetricsSubscriptionsParams = {}): Promise<MetricsPageResult<MetricsSubscriptionVO>> {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') query.set(k, String(v));
+  });
+  const qs = query.toString();
+  return request<MetricsPageResult<MetricsSubscriptionVO>>('/metrics/subscriptions' + (qs ? '?' + qs : ''));
+}
+
+export function resetMetrics(scope: 'cluster' | 'local' = 'cluster'): Promise<{ success: boolean; scope: string }> {
+  return request<{ success: boolean; scope: string }>('/metrics/reset?scope=' + scope, { method: 'POST' });
 }

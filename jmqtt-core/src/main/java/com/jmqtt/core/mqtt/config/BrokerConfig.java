@@ -70,6 +70,35 @@ public class BrokerConfig {
     // Ignite DataRegion 内存与持久化配置
     private IgniteRegionConfig ignite = new IgniteRegionConfig();
 
+    // 消息统计配置（集群同步）
+    private MetricsConfig metrics = new MetricsConfig();
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    public static class MetricsConfig {
+        /** 统计总开关，关闭后热路径直接 return，已有累计保留 */
+        private boolean enabled = true;
+        /** 累计是否持久化到 COLD 区 */
+        private boolean persist = true;
+        /** 速率窗口 tick 间隔（秒） */
+        private Integer tickIntervalSec = 1;
+        /** 累计增量落盘周期（秒） */
+        private Integer flushIntervalSec = 5;
+        /** 趋势环形缓冲长度（秒） */
+        private Integer historySeconds = 60;
+        /** 客户端维度空闲淘汰时间（秒） */
+        private Integer clientTtlSec = 300;
+        /** 订阅维度空闲淘汰时间（秒） */
+        private Integer subscriptionTtlSec = 300;
+        /** 客户端维度跟踪软上限 */
+        private Integer maxTrackedClients = 50_000;
+        /** 订阅维度跟踪软上限 */
+        private Integer maxTrackedSubscriptions = 100_000;
+        /** 重连补发是否并入下行统计，默认 false 独立统计 */
+        private boolean includeResendInDownlink = false;
+    }
+
     @Getter
     @Setter
     @NoArgsConstructor
@@ -78,7 +107,7 @@ public class BrokerConfig {
         private RegionDef hot = RegionDef.of(PersistRegion.HOT.getName(), 4L * 1024 * 1024 * 1024L, "LRU", true, "LOG_ONLY");
         /** 温数据区：userStore、configSync（默认 256MB，持久化） */
         private RegionDef warm = RegionDef.of(PersistRegion.WARM.getName(), 256L * 1024 * 1024L, "LRU", true, "FSYNC");
-        /** 冷数据区：retain、will、offlineMsg、webSession、scheduleTask（默认 128MB，持久化） */
+        /** 冷数据区：retain、will、offlineMsg、webSession、scheduleTask、metrics 累计（默认 128MB，持久化） */
         private RegionDef cold = RegionDef.of(PersistRegion.COLD.getName(), 128L * 1024 * 1024L, "LRU", true, "FSYNC");
         /** 易失区：clusterMsg 点对点临时消息（默认 16MB，不持久化） */
         private RegionDef volatile_ = RegionDef.of(PersistRegion.VOLATILE.getName(), 16L * 1024 * 1024L, "LRU", false, "LOG_ONLY");

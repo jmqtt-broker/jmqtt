@@ -1,5 +1,6 @@
 package com.jmqtt.boot.starter.pojo.vo;
 
+import com.jmqtt.core.mqtt.metrics.MetricsInspectionService;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -34,4 +35,7 @@ public class SubscriptionVO {
 
     /** MQTT 5.0 用户属性 */
     private Map<String, String> userProperties = new HashMap<>();
+
+    /** 该订阅的累计消息与流量统计（按 clientId:topic 关联，无统计时为 null） */
+    private MetricsInspectionService.DirectionVO metrics;
 }

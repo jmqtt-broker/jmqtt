@@ -1,5 +1,7 @@
 package com.jmqtt.core.cluster;
 
+import com.jmqtt.core.mqtt.metrics.MetricsCounterSnapshot;
+import com.jmqtt.core.mqtt.metrics.MetricsTrendSnapshot;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.model.SessionState;
@@ -19,7 +21,7 @@ import java.util.Set;
 /**
  * Ignite 缓存定义与持有。
  *
- * <p>集中管理 8 个缓存的名字常量、CacheConfiguration 工厂与实例引用。
+ * <p>集中管理 10 个缓存的名字常量、CacheConfiguration 工厂与实例引用。
  * 从 JmqttCluster 拆出时配置原样保留（REPLICATED/PARTITIONED、region、backups、rebalance 模式均为踩坑后调定的值）。
  */
 @Slf4j
@@ -34,7 +36,11 @@ public final class ClusterCacheRegistry {
     private static final String WILL_CACHE = "jmqtt-will";
     private static final String OFFLINE_MSG_CACHE = "jmqtt-offline-msg";
     private static final String SCHEDULE_TASK_CACHE = "jmqtt-schedule-task";
+    public static final String METRICS_CACHE = "jmqtt-metrics";
+    public static final String METRICS_TREND_CACHE = "jmqtt-metrics-trend";
 
+    @Getter private static IgniteCache<String, MetricsTrendSnapshot> metricsTrendCache;
+    @Getter private static IgniteCache<String, MetricsCounterSnapshot> metricsCache;
     @Getter private static IgniteCache<String, SessionState> sessionCache;
     @Getter private static IgniteCache<String, Subscription> subscriptionCache;
     @Getter private static IgniteCache<String, Set<String>> subscriptionIndexCache;
@@ -57,6 +63,8 @@ public final class ClusterCacheRegistry {
         willCache = createCache(cluster, willCacheConfig());
         offlineMsgCache = createCache(cluster, offlineMsgCacheConfig());
         scheduleTaskCache = createCache(cluster, scheduleTaskCacheConfig());
+        metricsCache = createCache(cluster, metricsCacheConfig());
+        metricsTrendCache = createCache(cluster, metricsTrendCacheConfig());
     }
 
     /** 新建缓存时开启 Ignite 统计，供集群管理页缓存监控区展示命中率与读写次数。 */
@@ -148,6 +156,27 @@ public final class ClusterCacheRegistry {
         c.setBackups(1);
         c.setAtomicityMode(CacheAtomicityMode.TRANSACTIONAL);
         c.setDataRegionName(PersistRegion.COLD.getName());
+        return c;
+    }
+
+    /** 消息统计累计：COLD 持久化，PARTITIONED + backups=1 保证节点离开后累计不丢；5s 增量写入。 */
+    public static CacheConfiguration<String, MetricsCounterSnapshot> metricsCacheConfig() {
+        CacheConfiguration<String, MetricsCounterSnapshot> c = new CacheConfiguration<>(METRICS_CACHE);
+        c.setCacheMode(CacheMode.PARTITIONED);
+        c.setBackups(1);
+        c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
+        c.setDataRegionName(PersistRegion.COLD.getName());
+        c.setRebalanceMode(CacheRebalanceMode.SYNC);
+        return c;
+    }
+
+    /** 节点级 60s 速率趋势：VOLATILE 区，每节点 1 条，每秒更新，不持久化。 */
+    public static CacheConfiguration<String, MetricsTrendSnapshot> metricsTrendCacheConfig() {
+        CacheConfiguration<String, MetricsTrendSnapshot> c = new CacheConfiguration<>(METRICS_TREND_CACHE);
+        c.setCacheMode(CacheMode.PARTITIONED);
+        c.setBackups(0);
+        c.setAtomicityMode(CacheAtomicityMode.ATOMIC);
+        c.setDataRegionName(PersistRegion.VOLATILE.getName());
         return c;
     }
 }

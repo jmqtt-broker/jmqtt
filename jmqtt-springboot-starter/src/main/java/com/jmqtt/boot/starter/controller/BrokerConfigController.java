@@ -87,6 +87,7 @@ public class BrokerConfigController {
         putIntPath(updates, "netty.tcpRcvBuf", form.getNettyTcpRcvBuf(), 1024, 16 * 1024 * 1024, "TCP 接收缓冲");
         putBoolPath(updates, "netty.pooledByteBufAllocatorEnable", form.getNettyPooledByteBufAllocatorEnable());
         applyExternalAuth(updates, form.getExternalAuth());
+        applyMetrics(updates, form.getMetrics());
 
         if (!updates.isEmpty()) {
             ConfigSync.updateGlobalConfig(updates);
@@ -120,6 +121,23 @@ public class BrokerConfigController {
             throw new JmqttWebException(label + " 取值范围为 " + min + " ~ " + max);
         }
         updates.put(PREFIX + key, value);
+    }
+
+    private static void applyMetrics(Map<String, Object> updates, BrokerConfigForm.MetricsConfigForm m) {
+        if (m == null) {
+            return;
+        }
+        String path = PREFIX + "metrics.";
+        putBoolPath(updates, path + "enabled", m.getEnabled());
+        putBoolPath(updates, path + "persist", m.getPersist());
+        putIntPath(updates, path + "tickIntervalSec", m.getTickIntervalSec(), 1, 60, "速率窗口间隔");
+        putIntPath(updates, path + "flushIntervalSec", m.getFlushIntervalSec(), 1, 300, "累计落盘周期");
+        putIntPath(updates, path + "historySeconds", m.getHistorySeconds(), 10, 600, "趋势保留秒数");
+        putIntPath(updates, path + "clientTtlSec", m.getClientTtlSec(), 30, 86400, "客户端维度淘汰时间");
+        putIntPath(updates, path + "subscriptionTtlSec", m.getSubscriptionTtlSec(), 30, 86400, "订阅维度淘汰时间");
+        putIntPath(updates, path + "maxTrackedClients", m.getMaxTrackedClients(), 100, 500_000, "客户端跟踪上限");
+        putIntPath(updates, path + "maxTrackedSubscriptions", m.getMaxTrackedSubscriptions(), 100, 1_000_000, "订阅跟踪上限");
+        putBoolPath(updates, path + "includeResendInDownlink", m.getIncludeResendInDownlink());
     }
 
     private static void putBool(Map<String, Object> updates, String key, Boolean value) {

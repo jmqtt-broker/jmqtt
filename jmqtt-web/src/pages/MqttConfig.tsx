@@ -16,7 +16,8 @@ import {
   Network,
   Server,
   Waypoints,
-  Globe
+  Globe,
+  BarChart3
 } from 'lucide-react';
 import ExternalAuthSection, { toExternalAuthForm } from './ExternalAuthSection';
 import {
@@ -203,6 +204,9 @@ export default function MqttConfig() {
   const [switchingExternalAuth, setSwitchingExternalAuth] = useState<
     Partial<Record<'enabled' | 'cacheEnabled' | 'tlsInsecureSkipVerify', boolean>>
   >({});
+  const [switchingMetrics, setSwitchingMetrics] = useState<
+    Partial<Record<'enabled' | 'persist' | 'includeResendInDownlink', boolean>>
+  >({});
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isSuperuser, setIsSuperuser] = useState<boolean | null>(null);
   const [activeTab, setActiveTab] = useState<'mqtt' | 'webhook'>('mqtt');
@@ -347,6 +351,54 @@ export default function MqttConfig() {
       setSaveError(e?.message || '开关更新失败，已恢复原值');
     } finally {
       setSwitchingExternalAuth(prev => ({ ...prev, [key]: false }));
+    }
+  };
+
+  const metricsDirty = () =>
+    !!form && !!config && JSON.stringify(form.metrics) !== JSON.stringify(config.metrics);
+
+  const updateMetricsField = <K extends keyof NonNullable<BrokerConfigVO['metrics']>>(
+    key: K, value: NonNullable<BrokerConfigVO['metrics']>[K]
+  ) => {
+    setForm(prev => prev
+      ? { ...prev, metrics: { ...prev.metrics, [key]: value } }
+      : prev);
+  };
+
+  const submitMetrics = async () => {
+    if (!form || !config || readonly || savingSection || !form.metrics) return;
+    setSavingSection('metrics');
+    setSaveError(null);
+    try {
+      const updated = await updateBrokerConfig({ metrics: form.metrics });
+      applyServerConfig(updated, ['metrics']);
+      flashSaved();
+    } catch (e: any) {
+      setSaveError(e?.message || '保存消息统计配置失败');
+    } finally {
+      setSavingSection(null);
+    }
+  };
+
+  type MetricsSwitchKey = 'enabled' | 'persist' | 'includeResendInDownlink';
+  const handleMetricsSwitch = async (key: MetricsSwitchKey, checked: boolean) => {
+    if (!form || !config || readonly || switchingMetrics[key]) return;
+    const previous = config.metrics[key];
+    updateMetricsField(key, checked);
+    setSwitchingMetrics(prev => ({ ...prev, [key]: true }));
+    setSaveError(null);
+    try {
+      const updated = await updateBrokerConfig({ metrics: { [key]: checked } });
+      setConfig(updated);
+      setForm(prev => prev
+        ? { ...prev, metrics: { ...prev.metrics, [key]: updated.metrics[key] } }
+        : updated);
+      flashSaved();
+    } catch (e: any) {
+      updateMetricsField(key, previous);
+      setSaveError(e?.message || '开关更新失败，已恢复原值');
+    } finally {
+      setSwitchingMetrics(prev => ({ ...prev, [key]: false }));
     }
   };
 
@@ -946,6 +998,87 @@ export default function MqttConfig() {
                 />
                 <p className="text-slate-500 text-xs">以上为节点级启动配置，各节点独立，不参与集群同步；需修改 jmqtt.yml 并重启生效。</p>
               </ConfigSection>
+
+              {form.metrics && (
+                <ConfigSection
+                  title="消息统计配置"
+                  icon={BarChart3}
+                  onSave={submitMetrics}
+                  saving={savingSection === 'metrics'}
+                  dirty={metricsDirty()}
+                  readonly={readonly}
+                >
+                  <ToggleItem
+                    label="启用消息统计"
+                    description="关闭后热路径直接跳过统计采集，已有累计与持久化数据保留"
+                    checked={form.metrics.enabled}
+                    disabled={readonly}
+                    saving={switchingMetrics.enabled}
+                    onChange={v => handleMetricsSwitch('enabled', v)}
+                  />
+                  <ToggleItem
+                    label="累计持久化到 COLD 区"
+                    description="每 flushIntervalSec 秒将增量原子累加到 jmqtt-metrics（COLD 持久化区），跨重启保留；关闭后仅内存统计"
+                    checked={form.metrics.persist}
+                    disabled={readonly}
+                    saving={switchingMetrics.persist}
+                    onChange={v => handleMetricsSwitch('persist', v)}
+                  />
+                  <ConfigItem label="速率窗口间隔（秒）" description="本地累加器的速率计算周期，1 ~ 60">
+                    <input type="number" min={1} max={60} disabled={readonly}
+                      value={form.metrics.tickIntervalSec}
+                      onChange={e => updateMetricsField('tickIntervalSec', parseInt(e.target.value, 10) || 1)}
+                      className={inputClass} />
+                  </ConfigItem>
+                  <ConfigItem label="累计落盘周期（秒）" description="增量写入 Ignite 的周期，1 ~ 300，越短崩溃丢失窗口越小">
+                    <input type="number" min={1} max={300} disabled={readonly}
+                      value={form.metrics.flushIntervalSec}
+                      onChange={e => updateMetricsField('flushIntervalSec', parseInt(e.target.value, 10) || 5)}
+                      className={inputClass} />
+                  </ConfigItem>
+                  <ConfigItem label="趋势保留秒数" description="节点级 1s 速率环形缓冲长度，10 ~ 600，仅内存不持久化">
+                    <input type="number" min={10} max={600} disabled={readonly}
+                      value={form.metrics.historySeconds}
+                      onChange={e => updateMetricsField('historySeconds', parseInt(e.target.value, 10) || 60)}
+                      className={inputClass} />
+                  </ConfigItem>
+                  <ConfigItem label="客户端维度空闲淘汰（秒）" description="超过该时长无消息的客户端从内存移除，COLD 区累计保留">
+                    <input type="number" min={30} max={86400} disabled={readonly}
+                      value={form.metrics.clientTtlSec}
+                      onChange={e => updateMetricsField('clientTtlSec', parseInt(e.target.value, 10) || 300)}
+                      className={inputClass} />
+                  </ConfigItem>
+                  <ConfigItem label="订阅维度空闲淘汰（秒）" description="超过该时长无消息的订阅从内存移除，COLD 区累计保留">
+                    <input type="number" min={30} max={86400} disabled={readonly}
+                      value={form.metrics.subscriptionTtlSec}
+                      onChange={e => updateMetricsField('subscriptionTtlSec', parseInt(e.target.value, 10) || 300)}
+                      className={inputClass} />
+                  </ConfigItem>
+                  <ConfigItem label="客户端维度跟踪软上限" description="超限后仅保留节点级统计，防止恶意海量 clientId 打爆内存">
+                    <input type="number" min={100} max={500000} disabled={readonly}
+                      value={form.metrics.maxTrackedClients}
+                      onChange={e => updateMetricsField('maxTrackedClients', parseInt(e.target.value, 10) || 50000)}
+                      className={inputClass} />
+                  </ConfigItem>
+                  <ConfigItem label="订阅维度跟踪软上限" description="超限后仅保留节点级统计，防止订阅维度内存无界增长">
+                    <input type="number" min={100} max={1000000} disabled={readonly}
+                      value={form.metrics.maxTrackedSubscriptions}
+                      onChange={e => updateMetricsField('maxTrackedSubscriptions', parseInt(e.target.value, 10) || 100000)}
+                      className={inputClass} />
+                  </ConfigItem>
+                  <ToggleItem
+                    label="重连补发并入下行统计"
+                    description="默认关闭：补发消息独立计数，避免与实时下行重复；开启后计入下行累计消息与流量"
+                    checked={form.metrics.includeResendInDownlink}
+                    disabled={readonly}
+                    saving={switchingMetrics.includeResendInDownlink}
+                    onChange={v => handleMetricsSwitch('includeResendInDownlink', v)}
+                  />
+                  <p className="text-slate-500 text-xs">
+                    统计口径为 MQTT PUBLISH 应用层报文字节数，不含传输层帧头与控制报文。详细数据见「监控 → 消息统计」。
+                  </p>
+                </ConfigSection>
+              )}
 
               <ConfigSection title="配置说明" icon={AlertCircle}>
                 <div className="bg-slate-900/50 rounded-lg p-4 space-y-3">

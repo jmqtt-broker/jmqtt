@@ -1472,3 +1472,51 @@ Caffeine 认证缓存（独立 Cache 实例，非 `CacheHelper`）：
 **管理接口**（登录用户可读，无写操作）：`GET /jmqtt-api/cluster/summary`、`/cluster/nodes`、`/cluster/nodes/{brokerId}`、`/cluster/caches`，由 `ClusterController` 提供。页面概览卡展示集群状态、在线节点（Keeper/Worker 拆分）、在线连接总数、订阅总数与缓存数；节点列表支持搜索与角色/范围筛选；缓存监控区支持名称筛选。
 
 **边界**：不提供动态上下线、角色切换或 `ClusterConfig` 热改；这些均为启动期进程级参数（`ClusterConfig` 标有 `@LocalConfig`，不参与 `ConfigSync`），热改会破坏 baseline 与分区数据。
+
+## 25. 消息统计（累计持久化 + 实时速率）
+
+### 25.1 口径与埋点
+
+核心原则：**上行只在 PUBLISH 入口计一次，下行只在最终 `writeAndFlush` 出口计一次**；跨节点 unicast 属中间搬运，不参与计数。
+
+| 指标 | 计数点 | 边界 |
+|------|--------|------|
+| 上行消息/流量（按原发布 QoS 0/1/2 分桶） | `Mqtt_3_4_message.handleMessage()`（QoS0）、`handleQos1Internal()`（QoS1）、`Mqtt_3_4_message` / `Mqtt_5_message.handleQos2()` 首次分支（QoS2） | ACL 拒绝、报文超限、TopicAlias 错误、MQTT5 ReceiveMaximum 配额不足均不计入；QoS2 重发（`existInboundMsg`）走独立 `dupInbound` |
+| 下行消息/流量（按实际投递 QoS = `min(pub.qos, sub.qos)` 分桶） | `MessageDispatcher.write()` 中 `writeAndFlush` 之前 | 被 ACL 拦截、配额获取失败、超 `maxPackageSize`、消息过期丢弃均不计入；字节数为重新编码后的 PUBLISH 报文长度 |
+| 离线入队 / 重连补发 | `MessageDispatcher.storeOffline()` / `ReSendDispatcher.dispatcherMessage()` | 独立计数，默认不并入下行；`metrics.includeResendInDownlink=true` 时查询层把补发计入下行累计 |
+
+流量口径为 **MQTT 应用层 PUBLISH 报文字节数**（`MessageUtil.getTotalPacketSize`），不含 TCP/TLS/WebSocket 帧头，不含 CONNECT/SUBSCRIBE/PUBACK/PINGREQ 等控制报文；下行可能启用 TopicAlias 或注入 SubscriptionIdentifier，故上下行字节数不必然相等。
+
+### 25.2 采集与持久化分层
+
+- **L1 本地无锁累加器**：`com.jmqtt.core.mqtt.metrics.MessageMetricsCollector` 单例，按 `node` / `clientId` / `clientId + ":" + topic`（与 `SubscriptionVO.id` 一致）三个维度持有 `MetricsCounter`（15 个 `LongAdder`），热路径零锁、零 Ignite I/O。
+- **速率与趋势**：`HashedWheelTimer` 每秒 tick 计算 1s 增量并归一化实际间隔；节点级保留最近 60 个 1s 槽位环形缓冲，并写入 `jmqtt-metrics-trend`（VOLATILE 区、每节点 1 条，不持久化）。客户端/订阅级只保留当前 1s 速率。
+- **累计持久化**：`jmqtt-metrics`（`ClusterCacheRegistry`，`PARTITIONED + backups=1`、`ATOMIC`、**COLD 区**、`SYNC` rebalance、统计开启）。每 `flushIntervalSec`（默认 5s）计算与上次 flush 的 delta，经静态顶层类 `MetricsAccumulateProcessor`（`CacheEntryProcessor`，非 lambda，规避 `SerializedLambda` 反序列化失败）原子累加到 Ignite，同时覆盖各维度最近速率字段；TTL 淘汰内存维度前先冲刷未落盘增量；`JmqttBroker.shutdown()` 在 `JmqttCluster.shutdown()` 之前做最终同步 flush。
+- **Value 与普通 POJO**：`MetricsCounterSnapshot` 实现 `Serializable`，含上下行累计消息/字节/QoS 0/1/2 拆分、dupInbound、offlineEnqueued、resend 及 10 个速率字段；禁用 Java record（BinaryMarshaller 红线）。所有 Ignite 读写 try-catch 就地降级。
+- **Key 规则**：`node:{brokerId}` / `client:{brokerId}:{clientId}` / `sub:{brokerId}:{clientId}:{topic}`。集群累计 = Σ 全部 `node:*`（含已下线节点历史，backups=1 保证不丢）；速率与 60s 趋势只汇总在线 `consistentId` 白名单。节点正常 shutdown 不删除自己的 key。
+
+### 25.3 配置
+
+`BrokerConfig.MetricsConfig`（经 `ConfigSync` 集群同步，MQTT 配置页「消息统计配置」区）：`enabled=true`、`persist=true`、`tickIntervalSec=1`、`flushIntervalSec=5`、`historySeconds=60`、`clientTtlSec=300`、`subscriptionTtlSec=300`、`maxTrackedClients=50000`、`maxTrackedSubscriptions=100000`、`includeResendInDownlink=false`。`enabled=false` 时热路径直接 return，已有累计保留；开关即时生效，数值项点保存。
+
+### 25.4 接口与页面
+
+`MetricsInspectionService`（core 只读门面）+ `MetricsController`（`/jmqtt-api/metrics`）：
+
+| 接口 | 说明 |
+|------|------|
+| `GET /metrics/overview?scope=cluster\|local` | 上下行速率/累计/QoS 拆分、60s 趋势、在线节点数 |
+| `GET /metrics/nodes`、`/nodes/{brokerId}` | 节点速率/累计对比与单节点 60s 趋势（离线节点只显示累计） |
+| `GET /metrics/clients?page=&pageSize=&keyword=&sortBy=`、`/clients/{clientId}` | 客户端维度分页与详情（按 clientId 跨节点聚合） |
+| `GET /metrics/subscriptions?page=&pageSize=&clientId=&topic=&sortBy=` | 订阅维度分页，含已退订历史累计 |
+| `POST /metrics/reset?scope=cluster\|local` | 仅超级用户；同时清内存与 COLD 区持久化 key，并广播各节点清内存 |
+
+控制台「监控 → 消息统计」（`/monitor/metrics`）支持全集群/本节点切换、10s 自动刷新开关（localStorage）、60s 趋势折线、**仅节点维度统计表**与累计重置二次确认；客户端/订阅维度 API 保留供统计卡片与订阅列表使用，页面不再展示维度页签。`Dashboard.tsx` 已由 `mockApi` 切换为真实统计与集群/用户/消息接口；客户端详情概览「消息统计」卡片直接绑定 `/metrics/clients/{clientId}`（接收/发送消息、累计流量、消息速率、QoS 拆分，10s 轮询速率，无历史统计时返回全零 VO），已移除原写死为 0 的「流量统计」卡片；订阅管理列表 `SubscriptionVO.metrics` join 订阅累计下行消息与流量。
+
+查询端对本节点使用内存实时累计与 1s 速率替代最近一次 COLD flush 快照（`overview` 与 `clientDetail` / `clients` 均如此），消除 5s 落盘周期内的速率滞后；客户端内存维度 TTL 淘汰后仍回退读取持久化快照，不丢历史累计。
+
+### 25.5 边界与运维
+
+- COLD 区默认 128MB（retain/will/offlineMsg/scheduleTask 共用，持久化 + FSYNC，90% 驱逐阈值）；持久化 Region 达到阈值淘汰的是内存页而非删除数据，累计不丢，但会放大 IO。按软上限估算统计条目约 22~38MB，必要时调大 `ignite.cold.maxSize`。
+- 累计跨重启保留；速率与趋势重启后从零重新采集。节点异常崩溃最多丢失一个 flush 周期（默认 5s）。
+- 重置累计会不可逆清除 COLD 区统计数据，不影响 retain/will/offlineMsg/scheduleTask。
