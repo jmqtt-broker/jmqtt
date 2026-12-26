@@ -1520,3 +1520,17 @@ Caffeine 认证缓存（独立 Cache 实例，非 `CacheHelper`）：
 - COLD 区默认 128MB（retain/will/offlineMsg/scheduleTask 共用，持久化 + FSYNC，90% 驱逐阈值）；持久化 Region 达到阈值淘汰的是内存页而非删除数据，累计不丢，但会放大 IO。按软上限估算统计条目约 22~38MB，必要时调大 `ignite.cold.maxSize`。
 - 累计跨重启保留；速率与趋势重启后从零重新采集。节点异常崩溃最多丢失一个 flush 周期（默认 5s）。
 - 重置累计会不可逆清除 COLD 区统计数据，不影响 retain/will/offlineMsg/scheduleTask。
+
+## 26. 下行 QoS 降级与 packetId 隔离
+
+### 26.1 缺陷与修复
+
+重叠订阅（如 `a/#` 与 `a/+/b` 同时命中）下，发布 QoS 2 时只有先匹配到的订阅收到消息且 QoS 被错误放大为 2；发布 QoS 0/1 时正常。根因与修复：
+
+1. `MessageDispatcher.send()` 原先只在 `qos > 0 && mqtt5` 分支写回 `MessageHeader.QOS` 与 `msgId`，导致 `min(pubQos, subQos) == 0` 时仍携带发布 QoS 与发布者 packetId；MQTT 3.1.1 分支更是完全未写回。现改为：每个订阅先 `message.copy()` 得到独立副本，**无条件写回实际投递 QoS**，仅 `qos > 0` 时分配新 `messageId` 并 `cacheOutboundMsg`，`qos == 0` 时 `msgId` 清零；MQTT5 出站配额在写回前 acquire，配额不足入队等待时不污染原件。
+2. `Message.copy()` 原先只复制 `headers`/`properties` 引用，现改为深拷贝两个 Map，隔离各订阅在 QoS、packetId、SubscriptionIdentifier、消息过期时间上的修改；`handleRoute()` 不再按 `size > 1` 局部 copy，统一由 `send()` 内部 copy，保留消息推送与跨节点投递同样受益。
+3. `MessageDispatcher.write()` 的出站配额 release 条件由 `subscription.getQos() > 0` 改为实际投递 QoS `> 0`，避免「高订阅 QoS + 低发布 QoS」场景下 acquire/release 不配对。
+
+### 26.2 回归验证
+
+已按 MQTT 3.1.1 / 5.0 × 发布 QoS 0/1/2 × 两个重叠订阅（`a/#`、`a/+/b`）QoS 0/1/2 共 54 组矩阵，以及单订阅降级、`Message.copy()` 深拷贝隔离、保留消息多订阅推送隔离 3 组用例完成验证：下发 QoS 均等于 `min(pubQos, subQos)`，QoS 0 不携带 packetId，QoS > 0 的 packetId 唯一且不同于发布者，入站原件不被改写；`mvn package -DskipTests` 通过。回归测试代码与测试依赖已按需移除。

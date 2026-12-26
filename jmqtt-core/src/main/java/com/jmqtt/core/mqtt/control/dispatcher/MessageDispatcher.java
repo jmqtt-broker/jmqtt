@@ -128,15 +128,10 @@ public class MessageDispatcher implements Control {
             if (subscriptions.isEmpty()) {
                 return;
             }
-            int size = subscriptions.size();
             for (Subscription subscription : subscriptions) {
                 String targetBrokerId = subscription.getBrokerId();
                 if (JmqttContext.currentNodeName().equals(targetBrokerId)) {
-                    if (size > 1) {
-                        send(subscription, message.copy());
-                    } else {
-                        send(subscription, message);
-                    }
+                    send(subscription, message);
                 } else {
                     JmqttCluster.unicast(targetBrokerId, ClusterMessage.of(ClusterMessage.EventType.MESSAGE_DISPATCH, ClusterMessageRecord.of(message, subscription, Boolean.FALSE)));
                 }
@@ -161,48 +156,51 @@ public class MessageDispatcher implements Control {
                 return;
             }
         }
+        // 每个订阅使用独立副本：send 会写回实际投递 QoS、重新分配 packetId 并可能修改 MQTT5 属性，
+        // 直接改写入参会导致重叠订阅、保留消息推送之间互相污染。
+        Message delivery = message.copy();
         if (ClientManager.containsClient(subClientId)) {
             ClientSession clientSession = ClientManager.getClient(subClientId);
             boolean mqtt5 = clientSession.isMqtt5();
-            int qos = MessageUtil.getMinQos((int) message.getHeader(MessageHeader.QOS), subscription.getQos());
+            int qos = MessageUtil.getMinQos((int) delivery.getHeader(MessageHeader.QOS), subscription.getQos());
             int messageId = clientSession.generateMessageId();
 
+            // MQTT5 且 qos>0 时先申请出站配额；配额不足时入队等待，不写出、不缓存
+            if (qos > 0 && mqtt5
+                    && !ReceiveMaximumManager.acquireOutbound(subClientId, subscription, delivery)) {
+                return;
+            }
+            // 无条件写回实际投递 QoS（含 qos==0 降级）；qos==0 时清零 packetId，避免残留发布者报文标识
+            delivery.putHeader(MessageHeader.QOS, qos);
+            delivery.setMsgId(qos > 0 ? messageId : 0);
             if (qos > 0) {
-                if (mqtt5) {
-                    if (ReceiveMaximumManager.acquireOutbound(subscription.getClientId(), subscription, message)) {
-                        message.putHeader(MessageHeader.QOS, qos);
-                        message.setMsgId(messageId);
-                    } else {
-                        return;
-                    }
-                }
-                sessionStore.cacheOutboundMsg(subClientId, message);
+                sessionStore.cacheOutboundMsg(subClientId, delivery);
             }
             if (mqtt5) {
-                if (message.validity()) {
-                    if (message.alive() > 0) {
-                        write(clientSession, subscription, message, isRetain);
+                if (delivery.validity()) {
+                    if (delivery.alive() > 0) {
+                        write(clientSession, subscription, delivery, isRetain);
                     } else {
-                        log.warn("message expired. {}", message);
+                        log.warn("message expired. {}", delivery);
                         if (qos > 0) {
                             ReceiveMaximumManager.releaseOutbound(subClientId);
-                            sessionStore.releaseOutboundMsg(subClientId, message.getMsgId());
+                            sessionStore.releaseOutboundMsg(subClientId, delivery.getMsgId());
                         }
-                        if ((boolean) message.getHeader(MessageHeader.RETAIN)) {
-                            String topic = (String) message.getHeader(MessageHeader.TOPIC);
+                        if ((boolean) delivery.getHeader(MessageHeader.RETAIN)) {
+                            String topic = (String) delivery.getHeader(MessageHeader.TOPIC);
                             messageStore.clearRetainMessage(topic);
                         }
                     }
                 } else {
-                    write(clientSession, subscription, message, isRetain);
+                    write(clientSession, subscription, delivery, isRetain);
                 }
             } else {
-                write(clientSession, subscription, message, isRetain);
+                write(clientSession, subscription, delivery, isRetain);
             }
         } else {
             SessionState session = sessionStore.getSession(subscription.getClientId());
             if (session != null && SessionState.StateEnum.OFFLINE.equals(session.getState())) {
-                storeOffline(subscription, message);
+                storeOffline(subscription, delivery);
             }
         }
     }
@@ -215,13 +213,12 @@ public class MessageDispatcher implements Control {
                 log.warn("message size exceeds max package size. clientId: {}, remainingLength: {}", session.getClientId(), remainingLength);
                 return;
             }
-            int deliverQos = MessageUtil.getMinQos(
-                    (int) message.getHeader(MessageHeader.QOS), subscription.getQos());
+            int deliverQos = (int) message.getHeader(MessageHeader.QOS);
             String topic = (String) message.getHeader(MessageHeader.TOPIC);
             MessageMetricsCollector.getInstance().recordOutbound(
                     session.getClientId(), topic, deliverQos, MessageUtil.getTotalPacketSize(remainingLength));
             session.getCtx().writeAndFlush(publishMessage).addListener(future -> {
-                if (future.isDone() && subscription.getQos() > 0 && session.isMqtt5()) {
+                if (future.isDone() && deliverQos > 0 && session.isMqtt5()) {
                     ReceiveMaximumManager.releaseOutbound(session.getClientId());
                 }
             });
@@ -229,7 +226,7 @@ public class MessageDispatcher implements Control {
             if (!session.isCleanStart()) {
                 storeOffline(subscription, message);
             }
-            if (subscription.getQos() > 0 && session.isMqtt5()) {
+            if ((int) message.getHeader(MessageHeader.QOS) > 0 && session.isMqtt5()) {
                 ReceiveMaximumManager.releaseOutbound(subscription.getClientId());
             }
         }

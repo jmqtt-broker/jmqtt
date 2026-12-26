@@ -77,11 +77,12 @@ public class Message {
         return 0;
     }
 
+    /** 深拷贝 headers / properties，隔离各订阅下发时的 QoS 降级、packetId 与 MQTT5 属性修改。 */
     public Message copy() {
         Message clone = new Message();
         clone.setMsgId(msgId);
-        clone.setHeaders(headers);
-        clone.setProperties(properties);
+        clone.setHeaders(headers == null ? new HashMap<>() : new HashMap<>(headers));
+        clone.setProperties(properties == null ? new HashMap<>() : new HashMap<>(properties));
         clone.setClientId(clientId);
         clone.setPayload(payload);
         clone.setStoreTime(storeTime);
