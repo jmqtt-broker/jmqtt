@@ -1519,6 +1519,7 @@ Caffeine 认证缓存（独立 Cache 实例，非 `CacheHelper`）：
 
 - COLD 区默认 128MB（retain/will/offlineMsg/scheduleTask 共用，持久化 + FSYNC，90% 驱逐阈值）；持久化 Region 达到阈值淘汰的是内存页而非删除数据，累计不丢，但会放大 IO。按软上限估算统计条目约 22~38MB，必要时调大 `ignite.cold.maxSize`。
 - 累计跨重启保留；速率与趋势重启后从零重新采集。节点异常崩溃最多丢失一个 flush 周期（默认 5s）。
+- `MessageMetricsCollector.start()` 启动时从 COLD 区扫描本节点的 `node:` / `client:` / `sub:` 快照，以累计值填充本地 `MetricsCounter` 基线（同时写入 `lastTick`/`lastFlush`，速率归零），保证查询端用内存实时快照替代持久化快照时不会抹掉本节点重启前的历史累计，且后续 delta flush 只写重启后的增量、不重复累加。超软上限时按累计消息数降序优先加载。
 - 重置累计会不可逆清除 COLD 区统计数据，不影响 retain/will/offlineMsg/scheduleTask。
 
 ## 26. 下行 QoS 降级与 packetId 隔离
@@ -1527,10 +1528,30 @@ Caffeine 认证缓存（独立 Cache 实例，非 `CacheHelper`）：
 
 重叠订阅（如 `a/#` 与 `a/+/b` 同时命中）下，发布 QoS 2 时只有先匹配到的订阅收到消息且 QoS 被错误放大为 2；发布 QoS 0/1 时正常。根因与修复：
 
-1. `MessageDispatcher.send()` 原先只在 `qos > 0 && mqtt5` 分支写回 `MessageHeader.QOS` 与 `msgId`，导致 `min(pubQos, subQos) == 0` 时仍携带发布 QoS 与发布者 packetId；MQTT 3.1.1 分支更是完全未写回。现改为：每个订阅先 `message.copy()` 得到独立副本，**无条件写回实际投递 QoS**，仅 `qos > 0` 时分配新 `messageId` 并 `cacheOutboundMsg`，`qos == 0` 时 `msgId` 清零；MQTT5 出站配额在写回前 acquire，配额不足入队等待时不污染原件。
-2. `Message.copy()` 原先只复制 `headers`/`properties` 引用，现改为深拷贝两个 Map，隔离各订阅在 QoS、packetId、SubscriptionIdentifier、消息过期时间上的修改；`handleRoute()` 不再按 `size > 1` 局部 copy，统一由 `send()` 内部 copy，保留消息推送与跨节点投递同样受益。
+1. `MessageDispatcher.send()` 原先只在 `qos > 0 && mqtt5` 分支写回 `MessageHeader.QOS` 与 `msgId`，导致 `min(pubQos, subQos) == 0` 时仍携带发布 QoS 与发布者 packetId；MQTT 3.1.1 分支更是完全未写回。现改为：**无条件写回实际投递 QoS**，仅 `qos > 0` 时分配新 `messageId` 并 `cacheOutboundMsg`，`qos == 0` 时 `msgId` 清零；MQTT5 出站配额在写回前 acquire，配额不足入队等待时不污染原件。
+2. `Message.copy()` 原先只复制 `headers`/`properties` 引用，现改为深拷贝两个 Map，隔离各订阅在 QoS、packetId、SubscriptionIdentifier、消息过期时间上的修改；`handleRoute()` 仅在 `subscriptions.size() > 1` 时为每个本地投递预拷贝，单订阅直接复用原消息；`pushRetainMessages()` 逐条 `retain.copy()` 避免保留消息推送互相污染；跨节点 unicast 传原消息走序列化；`LocalSessionStore.cacheInboundMsg()` 存副本以隔离 QoS 2 在途消息。
 3. `MessageDispatcher.write()` 的出站配额 release 条件由 `subscription.getQos() > 0` 改为实际投递 QoS `> 0`，避免「高订阅 QoS + 低发布 QoS」场景下 acquire/release 不配对。
 
 ### 26.2 回归验证
 
 已按 MQTT 3.1.1 / 5.0 × 发布 QoS 0/1/2 × 两个重叠订阅（`a/#`、`a/+/b`）QoS 0/1/2 共 54 组矩阵，以及单订阅降级、`Message.copy()` 深拷贝隔离、保留消息多订阅推送隔离 3 组用例完成验证：下发 QoS 均等于 `min(pubQos, subQos)`，QoS 0 不携带 packetId，QoS > 0 的 packetId 唯一且不同于发布者，入站原件不被改写；`mvn package -DskipTests` 通过。回归测试代码与测试依赖已按需移除。
+
+## 27. 过期客户端会话清理
+
+### 27.1 状态判定与约束
+
+`ExpiredSessionCleanupService`（core 层，零 Spring）提供 `resolveExpireTime` / `resolveStatus` / `isExpired` 静态工具，控制台客户端列表与删除接口共用同一口径：`ONLINE`、`OFFLINE`（未到 `expireTime`）、`EXPIRED`（`cleanStart=true` 且离线、或 `OFFLINE` 且已过期、或 `NEVER_CONNECTED` 等其余状态）。
+
+- `DELETE /jmqtt-api/clients/{clientId}`：仅超级用户可调用，**仅允许删除 `EXPIRED` 客户端**；在线/未过期返回明确错误。
+- `POST /jmqtt-api/clients/clean-expired`：仅超级用户可调用，扫描全集群 `sessionCache` 清理所有已过期客户端，返回 `{deleted, clientIds}`。
+
+### 27.2 原子删除与清理范围
+
+删除采用静态顶层 `ExpiredSessionRemoveProcessor`（`CacheEntryProcessor`，不用 lambda 避免 `SerializedLambda` 反序列化失败）在主键节点原子判定并 `entry.remove()`，避免 `cache.remove(key, value)` 依赖 `SessionState.equals` 的问题，也防止并发重连时误删新会话。条件删除成功后清理残留：
+
+- 订阅缓存 + 双索引 + 本节点本地订阅树（订阅缓存删除由 CQ 同步各节点本地订阅树）；
+- 离线消息缓存、遗嘱缓存（仅 `clearWillMessage`，**不调用 `clearWillAndWillRetain`**，避免误删客户端发布的 retain 消息）；
+- 本节点内存态 `sessionCache`、inbound/outbound/outboundSec 在途缓存、`ReceiveMaximumManager` 入/出站配额、`SESSION`/`WILL` 定时任务；
+- **保留** COLD 区消息统计累计（历史统计与会话生命周期解耦）。
+
+单项清理失败仅告警降级，不阻塞其余步骤。前端 `ClientManagement.tsx` 在操作栏增加「删除过期客户端」按钮（仅 `EXPIRED` 且超管可用），顶部增加「一键清理过期客户端」按钮，均带二次确认，完成后自动刷新列表并提示清理数量。

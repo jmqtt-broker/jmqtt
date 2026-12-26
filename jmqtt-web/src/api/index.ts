@@ -150,6 +150,21 @@ export async function disconnectClient(clientId: string): Promise<void> {
   await request<void>('/clients/' + encodeURIComponent(clientId) + '/disconnect', { method: 'POST' });
 }
 
+export interface CleanExpiredResult {
+  deleted: number;
+  clientIds?: string[];
+}
+
+/** 删除单个已过期客户端会话（仅超级用户） */
+export async function deleteClient(clientId: string): Promise<CleanExpiredResult> {
+  return request<CleanExpiredResult>('/clients/' + encodeURIComponent(clientId), { method: 'DELETE' });
+}
+
+/** 一键清理全集群所有已过期客户端会话（仅超级用户） */
+export async function cleanExpiredClients(): Promise<CleanExpiredResult> {
+  return request<CleanExpiredResult>('/clients/clean-expired', { method: 'POST' });
+}
+
 export interface RetainedMessageListParams {
   page?: number;
   pageSize?: number;

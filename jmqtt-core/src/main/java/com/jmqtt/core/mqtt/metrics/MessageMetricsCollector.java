@@ -14,6 +14,7 @@ import io.netty.util.HashedWheelTimer;
 
 import javax.cache.Cache;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -226,9 +227,77 @@ public final class MessageMetricsCollector {
         } catch (Exception e) {
             log.warn("[Metrics] refresh local config failed", e);
         }
+        loadBaseline();
         registerResetListener();
         scheduleNextTick();
         log.info("[Metrics] collector started, persist={}", isPersistEnabled());
+    }
+
+    /**
+     * 启动时以本节点 COLD 区持久化累计作为内存累加器基线。
+     *
+     * <p>否则重启后内存累计从 0 开始，查询端用内存实时快照替代持久化快照时会抹掉本节点历史累计，
+     * 导致客户端/节点详情在重启后数值骤降、与订阅维度和集群累计不自洽。
+     * 基线同时写入 lastTick/lastFlush，保证增量 flush 只写重启后的新增量，不重复累加历史。
+     */
+    private void loadBaseline() {
+        String brokerId = JmqttCluster.getLocalBrokerId();
+        if (brokerId == null || !isPersistEnabled()) {
+            return;
+        }
+        List<Cache.Entry<String, MetricsCounterSnapshot>> entries = scanPersisted();
+        if (entries.isEmpty()) {
+            return;
+        }
+        String nodeKey = "node:" + brokerId;
+        String clientPrefix = "client:" + brokerId + ":";
+        String subPrefix = "sub:" + brokerId + ":";
+        int maxClients = defaultInt(() -> metricsConfig().getMaxTrackedClients(), DEFAULT_MAX_TRACKED_CLIENTS);
+        int maxSubs = defaultInt(() -> metricsConfig().getMaxTrackedSubscriptions(), DEFAULT_MAX_TRACKED_SUBSCRIPTIONS);
+        List<Cache.Entry<String, MetricsCounterSnapshot>> clientEntries = new ArrayList<>();
+        List<Cache.Entry<String, MetricsCounterSnapshot>> subEntries = new ArrayList<>();
+        for (Cache.Entry<String, MetricsCounterSnapshot> e : entries) {
+            MetricsCounterSnapshot snap = e.getValue();
+            if (snap == null) {
+                continue;
+            }
+            String key = e.getKey();
+            if (key.equals(nodeKey)) {
+                applyBaseline(nodeCounter, snap);
+            } else if (key.startsWith(clientPrefix)) {
+                clientEntries.add(e);
+            } else if (key.startsWith(subPrefix)) {
+                subEntries.add(e);
+            }
+        }
+        Comparator<Cache.Entry<String, MetricsCounterSnapshot>> byVolume =
+                Comparator.comparingLong((Cache.Entry<String, MetricsCounterSnapshot> e) ->
+                        e.getValue().getTotalMessages()).reversed();
+        clientEntries.sort(byVolume);
+        subEntries.sort(byVolume);
+        int loadedClients = Math.min(clientEntries.size(), maxClients);
+        int loadedSubs = Math.min(subEntries.size(), maxSubs);
+        for (int i = 0; i < loadedClients; i++) {
+            Cache.Entry<String, MetricsCounterSnapshot> e = clientEntries.get(i);
+            String clientId = e.getKey().substring(clientPrefix.length());
+            applyBaseline(clients.computeIfAbsent(clientId, k -> new TrackedCounter()), e.getValue());
+        }
+        for (int i = 0; i < loadedSubs; i++) {
+            Cache.Entry<String, MetricsCounterSnapshot> e = subEntries.get(i);
+            String subKey = e.getKey().substring(subPrefix.length());
+            applyBaseline(subscriptions.computeIfAbsent(subKey, k -> new TrackedCounter()), e.getValue());
+        }
+        log.info("[Metrics] baseline loaded from COLD, clients={}, subscriptions={}", loadedClients, loadedSubs);
+    }
+
+    private static void applyBaseline(TrackedCounter c, MetricsCounterSnapshot snap) {
+        MetricsCounterSnapshot base = new MetricsCounterSnapshot();
+        base.addAll(snap);
+        c.counter.seed(base);
+        c.lastTick = base;
+        c.lastFlush = base;
+        c.currentRate = new MetricsCounterSnapshot();
+        c.lastActiveNanos = System.nanoTime();
     }
 
     private void scheduleNextTick() {

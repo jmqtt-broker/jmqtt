@@ -64,6 +64,28 @@ public final class MetricsCounter {
         resendBytes.add(bytes);
     }
 
+    /** 启动时用 COLD 区持久化累计填充基线，保证后续 delta 只 flush 重启后的增量。 */
+    public void seed(MetricsCounterSnapshot s) {
+        if (s == null) {
+            return;
+        }
+        inboundMessages.add(s.getInboundMessages());
+        inboundBytes.add(s.getInboundBytes());
+        inboundQos0Messages.add(s.getInboundQos0Messages());
+        inboundQos1Messages.add(s.getInboundQos1Messages());
+        inboundQos2Messages.add(s.getInboundQos2Messages());
+        outboundMessages.add(s.getOutboundMessages());
+        outboundBytes.add(s.getOutboundBytes());
+        outboundQos0Messages.add(s.getOutboundQos0Messages());
+        outboundQos1Messages.add(s.getOutboundQos1Messages());
+        outboundQos2Messages.add(s.getOutboundQos2Messages());
+        dupInboundMessages.add(s.getDupInboundMessages());
+        dupInboundBytes.add(s.getDupInboundBytes());
+        offlineEnqueued.add(s.getOfflineEnqueued());
+        resendMessages.add(s.getResendMessages());
+        resendBytes.add(s.getResendBytes());
+    }
+
     public MetricsCounterSnapshot snapshot() {
         MetricsCounterSnapshot s = new MetricsCounterSnapshot();
         s.setInboundMessages(inboundMessages.sum());

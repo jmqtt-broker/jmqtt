@@ -15,6 +15,7 @@ import com.jmqtt.core.mqtt.model.MessageHeader;
 import com.jmqtt.core.mqtt.model.SessionState;
 import com.jmqtt.core.mqtt.model.Subscription;
 import com.jmqtt.core.mqtt.model.SubscriptionOption;
+import com.jmqtt.core.mqtt.store.ExpiredSessionCleanupService;
 import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.netty.session.ClientDisconnectUtil;
 import io.netty.handler.codec.mqtt.MqttProperties;
@@ -23,6 +24,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.ignite.IgniteCache;
 import org.apache.ignite.cache.query.QueryCursor;
 import org.apache.ignite.cache.query.ScanQuery;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -52,9 +54,9 @@ public class ClientController {
     private static final int DEFAULT_PAGE_SIZE = 10;
     private static final int MAX_PAGE_SIZE = 100;
 
-    public static final String STATUS_ONLINE = "ONLINE";
-    public static final String STATUS_OFFLINE = "OFFLINE";
-    public static final String STATUS_EXPIRED = "EXPIRED";
+    public static final String STATUS_ONLINE = ExpiredSessionCleanupService.STATUS_ONLINE;
+    public static final String STATUS_OFFLINE = ExpiredSessionCleanupService.STATUS_OFFLINE;
+    public static final String STATUS_EXPIRED = ExpiredSessionCleanupService.STATUS_EXPIRED;
 
     @GetMapping
     public PageResult<ClientVO> list(
@@ -168,6 +170,41 @@ public class ClientController {
         if (!accepted) {
             throw new JmqttWebException("断开失败：未找到该客户端的活动连接，请刷新后重试");
         }
+    }
+
+    /**
+     * 删除单个已过期客户端的会话残留：仅超级用户可操作，在线/未过期客户端一律拒绝。
+     * 删除采用条件删除防止并发重连误删，并同步清理订阅、离线消息、遗嘱与本地在途缓存。
+     */
+    @DeleteMapping("/{clientId}")
+    public Map<String, Object> deleteExpired(@PathVariable("clientId") String clientId) {
+        if (!CurrentUser.isSuperuser()) {
+            throw new JmqttWebException("仅超级用户可删除客户端");
+        }
+        SessionState s = getSession(clientId);
+        if (s == null) {
+            throw new JmqttWebException("客户端不存在");
+        }
+        long now = System.currentTimeMillis();
+        int defaultTimeoutSec = defaultSessionTimeout();
+        String status = resolveStatus(s, resolveExpireTime(s, defaultTimeoutSec), now);
+        if (!STATUS_EXPIRED.equals(status)) {
+            throw new JmqttWebException("仅可删除已过期的客户端，当前状态：" + status);
+        }
+        if (!ExpiredSessionCleanupService.deleteExpiredClient(clientId)) {
+            throw new JmqttWebException("删除失败：客户端状态已变更，请刷新后重试");
+        }
+        return Map.of("deleted", 1, "clientId", clientId);
+    }
+
+    /** 一键清理全集群所有已过期客户端会话：仅超级用户可操作，返回实际清理数量 */
+    @PostMapping("/clean-expired")
+    public Map<String, Object> cleanExpired() {
+        if (!CurrentUser.isSuperuser()) {
+            throw new JmqttWebException("仅超级用户可清理过期客户端");
+        }
+        List<String> deleted = ExpiredSessionCleanupService.cleanupAllExpired();
+        return Map.of("deleted", deleted.size(), "clientIds", deleted);
     }
 
     private void fillBase(ClientVO vo, SessionState s, long now, int defaultTimeoutSec) {
@@ -357,58 +394,17 @@ public class ClientController {
         return String.valueOf(v);
     }
 
-    /**
-     * 状态判定：
-     * - ONLINE：当前在线
-     * - cleanStart=true 且已离线：立即过期 → EXPIRED
-     * - cleanStart=false：offlineTime + 会话超时得到 expireTime，未到则 OFFLINE，已到则 EXPIRED
-     * - NEVER_CONNECTED 等其余情况：EXPIRED
-     */
+    /** 状态与过期时间判定统一委托给 ExpiredSessionCleanupService，保证列表与删除口径一致 */
     private String resolveStatus(SessionState s, Long expireTime, long now) {
-        SessionState.StateEnum state = s.getState();
-        if (state == SessionState.StateEnum.ONLINE) {
-            return STATUS_ONLINE;
-        }
-        if (Boolean.TRUE.equals(s.getCleanStart())) {
-            return STATUS_EXPIRED;
-        }
-        if (state == SessionState.StateEnum.OFFLINE) {
-            return expireTime != null && expireTime <= now ? STATUS_EXPIRED : STATUS_OFFLINE;
-        }
-        return STATUS_EXPIRED;
+        return ExpiredSessionCleanupService.resolveStatus(s, expireTime, now);
     }
 
-    /** 过期时间：优先取会话记录的 expireTime；旧数据缺失时按 offlineTime + 会话超时兜底推算 */
     private Long resolveExpireTime(SessionState s, int defaultTimeoutSec) {
-        if (Boolean.TRUE.equals(s.getCleanStart())) {
-            if (s.getExpireTime() != null) return s.getExpireTime();
-            return s.getOfflineTime();
-        }
-        if (s.getExpireTime() != null) {
-            return s.getExpireTime();
-        }
-        Long offlineTime = s.getOfflineTime();
-        if (offlineTime == null) {
-            return null;
-        }
-        int timeoutSec = defaultTimeoutSec;
-        Map<Integer, Object> props = s.getPropertyMap();
-        if (props != null) {
-            Object v = props.get(MqttProperties.SESSION_EXPIRY_INTERVAL);
-            if (v instanceof Number n) {
-                timeoutSec = n.intValue();
-            }
-        }
-        return offlineTime + Math.max(timeoutSec, 0) * 1000L;
+        return ExpiredSessionCleanupService.resolveExpireTime(s, defaultTimeoutSec);
     }
 
     private int defaultSessionTimeout() {
-        try {
-            BrokerConfig broker = JmqttContext.getJmqttConfig().getBroker();
-            return broker != null ? broker.getDefaultSessionTimeout() : 0;
-        } catch (Exception e) {
-            return 0;
-        }
+        return ExpiredSessionCleanupService.defaultSessionTimeout();
     }
 
     private String formatProtocolVersion(Integer version) {

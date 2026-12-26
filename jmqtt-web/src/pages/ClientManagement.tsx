@@ -3,12 +3,12 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import {
   Wifi, WifiOff, X, Filter, Search, Eye, AlertCircle,
-  ChevronLeft, ChevronRight, RefreshCw, Clock, Power, Shield
+  ChevronLeft, ChevronRight, RefreshCw, Clock, Power, Shield, Trash2, CheckCircle2
 } from 'lucide-react';
 import type { ClientSession, ClientStatus } from '../types/mqtt';
 import {
-  getClients, getMe, disconnectClient, createBlacklistEntry,
-  type BlacklistEntryPayload
+  getClients, getMe, disconnectClient, deleteClient, cleanExpiredClients,
+  createBlacklistEntry, type BlacklistEntryPayload
 } from '../api';
 
 const DEFAULT_PAGE_SIZE = 10;
@@ -152,6 +152,13 @@ export default function ClientManagement() {
   });
   const [blacklisting, setBlacklisting] = useState(false);
   const [blacklistError, setBlacklistError] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<ClientSession | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const [cleanExpiredTarget, setCleanExpiredTarget] = useState(false);
+  const [cleaningExpired, setCleaningExpired] = useState(false);
+  const [cleanExpiredError, setCleanExpiredError] = useState('');
+  const [cleanExpiredNotice, setCleanExpiredNotice] = useState('');
   const [now, setNow] = useState<number>(() => Date.now());
 
   const fetchClients = async (p: number, ps: number, kw: string, version: string) => {
@@ -344,6 +351,42 @@ export default function ClientManagement() {
     }
   };
 
+  const openDelete = (client: ClientSession) => {
+    setDeleteError('');
+    setDeleteTarget(client);
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    try {
+      setDeleting(true);
+      setDeleteError('');
+      await deleteClient(deleteTarget.clientId);
+      setDeleteTarget(null);
+      setCleanExpiredNotice('');
+      await fetchClients(page, pageSize, appliedKeyword, protocolVersion);
+    } catch (e) {
+      setDeleteError(e instanceof Error ? e.message : '删除过期客户端失败');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const confirmCleanExpired = async () => {
+    try {
+      setCleaningExpired(true);
+      setCleanExpiredError('');
+      const res = await cleanExpiredClients();
+      setCleanExpiredTarget(false);
+      setCleanExpiredNotice(`已清理 ${res.deleted} 个过期客户端`);
+      await fetchClients(page, pageSize, appliedKeyword, protocolVersion);
+    } catch (e) {
+      setCleanExpiredError(e instanceof Error ? e.message : '一键清理过期客户端失败');
+    } finally {
+      setCleaningExpired(false);
+    }
+  };
+
   return (
     <div className="p-6">
       <div className="mb-6 flex items-center justify-between">
@@ -351,20 +394,39 @@ export default function ClientManagement() {
           <h1 className="text-2xl font-bold text-white">客户端管理</h1>
           <p className="text-slate-400 mt-1">查看 MQTT 客户端会话状态，默认按上线时间倒序</p>
         </div>
-        <button
-          onClick={refresh}
-          disabled={loading}
-          className="flex items-center gap-2 px-3 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors disabled:opacity-50"
-        >
-          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          刷新
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => { setCleanExpiredError(''); setCleanExpiredTarget(true); }}
+            disabled={isSuperuser !== true || cleaningExpired}
+            className="flex items-center gap-2 px-3 py-2 bg-red-600/20 hover:bg-red-600/30 border border-red-500/40 text-red-300 rounded-lg text-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-red-600/20"
+            title={isSuperuser !== true ? '仅超级用户可操作' : '清理全集群所有已过期客户端会话'}
+          >
+            <Trash2 className={`w-4 h-4 ${cleaningExpired ? 'animate-pulse' : ''}`} />
+            {cleaningExpired ? '清理中...' : '一键清理过期客户端'}
+          </button>
+          <button
+            onClick={refresh}
+            disabled={loading}
+            className="flex items-center gap-2 px-3 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors disabled:opacity-50"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            刷新
+          </button>
+        </div>
       </div>
+
+      {cleanExpiredNotice && (
+        <div className="mb-4 flex items-center gap-2 px-4 py-3 bg-emerald-500/10 border border-emerald-500/30 rounded-lg text-emerald-300 text-sm">
+          <CheckCircle2 className="w-4 h-4" />
+          {cleanExpiredNotice}
+          <button className="ml-auto hover:text-white" onClick={() => setCleanExpiredNotice('')}><X className="w-4 h-4" /></button>
+        </div>
+      )}
 
       {isSuperuser === false && (
         <div className="mb-4 flex items-center gap-2 px-4 py-3 bg-amber-500/10 border border-amber-500/30 rounded-lg text-amber-300 text-sm">
           <Shield className="w-4 h-4" />
-          当前账户不是超级用户，仅可查看客户端会话，无法断开连接或加入黑名单。
+          当前账户不是超级用户，仅可查看客户端会话，无法断开连接、加入黑名单或删除过期客户端。
         </div>
       )}
 
@@ -496,6 +558,23 @@ export default function ClientManagement() {
                           title={isSuperuser !== true ? '仅超级用户可操作' : '加入黑名单'}
                         >
                           <Shield className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openDelete(client);
+                          }}
+                          disabled={isSuperuser !== true || client.status !== 'EXPIRED'}
+                          className="p-2 text-rose-400 hover:bg-rose-500/20 rounded-lg transition-colors disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                          title={
+                            isSuperuser !== true
+                              ? '仅超级用户可操作'
+                              : client.status !== 'EXPIRED'
+                                ? '仅可删除已过期的客户端'
+                                : '删除过期客户端'
+                          }
+                        >
+                          <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
                     </td>
@@ -836,6 +915,118 @@ export default function ClientManagement() {
                   </button>
                 </div>
               </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {deleteTarget && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/50 flex items-center justify-center z-[60] p-4"
+            onClick={() => { if (!deleting) setDeleteTarget(null); }}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-slate-800 rounded-xl border border-slate-700 max-w-md w-full p-6"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-3 mb-4">
+                <div className="w-10 h-10 rounded-lg bg-rose-500/20 flex items-center justify-center flex-shrink-0">
+                  <Trash2 className="w-5 h-5 text-rose-400" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-white">删除过期客户端</h3>
+                  <p className="text-slate-400 text-sm">
+                    确认删除客户端 <span className="text-white font-mono break-all">{deleteTarget.clientId}</span>？
+                  </p>
+                </div>
+              </div>
+              <p className="text-slate-400 text-sm mb-4 leading-relaxed">
+                将清理该客户端的会话记录、订阅关系、离线消息与遗嘱缓存；不会影响已发布的保留消息和历史消息统计累计。删除后该客户端可重新连接建立新会话。
+              </p>
+              {deleteError && (
+                <div className="mb-4 flex items-center gap-2 px-3 py-2 bg-red-500/10 border border-red-500/30 rounded-lg text-red-300 text-sm">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                  {deleteError}
+                </div>
+              )}
+              <div className="flex justify-end gap-2">
+                <button
+                  onClick={() => setDeleteTarget(null)}
+                  disabled={deleting}
+                  className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors disabled:opacity-50"
+                >
+                  取消
+                </button>
+                <button
+                  onClick={confirmDelete}
+                  disabled={deleting}
+                  className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-sm transition-colors disabled:opacity-50"
+                >
+                  {deleting ? '删除中...' : '确认删除'}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {cleanExpiredTarget && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/50 flex items-center justify-center z-[60] p-4"
+            onClick={() => { if (!cleaningExpired) setCleanExpiredTarget(false); }}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-slate-800 rounded-xl border border-slate-700 max-w-md w-full p-6"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-3 mb-4">
+                <div className="w-10 h-10 rounded-lg bg-red-500/20 flex items-center justify-center flex-shrink-0">
+                  <Trash2 className="w-5 h-5 text-red-400" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-white">一键清理过期客户端</h3>
+                  <p className="text-slate-400 text-sm">清理全集群所有已过期的客户端会话</p>
+                </div>
+              </div>
+              <p className="text-slate-400 text-sm mb-4 leading-relaxed">
+                将扫描全集群会话缓存，仅删除状态为「过期」的客户端及其订阅关系、离线消息和遗嘱缓存；在线与未过期会话不受影响，保留消息与历史统计累计保持不变。
+              </p>
+              {cleanExpiredError && (
+                <div className="mb-4 flex items-center gap-2 px-3 py-2 bg-red-500/10 border border-red-500/30 rounded-lg text-red-300 text-sm">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                  {cleanExpiredError}
+                </div>
+              )}
+              <div className="flex justify-end gap-2">
+                <button
+                  onClick={() => setCleanExpiredTarget(false)}
+                  disabled={cleaningExpired}
+                  className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors disabled:opacity-50"
+                >
+                  取消
+                </button>
+                <button
+                  onClick={confirmCleanExpired}
+                  disabled={cleaningExpired}
+                  className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg text-sm transition-colors disabled:opacity-50"
+                >
+                  {cleaningExpired ? '清理中...' : '确认清理'}
+                </button>
+              </div>
             </motion.div>
           </motion.div>
         )}
