@@ -2,6 +2,7 @@ package com.jmqtt.core.cluster;
 
 import com.jmqtt.core.mqtt.JmqttContext;
 import com.jmqtt.core.mqtt.model.SessionState;
+import com.jmqtt.core.mqtt.store.ExpiredSessionCleanupService;
 import com.jmqtt.core.netty.session.ClientDisconnectUtil;
 import com.jmqtt.core.netty.session.ClientManager;
 import com.jmqtt.core.netty.session.ClientSession;
@@ -381,7 +382,8 @@ public final class ClusterBlacklistStore {
                         if (state == null || state.getBrokerId() == null || state.getBrokerId().equals(self)) {
                             continue;
                         }
-                        if (!SessionState.StateEnum.ONLINE.equals(state.getState())) {
+                        if (!SessionState.StateEnum.ONLINE.equals(state.getState())
+                                || !ExpiredSessionCleanupService.isBrokerAlive(state.getBrokerId())) {
                             continue;
                         }
                         if (isBlocked(state.getAddress(), state.getClientId(), state.getUsername())) {

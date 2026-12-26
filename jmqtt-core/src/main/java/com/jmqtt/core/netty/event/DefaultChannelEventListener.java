@@ -2,6 +2,7 @@ package com.jmqtt.core.netty.event;
 
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
+import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
 import com.jmqtt.core.mqtt.helper.ReceiveMaximumManager;
 import com.jmqtt.core.mqtt.helper.TopicAliasManager;
@@ -97,6 +98,15 @@ public class DefaultChannelEventListener implements ChannelEventListener {
 
     private void offlineSession(ClientSession clientSession) {
         String clientId = clientSession.getClientId();
+        // 会话已被管理端强制删除时，不再写回 OFFLINE/NEVER_CONNECTED，避免复活幽灵会话
+        try {
+            if (JmqttCluster.getSession(clientId) == null) {
+                log.debug("skip offlineSession: session already removed, clientId={}", clientId);
+                return;
+            }
+        } catch (Exception e) {
+            log.debug("check session before offlineSession failed, clientId={}", clientId, e);
+        }
         long now = System.currentTimeMillis();
         if (clientSession.isCleanStart()) {
             // cleanStart=true：断开即过期，先记录离线/过期时间，clearSession 会保留这些字段并置为 NEVER_CONNECTED

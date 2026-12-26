@@ -11,6 +11,7 @@ import com.jmqtt.core.netty.config.NettyConfig;
 import com.jmqtt.core.netty.config.TLS;
 import com.jmqtt.core.netty.event.ChannelEventListener;
 import com.jmqtt.core.netty.helper.ChannelUtil;
+import com.jmqtt.core.netty.session.ClientManager;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.buffer.UnpooledByteBufAllocator;
@@ -33,8 +34,12 @@ import io.netty.handler.codec.mqtt.MqttMessageType;
 import io.netty.handler.timeout.IdleStateHandler;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 @Slf4j
 public class NettyServer implements Control {
@@ -210,6 +215,28 @@ public class NettyServer implements Control {
     public void stop() {
         if (quicServer != null) {
             quicServer.stop();
+        }
+        // 主动关闭所有活跃连接并等待 channelInactive -> offlineSession 落盘，
+        // 避免 nettyEventExecutor 被提前 interrupt 导致 ONLINE 状态残留到持久化区。
+        List<ChannelFuture> closeFutures = new ArrayList<>();
+        ClientManager.forEach(session -> {
+            ChannelHandlerContext ctx = session.getCtx();
+            if (ctx != null && ctx.channel().isActive()) {
+                closeFutures.add(ctx.channel().close());
+            }
+        });
+        for (ChannelFuture f : closeFutures) {
+            try {
+                f.await(500, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(3_000);
+        while ((!ClientManager.isEmpty() || !nettyEventExecutor.isEmpty())
+                && System.nanoTime() < deadline) {
+            LockSupport.parkNanos(1_000_000L);
         }
         if (selectorGroup != null) {
             selectorGroup.shutdownGracefully();

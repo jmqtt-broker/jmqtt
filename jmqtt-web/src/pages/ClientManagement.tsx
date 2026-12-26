@@ -364,9 +364,13 @@ export default function ClientManagement() {
       await deleteClient(deleteTarget.clientId);
       setDeleteTarget(null);
       setCleanExpiredNotice('');
+      // 在线客户端的断连回调为异步，稍候再刷新列表避免状态短暂回写
+      if (deleteTarget.status === 'ONLINE') {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
       await fetchClients(page, pageSize, appliedKeyword, protocolVersion);
     } catch (e) {
-      setDeleteError(e instanceof Error ? e.message : '删除过期客户端失败');
+      setDeleteError(e instanceof Error ? e.message : '删除客户端失败');
     } finally {
       setDeleting(false);
     }
@@ -426,7 +430,7 @@ export default function ClientManagement() {
       {isSuperuser === false && (
         <div className="mb-4 flex items-center gap-2 px-4 py-3 bg-amber-500/10 border border-amber-500/30 rounded-lg text-amber-300 text-sm">
           <Shield className="w-4 h-4" />
-          当前账户不是超级用户，仅可查看客户端会话，无法断开连接、加入黑名单或删除过期客户端。
+          当前账户不是超级用户，仅可查看客户端会话，无法断开连接、加入黑名单或删除客户端。
         </div>
       )}
 
@@ -564,15 +568,9 @@ export default function ClientManagement() {
                             e.stopPropagation();
                             openDelete(client);
                           }}
-                          disabled={isSuperuser !== true || client.status !== 'EXPIRED'}
+                          disabled={isSuperuser !== true}
                           className="p-2 text-rose-400 hover:bg-rose-500/20 rounded-lg transition-colors disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-transparent"
-                          title={
-                            isSuperuser !== true
-                              ? '仅超级用户可操作'
-                              : client.status !== 'EXPIRED'
-                                ? '仅可删除已过期的客户端'
-                                : '删除过期客户端'
-                          }
+                          title={isSuperuser !== true ? '仅超级用户可操作' : '删除客户端'}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -941,14 +939,17 @@ export default function ClientManagement() {
                   <Trash2 className="w-5 h-5 text-rose-400" />
                 </div>
                 <div>
-                  <h3 className="text-lg font-bold text-white">删除过期客户端</h3>
+                  <h3 className="text-lg font-bold text-white">删除客户端</h3>
                   <p className="text-slate-400 text-sm">
                     确认删除客户端 <span className="text-white font-mono break-all">{deleteTarget.clientId}</span>？
                   </p>
                 </div>
               </div>
               <p className="text-slate-400 text-sm mb-4 leading-relaxed">
-                将清理该客户端的会话记录、订阅关系、离线消息与遗嘱缓存；不会影响已发布的保留消息和历史消息统计累计。删除后该客户端可重新连接建立新会话。
+                {deleteTarget.status === 'ONLINE' && (
+                  <span className="block text-amber-300 mb-1">该客户端当前在线，将先发送断连请求，再清理会话。</span>
+                )}
+                将清理该客户端的会话记录、订阅关系、离线消息、遗嘱缓存，以及该客户端的消息与流量统计（含订阅维度）；不会影响已发布的保留消息及节点/集群累计统计。删除后该客户端可重新连接建立新会话。
               </p>
               {deleteError && (
                 <div className="mb-4 flex items-center gap-2 px-3 py-2 bg-red-500/10 border border-red-500/30 rounded-lg text-red-300 text-sm">

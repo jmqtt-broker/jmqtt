@@ -1542,7 +1542,7 @@ Caffeine 认证缓存（独立 Cache 实例，非 `CacheHelper`）：
 
 `ExpiredSessionCleanupService`（core 层，零 Spring）提供 `resolveExpireTime` / `resolveStatus` / `isExpired` 静态工具，控制台客户端列表与删除接口共用同一口径：`ONLINE`、`OFFLINE`（未到 `expireTime`）、`EXPIRED`（`cleanStart=true` 且离线、或 `OFFLINE` 且已过期、或 `NEVER_CONNECTED` 等其余状态）。
 
-- `DELETE /jmqtt-api/clients/{clientId}`：仅超级用户可调用，**仅允许删除 `EXPIRED` 客户端**；在线/未过期返回明确错误。
+- `DELETE /jmqtt-api/clients/{clientId}`：仅超级用户可调用，可删除**任意状态**客户端；在线客户端先发送断连请求，再无条件删除会话（详见 §28.4）。
 - `POST /jmqtt-api/clients/clean-expired`：仅超级用户可调用，扫描全集群 `sessionCache` 清理所有已过期客户端，返回 `{deleted, clientIds}`。
 
 ### 27.2 原子删除与清理范围
@@ -1552,6 +1552,40 @@ Caffeine 认证缓存（独立 Cache 实例，非 `CacheHelper`）：
 - 订阅缓存 + 双索引 + 本节点本地订阅树（订阅缓存删除由 CQ 同步各节点本地订阅树）；
 - 离线消息缓存、遗嘱缓存（仅 `clearWillMessage`，**不调用 `clearWillAndWillRetain`**，避免误删客户端发布的 retain 消息）；
 - 本节点内存态 `sessionCache`、inbound/outbound/outboundSec 在途缓存、`ReceiveMaximumManager` 入/出站配额、`SESSION`/`WILL` 定时任务；
-- **保留** COLD 区消息统计累计（历史统计与会话生命周期解耦）。
+- **客户端消息/流量统计**（客户端维度 `client:{brokerId}:{clientId}` 与订阅维度 `sub:{brokerId}:{clientId}:*`）：跨所有节点清 COLD 持久化快照与内存计数器，并广播同步（详见 §28.5）；**节点/集群累计保留**，代表 broker 实际吞吐的历史统计，不因会话删除回改。
 
-单项清理失败仅告警降级，不阻塞其余步骤。前端 `ClientManagement.tsx` 在操作栏增加「删除过期客户端」按钮（仅 `EXPIRED` 且超管可用），顶部增加「一键清理过期客户端」按钮，均带二次确认，完成后自动刷新列表并提示清理数量。
+单项清理失败仅告警降级，不阻塞其余步骤。前端 `ClientManagement.tsx` 在操作栏增加「删除客户端」按钮（所有状态均可用、仅超管可操作），顶部增加「一键清理过期客户端」按钮，均带二次确认，完成后自动刷新列表并提示清理数量。
+
+## 28. Broker 重启会话自愈与任意状态客户端删除
+
+### 28.1 虚假在线根因
+
+`sessionCache` 位于持久化的 HOT 区（`BrokerConfig.IgniteRegionConfig.hot.persistenceEnabled=true`），`SessionState.ONLINE` 会随 Ignite 落盘。停机时 `NettyServer.stop()` 仅 `shutdownGracefully()` 且随即 `nettyEventExecutor.stop()` 中断事件轮询线程，未等待 channelInactive → `offlineSession` 落盘 OFFLINE；异常退出/kill -9 更直接。单节点整体重启或同名节点重启不触发 `EVT_NODE_LEFT`，`SessionClusterStore.cleanupSessionsOfNode()` 不会执行；而 `resolveStatus()` 只看 `state == ONLINE`，导致重启后控制台仍显示虚假在线、断开失败、过期清理无法命中。
+
+### 28.2 启动期自愈（P0-1）
+
+`JmqttBroker.startup()` 在 `JmqttCluster.start()` 之后、`NettyServer.start()` 之前调用 `SessionStartupRecovery.recover(startupTime)`（`startupTime` 为本次进程启动时刻）：
+
+1. 无 filter `ScanQuery` 扫描全量 `sessionCache`，筛出三类候选：本节点残留 ONLINE（`brokerId` 为本节点且 `onlineTime < startupTime`）、`brokerId` 不在 `aliveBrokerIds()` 中的孤儿会话、已过期 OFFLINE 会话；**其他存活节点名下的 ONLINE 视为真实连接，不动**。
+2. 每个候选通过静态顶层 `StartupSessionFixProcessor`（`CacheEntryProcessor`，禁用 lambda）在主键节点原子判定并重检条件，避免覆盖启动后刚重连的新会话：
+   - 孤儿 / 已过期 / `cleanStart=true` → `entry.remove()`，随后 `ExpiredSessionCleanupService.cleanupResidualState()` 清理订阅、离线消息、遗嘱、本地内存态与定时任务；
+   - 本节点残留 `cleanStart=false` ONLINE → 置 `OFFLINE`、`offlineTime=now`、`expireTime=now + timeoutSec*1000`（优先 `SESSION_EXPIRY_INTERVAL`，缺省 `defaultSessionTimeout`），保留持久订阅与离线消息，仅 `cleanupLocalRuntimeState()` 清理本节点内存态。
+3. 缓存读写全部 try-catch 降级；所有 Ignite 反序列化相关类均为普通 POJO / 静态顶层 Processor。
+
+### 28.3 状态判定加固与优雅关闭（P0-2 / P0-3）
+
+- `ExpiredSessionCleanupService.resolveStatus()`：ONLINE 分支增加 `isBrokerAlive(brokerId)` 校验，所属节点已离开拓扑直接判 `EXPIRED`（集群不可用时保守返回 true，避免误判）。`ClusterInspectionService.aggregate()` 的在线连接数与 `ClusterBlacklistStore.kickBlockedSessions()` 的跨节点踢在线采用同一口径，杜绝残留 ONLINE 污染统计与误踢。
+- `NettyServer.stop()`：先遍历 `ClientManager` 主动 `close()` 所有活跃 channel 并 `await(500ms)`，再等待 `ClientManager.isEmpty() && nettyEventExecutor.isEmpty()`（最长 3s，`LockSupport.parkNanos` 轮询），确保 `offlineSession` 把 OFFLINE 状态写入 Ignite 后才停事件线程与 EventLoop；随后 `JmqttBroker.shutdown()` 再关闭集群。
+
+### 28.4 任意状态客户端删除（先断连后清理）
+
+`DELETE /jmqtt-api/clients/{clientId}` 放开 `EXPIRED` 限制：在线时先 `ClientDisconnectUtil.disconnect(clientId, brokerId)` 下发断连（MQTT 5 为 DISCONNECT 0x98，3.x 直接关闭；跨节点走集群单播），无论断连回执是否成功都继续 `ExpiredSessionCleanupService.deleteClientForce()`（静态顶层 `ForceSessionRemoveProcessor` 无条件原子删除）。为防止异步断连回调把已删会话写回，`DefaultChannelEventListener.offlineSession()` 开头检测 `JmqttCluster.getSession(clientId) == null` 则直接跳过。返回 `{deleted, clientId, disconnected}`。前端所有状态均可点击删除，在线时弹窗提示先断连再清理并延迟 300ms 刷新列表。
+
+### 28.5 删除客户端时同步清理消息/流量统计
+
+`ExpiredSessionCleanupService.cleanupResidualState()` 在清理订阅前调用 `MessageMetricsCollector.deleteClientMetrics(clientId)`，因此单客户端删除、`POST /clients/clean-expired` 一键清理与启动期自愈删除均同步清理统计：
+
+1. 先从订阅缓存收集该 clientId 的 topic 集合，再从 `jmqtt-metrics` 全量扫描并删除所有节点下精确匹配 `client:{brokerId}:{clientId}` 与 `sub:{brokerId}:{clientId}:{topic}` 的 COLD 快照。
+2. 清本节点内存 `clients` / `subscriptions` 中的 `TrackedCounter`，并把被删实例加入 `deletedCounters` 墓碑集合；`submitFlush` 与 `flushNowSync` 在写 COLD 前检查墓碑，命中即跳过并移除，防止在途异步 flush 把旧累计回写，同时不影响客户端重连后创建新计数器。
+3. 通过 `jmqtt-metrics-delete-client` 主题广播 `{clientId, topics}` JSON，各节点 `localListen` 精确清本地内存计数器（禁用 lambda/record 参与集群序列化）。
+4. **节点/集群累计（`node:{brokerId}`）保留**，代表 broker 实际吞吐历史，不因客户端会话删除回改；客户端详情页在统计删除后返回全零 VO。

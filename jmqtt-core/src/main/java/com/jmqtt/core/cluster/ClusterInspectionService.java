@@ -329,13 +329,15 @@ public final class ClusterInspectionService {
             log.debug("[ClusterInspection] get subscriptionCache failed", e);
         }
         if (sessionCache != null) {
+            Set<String> aliveBrokerIds = JmqttCluster.aliveBrokerIds();
             try (QueryCursor<Cache.Entry<String, SessionState>> cur =
                          sessionCache.query(new ScanQuery<String, SessionState>())) {
                 for (Cache.Entry<String, SessionState> e : cur) {
                     SessionState s = e.getValue();
                     if (s == null || s.getState() != SessionState.StateEnum.ONLINE) continue;
                     String brokerId = s.getBrokerId();
-                    if (brokerId == null) continue;
+                    // 仅统计所属节点仍在拓扑中的连接，排除节点离开/重启后的残留 ONLINE
+                    if (brokerId == null || !aliveBrokerIds.contains(brokerId)) continue;
                     agg.connections.merge(brokerId, 1L, Long::sum);
                     agg.totalConnections++;
                 }

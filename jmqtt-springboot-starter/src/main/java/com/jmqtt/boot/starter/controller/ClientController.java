@@ -173,11 +173,12 @@ public class ClientController {
     }
 
     /**
-     * 删除单个已过期客户端的会话残留：仅超级用户可操作，在线/未过期客户端一律拒绝。
-     * 删除采用条件删除防止并发重连误删，并同步清理订阅、离线消息、遗嘱与本地在途缓存。
+     * 删除任意状态的客户端会话：仅超级用户可操作。
+     * 在线客户端先发送断连请求（MQTT 5 DISCONNECT 0x98 / 3.x 直接关闭），再无条件删除会话及关联资源；
+     * 离线/过期客户端直接删除。断连回调检测到会话已删除后不会写回状态，避免复活幽灵会话。
      */
     @DeleteMapping("/{clientId}")
-    public Map<String, Object> deleteExpired(@PathVariable("clientId") String clientId) {
+    public Map<String, Object> deleteClient(@PathVariable("clientId") String clientId) {
         if (!CurrentUser.isSuperuser()) {
             throw new JmqttWebException("仅超级用户可删除客户端");
         }
@@ -185,16 +186,19 @@ public class ClientController {
         if (s == null) {
             throw new JmqttWebException("客户端不存在");
         }
-        long now = System.currentTimeMillis();
-        int defaultTimeoutSec = defaultSessionTimeout();
-        String status = resolveStatus(s, resolveExpireTime(s, defaultTimeoutSec), now);
-        if (!STATUS_EXPIRED.equals(status)) {
-            throw new JmqttWebException("仅可删除已过期的客户端，当前状态：" + status);
+        String status = resolveStatus(s, resolveExpireTime(s, defaultSessionTimeout()), System.currentTimeMillis());
+        boolean disconnected = false;
+        if (STATUS_ONLINE.equals(status)) {
+            disconnected = ClientDisconnectUtil.disconnect(clientId, s.getBrokerId());
+            if (!disconnected) {
+                log.warn("[ClientController] disconnect before delete not accepted, clientId={}, brokerId={}",
+                        clientId, s.getBrokerId());
+            }
         }
-        if (!ExpiredSessionCleanupService.deleteExpiredClient(clientId)) {
+        if (!ExpiredSessionCleanupService.deleteClientForce(clientId)) {
             throw new JmqttWebException("删除失败：客户端状态已变更，请刷新后重试");
         }
-        return Map.of("deleted", 1, "clientId", clientId);
+        return Map.of("deleted", 1, "clientId", clientId, "disconnected", disconnected);
     }
 
     /** 一键清理全集群所有已过期客户端会话：仅超级用户可操作，返回实际清理数量 */

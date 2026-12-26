@@ -155,7 +155,7 @@ export interface CleanExpiredResult {
   clientIds?: string[];
 }
 
-/** 删除单个已过期客户端会话（仅超级用户） */
+/** 删除单个客户端会话（在线客户端先断连，仅超级用户） */
 export async function deleteClient(clientId: string): Promise<CleanExpiredResult> {
   return request<CleanExpiredResult>('/clients/' + encodeURIComponent(clientId), { method: 'DELETE' });
 }

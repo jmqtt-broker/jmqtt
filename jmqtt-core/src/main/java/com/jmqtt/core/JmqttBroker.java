@@ -15,6 +15,7 @@ import com.jmqtt.core.mqtt.metrics.MessageMetricsCollector;
 import com.jmqtt.core.mqtt.store.LocalMessageStore;
 import com.jmqtt.core.mqtt.store.LocalSessionStore;
 import com.jmqtt.core.mqtt.store.MessageStore;
+import com.jmqtt.core.mqtt.store.SessionStartupRecovery;
 import com.jmqtt.core.mqtt.store.SessionStore;
 import com.jmqtt.core.mqtt.subscribe.DefaultSubscriptionTreeMatcher;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
@@ -123,6 +124,8 @@ public class JmqttBroker {
         long start = System.currentTimeMillis();
         // 启动集群（内部会 init ClusterUserStore 等所有分布式组件）
         JmqttCluster.start(this.jmqttConfig.getCluster(), this.jmqttConfig.getBroker());
+        // 启动期会话自愈：修复持久化 HOT 区残留的 ONLINE 会话与孤儿会话，必须在 Netty 监听前完成
+        SessionStartupRecovery.recover(start);
         // 认证器 seed 默认用户（此时 ClusterUserStore 已 init）
         this.jmqttAuth.onClusterReady();
         // 集群统一配置

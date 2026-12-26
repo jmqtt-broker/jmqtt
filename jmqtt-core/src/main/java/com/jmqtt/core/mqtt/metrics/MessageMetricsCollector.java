@@ -1,10 +1,14 @@
 package com.jmqtt.core.mqtt.metrics;
 
+import cn.hutool.core.util.StrUtil;
+import cn.hutool.json.JSONObject;
+import cn.hutool.json.JSONUtil;
 import com.jmqtt.core.cluster.ClusterCacheRegistry;
 import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.config.ConfigSync;
 import com.jmqtt.core.mqtt.JmqttContext;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
+import com.jmqtt.core.mqtt.model.Subscription;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.ignite.Ignite;
 import org.apache.ignite.IgniteCache;
@@ -14,8 +18,11 @@ import io.netty.util.HashedWheelTimer;
 
 import javax.cache.Cache;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -33,6 +40,7 @@ public final class MessageMetricsCollector {
 
     public static final String METRICS_CACHE = "jmqtt-metrics";
     public static final String RESET_TOPIC = "jmqtt-metrics-reset";
+    public static final String DELETE_CLIENT_TOPIC = "jmqtt-metrics-delete-client";
 
     private static final MessageMetricsCollector INSTANCE = new MessageMetricsCollector();
 
@@ -62,6 +70,8 @@ public final class MessageMetricsCollector {
     private final TrackedCounter nodeCounter = new TrackedCounter();
     private final ConcurrentHashMap<String, TrackedCounter> clients = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, TrackedCounter> subscriptions = new ConcurrentHashMap<>();
+    /** 已删除客户端/订阅的计数器墓碑：拦截在途异步 flush 回写，写完即移除，不影响重连后的新计数器 */
+    private final Set<TrackedCounter> deletedCounters = ConcurrentHashMap.newKeySet();
 
     private volatile long lastTickNanos = System.nanoTime();
     private volatile long lastFlushNanos = System.nanoTime();
@@ -229,6 +239,7 @@ public final class MessageMetricsCollector {
         }
         loadBaseline();
         registerResetListener();
+        registerDeleteClientListener();
         scheduleNextTick();
         log.info("[Metrics] collector started, persist={}", isPersistEnabled());
     }
@@ -426,6 +437,10 @@ public final class MessageMetricsCollector {
                     }
                     for (FlushItem item : items) {
                         try {
+                            if (deletedCounters.remove(item.tracked())) {
+                                // 该客户端统计已被删除，禁止在途 flush 把旧累计写回 COLD
+                                continue;
+                            }
                             cache.invoke(item.key(), new MetricsAccumulateProcessor(item.delta()), item.rate());
                             item.tracked().lastFlush = item.snapshot();
                         } catch (Exception e) {
@@ -552,6 +567,9 @@ public final class MessageMetricsCollector {
         subscriptions.forEach((key, c) -> collectFlush(items, "sub:" + brokerId + ":" + key, c));
         for (FlushItem item : items) {
             try {
+                if (deletedCounters.remove(item.tracked())) {
+                    continue;
+                }
                 cache.invoke(item.key(), new MetricsAccumulateProcessor(item.delta()), item.rate());
                 item.tracked().lastFlush = item.snapshot();
             } catch (Exception e) {
@@ -701,6 +719,154 @@ public final class MessageMetricsCollector {
             });
         } catch (Exception e) {
             log.warn("[Metrics] register reset listener failed", e);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 删除客户端时同步清理统计
+    // -------------------------------------------------------------------------
+
+    /**
+     * 删除指定客户端的消息与流量统计（客户端维度 + 订阅维度），跨所有节点清除内存与 COLD 持久化快照。
+     * 节点/集群累计保留，代表 broker 实际吞吐的历史统计，不因会话删除而回改。
+     */
+    public static void deleteClientMetrics(String clientId) {
+        if (StrUtil.isBlank(clientId)) {
+            return;
+        }
+        MessageMetricsCollector collector = INSTANCE;
+        Set<String> topics = collector.collectTopics(clientId);
+        collector.removeLocalClientMetrics(clientId, topics);
+        collector.removePersistedClientMetrics(clientId);
+        collector.broadcastDeleteClient(clientId, topics);
+        log.info("[Metrics] deleted client metrics, clientId={}, topics={}", clientId, topics.size());
+    }
+
+    /** 从 jmqtt-metrics key 解析 clientId；node: 前缀返回 null */
+    private static String extractClientId(String key) {
+        if (key == null) {
+            return null;
+        }
+        if (key.startsWith("client:")) {
+            int idx = key.indexOf(':', "client:".length());
+            return idx < 0 ? null : key.substring(idx + 1);
+        }
+        if (key.startsWith("sub:")) {
+            int idx = key.indexOf(':', "sub:".length());
+            if (idx < 0) {
+                return null;
+            }
+            String rest = key.substring(idx + 1);
+            int sep = rest.indexOf(':');
+            return sep < 0 ? null : rest.substring(0, sep);
+        }
+        return null;
+    }
+
+    private Set<String> collectTopics(String clientId) {
+        try {
+            Set<Subscription> subs = JmqttCluster.getSubscriptionsOfClient(clientId);
+            if (subs == null) {
+                return Set.of();
+            }
+            Set<String> topics = new HashSet<>();
+            for (Subscription s : subs) {
+                if (s != null && s.getTopic() != null) {
+                    topics.add(s.getTopic());
+                }
+            }
+            return topics;
+        } catch (Exception e) {
+            log.debug("[Metrics] collect subscription topics failed, clientId={}", clientId, e);
+            return Set.of();
+        }
+    }
+
+    private void removeLocalClientMetrics(String clientId, Collection<String> topics) {
+        if (StrUtil.isBlank(clientId)) {
+            return;
+        }
+        TrackedCounter removed = clients.get(clientId);
+        if (removed != null) {
+            deletedCounters.add(removed);
+            clients.remove(clientId, removed);
+        }
+        if (topics != null && !topics.isEmpty()) {
+            for (String topic : topics) {
+                String key = subscriptionKey(clientId, topic);
+                TrackedCounter sub = subscriptions.get(key);
+                if (sub != null) {
+                    deletedCounters.add(sub);
+                    subscriptions.remove(key, sub);
+                }
+            }
+        } else {
+            // topic 列表未知时按 clientId 前缀兜底清理（仅在订阅缓存已提前删除时触发）
+            subscriptions.forEach((key, c) -> {
+                if (key.startsWith(clientId + ":")) {
+                    deletedCounters.add(c);
+                    subscriptions.remove(key, c);
+                }
+            });
+        }
+    }
+
+    private void removePersistedClientMetrics(String clientId) {
+        IgniteCache<String, MetricsCounterSnapshot> cache = metricsCache();
+        if (cache == null) {
+            return;
+        }
+        for (Cache.Entry<String, MetricsCounterSnapshot> e : scanPersisted()) {
+            if (!clientId.equals(extractClientId(e.getKey()))) {
+                continue;
+            }
+            try {
+                cache.remove(e.getKey());
+            } catch (Exception ex) {
+                log.warn("[Metrics] remove persisted client metrics failed, key={}", e.getKey(), ex);
+            }
+        }
+    }
+
+    private void broadcastDeleteClient(String clientId, Set<String> topics) {
+        Ignite ignite = JmqttCluster.getCluster();
+        if (ignite == null) {
+            return;
+        }
+        try {
+            JSONObject payload = new JSONObject();
+            payload.set("clientId", clientId);
+            payload.set("topics", new ArrayList<>(topics));
+            ignite.message().send(DELETE_CLIENT_TOPIC, JSONUtil.toJsonStr(payload));
+        } catch (Exception e) {
+            log.warn("[Metrics] broadcast delete client metrics failed, clientId={}", clientId, e);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void registerDeleteClientListener() {
+        Ignite ignite = JmqttCluster.getCluster();
+        if (ignite == null) {
+            return;
+        }
+        try {
+            ignite.message().localListen(DELETE_CLIENT_TOPIC, (node, msg) -> {
+                try {
+                    if (msg instanceof String json) {
+                        JSONObject payload = JSONUtil.parseObj(json);
+                        String clientId = payload.getStr("clientId");
+                        List<String> topics = payload.containsKey("topics")
+                                ? payload.getJSONArray("topics").toList(String.class)
+                                : List.of();
+                        removeLocalClientMetrics(clientId, topics);
+                    }
+                } catch (Exception e) {
+                    log.warn("[Metrics] handle delete client metrics message failed", e);
+                }
+                return true;
+            });
+        } catch (Exception e) {
+            log.warn("[Metrics] register delete client metrics listener failed", e);
         }
     }
 }

@@ -33,4 +33,8 @@ public class ClientManager {
         CLIENT_STORE.values().forEach(consumer);
     }
 
+    public static boolean isEmpty() {
+        return CLIENT_STORE.isEmpty();
+    }
+
 }

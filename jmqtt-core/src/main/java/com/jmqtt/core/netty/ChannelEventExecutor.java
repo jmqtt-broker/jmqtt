@@ -64,6 +64,11 @@ public class ChannelEventExecutor implements Runnable, Control {
         eventPollThread = Thread.startVirtualThread(this);
     }
 
+    /** 事件队列是否为空，供停机时等待 CLOSE 事件处理完成 */
+    public boolean isEmpty() {
+        return eventQueue.isEmpty();
+    }
+
     @Override
     public void stop() {
         eventPollThread.interrupt();
