@@ -601,7 +601,7 @@ export default function MqttConfig() {
                 dirty={sectionDirty('connection')}
                 readonly={readonly}
               >
-                <ConfigItem label="会话过期间隔" description="客户端默认会话超时时间（0 ~ 8760 小时）">
+                <ConfigItem label="会话过期间隔" description="客户端默认会话超时时间（0 ~ 8760 小时），非5.0协议，client无会话过期时间，由broker默认控制">
                   <div className="flex items-center gap-2">
                     <input
                       type="number"

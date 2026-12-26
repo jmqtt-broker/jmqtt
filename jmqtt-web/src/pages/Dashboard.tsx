@@ -25,30 +25,50 @@ import {
 
 const AUTO_REFRESH_MS = 10_000;
 
-const StatCard = ({ icon: Icon, label, value, subtext, color }: {
+const StatCard = ({ icon: Icon, label, value, subtext, color, to, title }: {
   icon: typeof Users;
   label: string;
   value: string | number;
   subtext?: string;
   color: string;
-}) => (
-  <motion.div
-    initial={{ opacity: 0, y: 20 }}
-    animate={{ opacity: 1, y: 0 }}
-    className="bg-slate-800/50 border border-slate-700/50 rounded-xl p-6 hover:bg-slate-800/70 transition-colors"
-  >
-    <div className="flex items-start justify-between">
-      <div className={`p-3 rounded-lg ${color}`}>
-        <Icon className="w-6 h-6 text-white" />
+  to?: string;
+  title?: string;
+}) => {
+  const card = (
+    <motion.div
+      initial={{ opacity: 0, y: 20 }}
+      animate={{ opacity: 1, y: 0 }}
+      className={`bg-slate-800/50 border border-slate-700/50 rounded-xl p-6 transition-all ${
+        to
+          ? 'group hover:bg-slate-800/70 hover:border-blue-500/40 hover:-translate-y-0.5 cursor-pointer'
+          : 'hover:bg-slate-800/70'
+      }`}
+    >
+      <div className="flex items-start justify-between">
+        <div className={`p-3 rounded-lg ${color}`}>
+          <Icon className="w-6 h-6 text-white" />
+        </div>
+        {to && (
+          <ArrowUpRight className="w-4 h-4 text-slate-500 group-hover:text-blue-300 transition-colors" />
+        )}
       </div>
-    </div>
-    <div className="mt-4">
-      <p className="text-slate-400 text-sm">{label}</p>
-      <p className="text-2xl font-bold text-white mt-1">{value}</p>
-      {subtext && <p className="text-slate-500 text-xs mt-1">{subtext}</p>}
-    </div>
-  </motion.div>
-);
+      <div className="mt-4">
+        <p className="text-slate-400 text-sm">{label}</p>
+        <p className="text-2xl font-bold text-white mt-1">{value}</p>
+        {subtext && <p className="text-slate-500 text-xs mt-1">{subtext}</p>}
+      </div>
+    </motion.div>
+  );
+  return to ? (
+    <Link
+      to={to}
+      title={title}
+      className="block rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+    >
+      {card}
+    </Link>
+  ) : card;
+};
 
 const SimpleBarChart = ({ data, color }: { data: number[]; color: string }) => {
   const max = Math.max(0, ...data);
@@ -190,6 +210,8 @@ export default function Dashboard() {
           value={formatNumber(totalUsers)}
           subtext="包含超级用户"
           color="bg-blue-500"
+          to="/settings/users"
+          title="前往用户管理"
         />
         <StatCard
           icon={Wifi}
@@ -197,6 +219,8 @@ export default function Dashboard() {
           value={formatNumber(summary?.onlineConnections)}
           subtext={`集群节点: ${summary?.nodeCount ?? '-'}`}
           color="bg-green-500"
+          to="/monitor/clients"
+          title="前往客户端管理"
         />
         <StatCard
           icon={MessageSquare}
@@ -204,6 +228,8 @@ export default function Dashboard() {
           value={formatNumber(summary?.totalSubscriptions)}
           subtext="活跃订阅关系"
           color="bg-purple-500"
+          to="/monitor/topics"
+          title="前往订阅管理"
         />
         <StatCard
           icon={Database}
@@ -211,6 +237,8 @@ export default function Dashboard() {
           value={formatNumber(totalRetained)}
           subtext="持久化消息"
           color="bg-orange-500"
+          to="/monitor/retained"
+          title="前往保留消息"
         />
       </div>
 
