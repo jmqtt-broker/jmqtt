@@ -300,38 +300,75 @@ export interface ClientDetail {
   };
 }
 
-export type BridgeType = 'mqtt' | 'kafka' | 'rocketmq' | 'mysql' | 'postgresql' | 'redis' | 'websocket';
+export type BridgeType = 'mqtt' | 'kafka' | 'rabbitmq' | 'rocketmq' | 'mysql' | 'postgresql' | 'redis' | 'websocket';
+export type BridgeDirection = 'SINK' | 'SOURCE';
+
+export interface BridgeCapability {
+  label: string;
+  directions: BridgeDirection[];
+  implemented: boolean;
+  configFields: { key: string; label: string; secret: string }[];
+}
+
+export type BridgeCapabilities = Record<BridgeType, BridgeCapability>;
 
 export interface BridgeConfig {
   id: string;
   name: string;
   type: BridgeType;
   enabled: boolean;
-  config: Record<string, string | number | boolean>;
-  createdAt: string;
-  updatedAt: string;
+  config: Record<string, string>;
+  /** 服务内部决策的执行节点，页面只读展示 */
+  ownerBrokerId?: string;
+  implemented: boolean;
+  status: string;
+  lastError?: string;
+  lastConnectedAt?: number;
+  success: number;
+  failed: number;
+  retried: number;
+  dropped: number;
+  createdAt: number;
+  updatedAt: number;
+  rules: BridgeRule[];
 }
 
 export interface BridgeRule {
   id: string;
   bridgeId: string;
-  topic: string;
+  direction: BridgeDirection;
   enabled: boolean;
-  createdAt: string;
-  kafkaTopic?: string;
-  targetTable?: string;
-  targetMqttTopic?: string;
-  rocketmqTopic?: string;
-  redisKey?: string;
+  /** SINK：MQTT topicFilter；SOURCE：外部 topic/queue 名 */
+  topicFilter: string;
+  /** SINK：Kafka topic / PostgreSQL 表名 */
+  targetTopic?: string;
+  sqlTemplate?: string;
+  /** SOURCE：目标 topic 表达式 */
+  targetTopicExpr?: string;
+  defaultTargetTopic?: string;
+  qos: number;
+  retain: boolean;
+  createdAt: number;
+  updatedAt: number;
 }
 
-export interface BridgeStatus {
-  id: string;
-  status: 'connected' | 'disconnected' | 'error';
-  lastError?: string;
-  messagesForwarded: number;
-  messagesFailed: number;
-  lastConnectedAt?: string;
+export interface BridgeFormPayload {
+  name: string;
+  type: BridgeType;
+  enabled: boolean;
+  config: Record<string, string>;
+}
+
+export interface BridgeRuleFormPayload {
+  direction: BridgeDirection;
+  enabled: boolean;
+  topicFilter: string;
+  targetTopic?: string;
+  sqlTemplate?: string;
+  targetTopicExpr?: string;
+  defaultTargetTopic?: string;
+  qos?: number;
+  retain?: boolean;
 }
 
 // 与后端 DelayedMessageVO 对齐（时间均为毫秒时间戳，payload 为 Base64）

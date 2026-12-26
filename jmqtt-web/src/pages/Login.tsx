@@ -78,7 +78,7 @@ export default function Login({ onLogin }: LoginProps) {
             >
               <span className="text-white font-bold text-2xl tracking-tight">JMQ</span>
             </motion.div>
-            <h1 className="text-3xl font-bold text-white mb-2">JMqtt</h1>
+            <h1 className="text-3xl font-bold text-white mb-2">JMQ</h1>
             <p className="text-slate-400">MQTT Broker 管理控制台</p>
           </div>
 
@@ -195,7 +195,7 @@ export default function Login({ onLogin }: LoginProps) {
           transition={{ delay: 0.5 }}
           className="text-center text-slate-500 text-sm mt-6"
         >
-          JMqtt MQTT Broker Management Console
+          JMQ Broker Management Console
         </motion.p>
       </motion.div>
     </div>

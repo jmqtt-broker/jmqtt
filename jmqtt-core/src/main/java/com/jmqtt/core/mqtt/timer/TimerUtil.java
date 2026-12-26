@@ -6,6 +6,8 @@ import com.jmqtt.core.cluster.ClusterAclStore;
 import com.jmqtt.core.cluster.JmqttCluster;
 import com.jmqtt.core.common.JmqttConst;
 import com.jmqtt.core.mqtt.JmqttContext;
+import com.jmqtt.core.mqtt.bridge.BrokerEventRegistry;
+import com.jmqtt.core.mqtt.bridge.PublishEvent;
 import com.jmqtt.core.mqtt.model.Message;
 import com.jmqtt.core.mqtt.model.MessageHeader;
 import com.jmqtt.core.mqtt.store.MessageStore;
@@ -72,6 +74,17 @@ public class TimerUtil {
                     log.warn("delay publish denied by ACL, clientId={}, username={}, topic={}",
                             message.getClientId(), username, topic);
                     return;
+                }
+                // 延迟消息到期后同样触发 Sink 桥接监听（ACL 已在上方通过）
+                BrokerEventRegistry registry = JmqttContext.getEventRegistry();
+                if (registry != null) {
+                    Object qosValue = message.getHeader(MessageHeader.QOS);
+                    int qos = qosValue instanceof Number n ? n.intValue() : 0;
+                    Boolean retain = (Boolean) message.getHeader(MessageHeader.RETAIN);
+                    registry.firePublish(new PublishEvent(topic, qos, retain != null && retain,
+                            message.getPayload(), message.getClientId(), username, message.getStoreTime(),
+                            message.getMsgId(), message.getProperties(),
+                            (String) message.getHeader(MessageHeader.BRIDGE_ORIGIN)));
                 }
                 JmqttContext.getMessageDispatcher().accept(message);
                 MessageStore messageStore = JmqttContext.getMessageStore();

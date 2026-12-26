@@ -1589,3 +1589,49 @@ Caffeine 认证缓存（独立 Cache 实例，非 `CacheHelper`）：
 2. 清本节点内存 `clients` / `subscriptions` 中的 `TrackedCounter`，并把被删实例加入 `deletedCounters` 墓碑集合；`submitFlush` 与 `flushNowSync` 在写 COLD 前检查墓碑，命中即跳过并移除，防止在途异步 flush 把旧累计回写，同时不影响客户端重连后创建新计数器。
 3. 通过 `jmqtt-metrics-delete-client` 主题广播 `{clientId, topics}` JSON，各节点 `localListen` 精确清本地内存计数器（禁用 lambda/record 参与集群序列化）。
 4. **节点/集群累计（`node:{brokerId}`）保留**，代表 broker 实际吞吐历史，不因客户端会话删除回改；客户端详情页在统计删除后返回全零 VO。
+
+## 29. 数据桥接（core 事件扩展点 + starter 驱动管理）
+
+### 29.1 分层与扩展点
+
+`jmqtt-core` 零 Spring、零第三方驱动依赖，仅暴露纯 Java 接口（`com.jmqtt.core.mqtt.bridge`）：
+
+- `BrokerEventListener`：默认方法 `onPublish` / `onSubscribe` / `onUnsubscribe` / `onClientConnect` / `onClientDisconnect`，后续可扩展订阅/取消订阅等监听。
+- `BrokerEventRegistry` / `DefaultBrokerEventRegistry`：starter 主动 `register()`，core 按序分发并隔离单监听器异常。
+- `BrokerPublishApi` / `DefaultBrokerPublishApi`：`publishFromBridge(BridgePublishRequest)` 供 Source 反向注入。
+- `PublishEvent` / `SubscribeEvent` / `UnsubscribeEvent` / `ClientEvent` / `BridgePublishRequest`：均为普通 POJO（禁止 record 参与 Ignite 序列化），`PublishEvent` 构造时拷贝 payload，`originBridgeId` 非空用于防环。
+
+实例挂在 `JmqttBroker`，由 `JmqttContext.getEventRegistry()` / `getPublishApi()` 获取。
+
+### 29.2 触发与注入链路
+
+- **Sink 触发点**：`Mqtt_3_4_message.dispatcherMessage()`（ACL 通过、QoS2 去重之后、`MessageDispatcher.accept()` 之前），每个发布仅触发一次；延迟消息在 `TimerUtil` 的 `DELAY_PUB` handler 通过 ACL 后触发。绝不能挂在 `MessageDispatcher.send()`，否则每个订阅者都会触发一次导致重复转发。
+- **Sink 跨节点投递**：core 的 `DefaultBrokerEventRegistry.firePublish()` 只在本地 JVM 分发，因此 `BridgeManager` 在 `syncRuntimes()` 维护全节点可见的 SINK 路由表 `sinkRoutes`（`bridgeId -> {ownerBrokerId, SINK 规则列表}`），`onPublish()` 先用 `TopicFilterUtil.isMatch` 预过滤 topic，再按 owner 分流：本节点是 owner 则直接交给本地 driver；否则用普通 POJO `BridgePublishRecord`（含 `bridgeId`/`hops`，可变 `HashMap` 属性）通过 `ignite.message(ignite.cluster().forNode(target)).send(PUBLISH_TOPIC, rec)` 按 `consistentId` 定向单播给 owner。owner 侧 `IgniteBiPredicate` 监听器 `apply()` 直接投递本地 driver 不再广播；owner 切换窗口最多转发 `MAX_FORWARD_HOPS=2` 跳。客户端无论连到哪个节点都能被 Sink 捕获且只转发一次，避免全节点广播带来的 N 倍序列化成本。
+- **Source 注入点**：`DefaultBrokerPublishApi.publishFromBridge()` 依次执行发布 ACL（`publishVerify("bridge:{bridgeId}", null, topic)`）→ `retainAvailable` 校验 → `MessageMetricsCollector.recordInbound()` → `messageStore.retainHandle()` → `firePublish()`（带 `originBridgeId`）→ `messageDispatcher.accept()`，复用现有订阅树/集群单播分发全集群，并计入消息与流量统计。
+- **防环**：`MessageHeader.BRIDGE_ORIGIN` + `PublishEvent.originBridgeId`，`AbstractBridgeDriver.onPublish()` 跳过所有桥接来源消息，杜绝 A↔B 无限循环。
+
+### 29.3 方向与能力矩阵
+
+| 类型 | SINK | SOURCE | 本期实现 |
+|---|---|---|---|
+| Kafka、RabbitMQ、RocketMQ、MQTT、WebSocket | ✅ | ✅ | Kafka 双向 |
+| MySQL、PostgreSQL、Redis | ✅ | ❌ | PostgreSQL 仅 Sink |
+
+**方向在规则层选择，不在桥接器层选择**：`BridgeDefinition` 无 `direction` 字段，`BridgeRule.direction` 为 `SINK`/`SOURCE`（默认 `SINK` 兼容旧缓存）；一个桥接器可同时配置 SINK 与 SOURCE 规则，例如 Kafka 桥接器同时把集群消息转发到 Kafka 并消费另一个 Kafka topic 注入 Broker。添加/编辑规则时前后端双重校验「类型-方向」合法性，未实现类型在页面置灰标注「待实现」。
+
+### 29.4 配置持久化与 owner 单点执行
+
+- `jmqtt-bridge`（`BridgeDefinition`）与 `jmqtt-bridge-rule`（`BridgeRule`）：WARM 区、`PARTITIONED + backups=1`、`ATOMIC`、`SYNC`、开启统计；ScanQuery 无 filter + Java 侧过滤，owner 抢占使用静态顶层 `ClaimOwnerProcessor`，避免 `SerializedLambda`。
+- `BridgeManager`（starter `@Component`）2s 周期巡检：按集群存活节点排序后对 `bridgeId.hashCode()` 取模确定 owner，仅目标节点通过 `BridgeStore.claimOwner()` 原子抢占；节点离开后自动接管，**页面不暴露节点选择**，仅只读展示执行节点。只有 owner 节点启停驱动，避免 Sink 转发 N 份或 Source 重复消费 N 次。
+- `AbstractBridgeDriver` 提供有界队列、虚拟线程 worker、指数退避重试、熔断与成功/失败/重试/丢弃指标；按启用规则的 `direction` 决定是否启动 Sink worker，`onPublish()` 仅匹配 `SINK` 规则；`BridgeManager.onPublish()` 依据 `sinkRoutes` 分发给对应 owner 的运行时。无可用规则时状态为 `NO_RULES`。
+- `KafkaBridgeDriver` 按规则集合同时初始化 producer（存在 SINK 规则时）与 consumer（存在 SOURCE 规则时并订阅其 topicFilter），支持 SASL/SSL、Sink 自定义 headers、Source 手动提交位点且 `consumeLoop()` 仅处理 `SOURCE` 规则；`PostgresBridgeDriver` 支持 JDBC 连接池、参数化默认 INSERT 与 `${topic}/${clientId}/${qos}/${retain}/${payload}/${timestamp}` SQL 模板。
+- 规则变更重建 Kafka consumer 时必须先 `wakeup()` + `interrupt()` + `join()` 等待旧消费线程退出，再 `close()` 发送 LeaveGroup 释放分区，否则新旧 consumer 会在同一消费组并存、旧 consumer 携带旧规则快照继续占用分区导致 QoS 等配置更新不生效；`client.id` 带实例唯一后缀便于区分。`BridgeManager.fingerprint()` 纳入规则全部关键字段（qos/retain/topic 表达式等），确保任何规则变更都会触发驱动重建。
+- `TopicExpressionResolver` 为白名单模板解析器（禁用 SpEL/RCE）：支持 `${topic}`、`${clientId}`、`${qos}`、`${timestamp}`、`${payload.xxx}`、`| default('x')`、`| date('yyyy/MM/dd')`，解析失败回退 `defaultTargetTopic`。
+
+### 29.5 REST API 与页面
+
+`/jmqtt-api/bridges` 提供 capabilities、CRUD、`PATCH /{id}/enabled`、`POST /{id}/test`、`GET /{id}/metrics`、rules CRUD、`POST /topic-preview`；写操作仅超管。凭证明文回显，配有显示/隐藏切换按钮（沿用外部 HTTP 认证页面口径）。前端 `DataBridge.tsx` 删除全部 mock 数据，接入真实接口与 10s 自动刷新：桥接器表单只配置名称/类型/连接参数，卡片按规则汇总展示 SINK/SOURCE 数量，规则弹窗选择方向（按类型能力矩阵置灰不支持方向）并按方向切换表单字段。
+
+### 29.6 依赖
+
+`jmqtt-springboot-starter/pom.xml` 新增 `org.apache.kafka:kafka-clients:3.9.1` 与 `org.postgresql:postgresql:42.7.5`；`jmqtt-core` 无新增第三方依赖。

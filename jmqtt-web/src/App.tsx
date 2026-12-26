@@ -19,18 +19,20 @@ import AclManagement from './pages/AclManagement';
 import Login from './pages/Login';
 import { login as apiLogin, logout as apiLogout, getMe, UserInfo } from './api';
 
-const BROKER_NAME = 'JMqtt';
+const BROKER_NAME = 'JMQ';
 
 function AppContent() {
   const [selectedVersion, setSelectedVersion] = useState('5.0');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [isLoggedIn, setIsLoggedIn] = useState<boolean | null>(null);
+  const [userInfo, setUserInfo] = useState<UserInfo | null>(null);
   const navigate = useNavigate();
 
   useEffect(() => {
     getMe()
       .then((user: UserInfo) => {
         localStorage.setItem('jmqtt_username', user.username);
+        setUserInfo(user);
         setIsLoggedIn(true);
       })
       .catch(() => setIsLoggedIn(false));
@@ -38,8 +40,9 @@ function AppContent() {
 
   const handleLogin = async (username: string, password: string): Promise<string | null> => {
     try {
-      const userInfo: UserInfo = await apiLogin(username, password);
-      localStorage.setItem('jmqtt_username', userInfo.username);
+      const info: UserInfo = await apiLogin(username, password);
+      localStorage.setItem('jmqtt_username', info.username);
+      setUserInfo(info);
       setIsLoggedIn(true);
       navigate('/monitor/dashboard');
       return null;
@@ -55,6 +58,7 @@ function AppContent() {
       // ignore
     }
     localStorage.removeItem('jmqtt_username');
+    setUserInfo(null);
     setIsLoggedIn(false);
     navigate('/login');
   };
@@ -94,6 +98,7 @@ function AppContent() {
           selectedVersion={selectedVersion}
           onVersionChange={setSelectedVersion}
           brokerName={BROKER_NAME}
+          userInfo={userInfo}
           onLogout={handleLogout}
         />
         <main className="flex-1 overflow-y-auto p-6">

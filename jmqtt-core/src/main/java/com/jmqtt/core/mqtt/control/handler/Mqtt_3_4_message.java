@@ -1,7 +1,11 @@
 package com.jmqtt.core.mqtt.control.handler;
 
+import com.jmqtt.core.cluster.ClusterAclStore;
 import com.jmqtt.core.cluster.ClusterConfig;
 import com.jmqtt.core.exception.AclDeniedException;
+import com.jmqtt.core.mqtt.JmqttContext;
+import com.jmqtt.core.mqtt.bridge.BrokerEventRegistry;
+import com.jmqtt.core.mqtt.bridge.PublishEvent;
 import com.jmqtt.core.exception.BrokerException;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.config.BrokerConfig;
@@ -17,6 +21,7 @@ import com.jmqtt.core.mqtt.store.MessageStore;
 import com.jmqtt.core.mqtt.store.SessionStore;
 import com.jmqtt.core.mqtt.subscribe.SubscriptionMatcher;
 import com.jmqtt.core.mqtt.timer.TimerUtil;
+import com.jmqtt.core.netty.session.ClientManager;
 import com.jmqtt.core.netty.session.ClientSession;
 import io.netty.handler.codec.mqtt.*;
 import lombok.extern.slf4j.Slf4j;
@@ -221,8 +226,29 @@ public class Mqtt_3_4_message implements MessageHandler {
             if (matchedSubscriptions != null) {
                 message.putHeader(MessageHeader.MATCHED_SUBSCRIPTIONS, matchedSubscriptions);
             }
+            // Sink 触发点：ACL 通过、QoS2 去重之后、进入 MessageDispatcher 之前，每个发布仅触发一次
+            fireBridgePublish(message);
             messageDispatcher.accept(message);
         }
+    }
+
+    /** 向 starter 注册的监听器广播发布事件；无监听器时零开销返回 */
+    protected void fireBridgePublish(Message message) {
+        BrokerEventRegistry registry = JmqttContext.getEventRegistry();
+        if (registry == null) {
+            return;
+        }
+        String topic = (String) message.getHeader(MessageHeader.TOPIC);
+        Object qosValue = message.getHeader(MessageHeader.QOS);
+        int qos = qosValue instanceof Number n ? n.intValue() : 0;
+        boolean retain = Boolean.TRUE.equals(message.getHeader(MessageHeader.RETAIN));
+        String clientId = message.getClientId();
+        ClientSession session = ClientManager.getClient(clientId);
+        String username = session != null ? session.getUsername() : ClusterAclStore.resolveUsername(clientId);
+        String originBridgeId = (String) message.getHeader(MessageHeader.BRIDGE_ORIGIN);
+        registry.firePublish(new PublishEvent(topic, qos, retain, message.getPayload(),
+                clientId, username, message.getStoreTime(), message.getMsgId(),
+                message.getProperties(), originBridgeId));
     }
 
 }

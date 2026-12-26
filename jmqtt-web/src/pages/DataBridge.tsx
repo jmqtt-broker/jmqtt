@@ -1,470 +1,329 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Plus,
-  Trash2,
-  Edit3,
-  Power,
-  PowerOff,
-  CheckCircle2,
-  AlertCircle,
-  Server,
-  Database,
-  MessageSquare,
-  Settings,
-  Link2,
-  X,
-  ChevronDown,
-  ChevronRight,
-  Activity,
-  ArrowRight,
-  Globe
+  Plus, Trash2, Edit3, Power, CheckCircle2, AlertCircle, Server, Database,
+  MessageSquare, Link2, X, ChevronDown, ChevronRight, Activity, ArrowRight,
+  Globe, Eye, EyeOff, RefreshCw, TestTube2, ArrowDownToLine, ArrowUpFromLine,
+  Layers, Info
 } from 'lucide-react';
-import type { BridgeConfig, BridgeRule, BridgeType, BridgeStatus } from '../types/mqtt';
+import type {
+  BridgeCapabilities, BridgeConfig, BridgeDirection, BridgeRule,
+  BridgeRuleFormPayload, BridgeType, BridgeFormPayload
+} from '../types/mqtt';
+import {
+  getMe, getBridgeCapabilities, getBridges, createBridge, updateBridge,
+  setBridgeEnabled, deleteBridge, testBridge, createBridgeRule, updateBridgeRule,
+  setBridgeRuleEnabled, deleteBridgeRule, previewBridgeTopic
+} from '../api';
 
-const bridgeTypes: { type: BridgeType; label: string; icon: React.ElementType; description: string }[] = [
-  { type: 'mqtt', label: 'MQTT', icon: MessageSquare, description: '转发到另一个 MQTT Broker' },
-  { type: 'kafka', label: 'Kafka', icon: Server, description: '转发到 Kafka 消息队列' },
-  { type: 'rocketmq', label: 'RocketMQ', icon: Server, description: '转发到 RocketMQ 消息队列' },
-  { type: 'mysql', label: 'MySQL', icon: Database, description: '转发到 MySQL 数据库' },
-  { type: 'postgresql', label: 'PostgreSQL', icon: Database, description: '转发到 PostgreSQL 数据库' },
-  { type: 'redis', label: 'Redis', icon: Database, description: '转发到 Redis 缓存' },
-  { type: 'websocket', label: 'WebSocket', icon: Globe, description: '转发到 WebSocket 服务' }
-];
-
-const defaultConfigs: Record<BridgeType, Record<string, string>> = {
-  mqtt: {
-    host: '',
-    port: '1883',
-    username: '',
-    password: '',
-    clientId: '',
-    ssl: 'false'
-  },
-  kafka: {
-    bootstrapServers: '',
-    acks: '1',
-    retries: '3'
-  },
-  rocketmq: {
-    nameServer: '',
-    group: '',
-    accessKey: '',
-    secretKey: ''
-  },
-  mysql: {
-    host: '',
-    port: '3306',
-    database: '',
-    username: '',
-    password: ''
-  },
-  postgresql: {
-    host: '',
-    port: '5432',
-    database: '',
-    username: '',
-    password: ''
-  },
-  redis: {
-    host: '',
-    port: '6379',
-    password: '',
-    database: '0'
-  },
-  websocket: {
-    url: '',
-    reconnect: 'true',
-    reconnectInterval: '5000',
-    heartbeat: 'true',
-    heartbeatInterval: '30000'
-  }
+const TYPE_META: Record<BridgeType, { label: string; icon: React.ElementType; description: string }> = {
+  mqtt: { label: 'MQTT', icon: MessageSquare, description: '对接外部 MQTT Broker' },
+  kafka: { label: 'Kafka', icon: Server, description: 'Kafka 消息队列双向桥接' },
+  rabbitmq: { label: 'RabbitMQ', icon: Server, description: 'AMQP 交换器与队列桥接' },
+  rocketmq: { label: 'RocketMQ', icon: Server, description: 'RocketMQ 消息桥接' },
+  mysql: { label: 'MySQL', icon: Database, description: 'Sink 写入 MySQL 数据表' },
+  postgresql: { label: 'PostgreSQL', icon: Database, description: 'Sink 写入 PostgreSQL 数据表' },
+  redis: { label: 'Redis', icon: Database, description: 'Sink 写入 Redis 缓存' },
+  websocket: { label: 'WebSocket', icon: Globe, description: 'Broker 作为客户端连接远端 WS 服务' }
 };
 
-const demoConfigs: Record<BridgeType, { name: string; config: Record<string, string> }> = {
-  mqtt: {
-    name: 'MQTT 桥接 Demo',
-    config: {
-      host: 'remote-mqtt-broker.example.com',
-      port: '1883',
-      username: 'bridge_user',
-      password: '',
-      clientId: 'jmqtt-bridge-001',
-      ssl: 'false'
-    }
-  },
-  kafka: {
-    name: 'Kafka 消息桥接 Demo',
-    config: {
-      bootstrapServers: 'localhost:9092',
-      acks: '1',
-      retries: '3'
-    }
-  },
-  rocketmq: {
-    name: 'RocketMQ 桥接 Demo',
-    config: {
-      nameServer: 'localhost:9876',
-      group: 'mqtt-bridge-group',
-      accessKey: 'rocketmq-access-key',
-      secretKey: ''
-    }
-  },
-  mysql: {
-    name: 'MySQL 数据存储 Demo',
-    config: {
-      host: 'localhost',
-      port: '3306',
-      database: 'mqtt_data',
-      username: 'root',
-      password: ''
-    }
-  },
-  postgresql: {
-    name: 'PostgreSQL 存储 Demo',
-    config: {
-      host: 'localhost',
-      port: '5432',
-      database: 'mqtt_analytics',
-      username: 'postgres',
-      password: ''
-    }
-  },
-  redis: {
-    name: 'Redis 缓存 Demo',
-    config: {
-      host: 'localhost',
-      port: '6379',
-      password: '',
-      database: '0'
-    }
-  },
-  websocket: {
-    name: 'WebSocket 实时推送 Demo',
-    config: {
-      url: 'wss://ws.example.com/mqtt-bridge',
-      reconnect: 'true',
-      reconnectInterval: '5000',
-      heartbeat: 'true',
-      heartbeatInterval: '30000'
-    }
-  }
-};
-
-const mockBridges: BridgeConfig[] = [
-  {
-    id: '1',
-    name: 'Kafka 消息桥接 Demo',
-    type: 'kafka',
-    enabled: true,
-    config: {
-      bootstrapServers: 'localhost:9092',
-      acks: '1',
-      retries: '3'
-    },
-    createdAt: '2024-01-20T08:00:00Z',
-    updatedAt: '2024-01-20T08:00:00Z'
-  },
-  {
-    id: '2',
-    name: 'MySQL 数据存储 Demo',
-    type: 'mysql',
-    enabled: true,
-    config: {
-      host: 'localhost',
-      port: '3306',
-      database: 'mqtt_data',
-      username: 'root',
-      password: ''
-    },
-    createdAt: '2024-01-20T09:00:00Z',
-    updatedAt: '2024-01-20T09:00:00Z'
-  },
-  {
-    id: '3',
-    name: 'MQTT 桥接 Demo',
-    type: 'mqtt',
-    enabled: true,
-    config: {
-      host: 'remote-mqtt-broker.example.com',
-      port: '1883',
-      username: 'bridge_user',
-      password: '',
-      clientId: 'jmqtt-bridge-001',
-      ssl: 'false'
-    },
-    createdAt: '2024-01-20T10:00:00Z',
-    updatedAt: '2024-01-20T10:00:00Z'
-  },
-  {
-    id: '4',
-    name: 'RocketMQ 桥接 Demo',
-    type: 'rocketmq',
-    enabled: true,
-    config: {
-      nameServer: 'localhost:9876',
-      group: 'mqtt-bridge-group',
-      accessKey: 'rocketmq-access-key',
-      secretKey: ''
-    },
-    createdAt: '2024-01-20T11:00:00Z',
-    updatedAt: '2024-01-20T11:00:00Z'
-  },
-  {
-    id: '5',
-    name: 'PostgreSQL 存储 Demo',
-    type: 'postgresql',
-    enabled: true,
-    config: {
-      host: 'localhost',
-      port: '5432',
-      database: 'mqtt_analytics',
-      username: 'postgres',
-      password: ''
-    },
-    createdAt: '2024-01-20T12:00:00Z',
-    updatedAt: '2024-01-20T12:00:00Z'
-  },
-  {
-    id: '6',
-    name: 'Redis 缓存 Demo',
-    type: 'redis',
-    enabled: true,
-    config: {
-      host: 'localhost',
-      port: '6379',
-      password: '',
-      database: '0'
-    },
-    createdAt: '2024-01-20T13:00:00Z',
-    updatedAt: '2024-01-20T13:00:00Z'
-  },
-  {
-    id: '7',
-    name: 'WebSocket 实时推送 Demo',
-    type: 'websocket',
-    enabled: true,
-    config: {
-      url: 'wss://ws.example.com/mqtt-bridge',
-      reconnect: 'true',
-      reconnectInterval: '5000',
-      heartbeat: 'true',
-      heartbeatInterval: '30000'
-    },
-    createdAt: '2024-01-20T14:00:00Z',
-    updatedAt: '2024-01-20T14:00:00Z'
-  }
+const TYPE_ORDER: BridgeType[] = [
+  'kafka', 'rabbitmq', 'rocketmq', 'mqtt', 'websocket', 'postgresql', 'mysql', 'redis'
 ];
 
-const mockRules: BridgeRule[] = [
-  { id: '1', bridgeId: '1', topic: 'sensors/+/data', kafkaTopic: 'mqtt-sensors-data', enabled: true, createdAt: '2024-01-20T08:00:00Z' },
-  { id: '2', bridgeId: '1', topic: 'devices/+/status', kafkaTopic: 'mqtt-devices-status', enabled: true, createdAt: '2024-01-20T08:30:00Z' },
-  { id: '3', bridgeId: '1', topic: 'alerts/+', kafkaTopic: 'mqtt-alerts', enabled: true, createdAt: '2024-01-20T08:45:00Z' },
-  { id: '4', bridgeId: '2', topic: 'analytics/events', targetTable: 'events', enabled: true, createdAt: '2024-01-20T09:00:00Z' },
-  { id: '5', bridgeId: '2', topic: 'sensors/+/data', targetTable: 'sensor_data', enabled: true, createdAt: '2024-01-20T09:15:00Z' },
-  { id: '6', bridgeId: '3', topic: 'alerts/+', targetMqttTopic: 'forwarded/alerts', enabled: true, createdAt: '2024-01-20T10:00:00Z' },
-  { id: '7', bridgeId: '3', topic: 'commands/+', targetMqttTopic: 'remote/commands', enabled: true, createdAt: '2024-01-20T10:30:00Z' },
-  { id: '8', bridgeId: '4', topic: 'notifications/+', rocketmqTopic: 'mqtt-notifications', enabled: true, createdAt: '2024-01-20T11:00:00Z' },
-  { id: '9', bridgeId: '4', topic: 'events/+', rocketmqTopic: 'mqtt-events', enabled: true, createdAt: '2024-01-20T11:30:00Z' },
-  { id: '10', bridgeId: '5', topic: 'metrics/+', targetTable: 'metrics', enabled: true, createdAt: '2024-01-20T12:00:00Z' },
-  { id: '11', bridgeId: '5', topic: 'logs/+', targetTable: 'system_logs', enabled: true, createdAt: '2024-01-20T12:30:00Z' },
-  { id: '12', bridgeId: '6', topic: 'cache/updates', redisKey: 'mqtt:cache:updates', enabled: true, createdAt: '2024-01-20T13:00:00Z' },
-  { id: '13', bridgeId: '6', topic: 'session/+', redisKey: 'mqtt:session:{topic}', enabled: true, createdAt: '2024-01-20T13:30:00Z' },
-  { id: '14', bridgeId: '7', topic: 'realtime/data', enabled: true, createdAt: '2024-01-20T14:00:00Z' },
-  { id: '15', bridgeId: '7', topic: 'live/updates', enabled: true, createdAt: '2024-01-20T14:30:00Z' }
-];
-
-const mockStatuses: Record<string, BridgeStatus> = {
-  '1': {
-    id: '1',
-    status: 'connected',
-    messagesForwarded: 15420,
-    messagesFailed: 0,
-    lastConnectedAt: '2024-01-20T08:00:00Z'
-  },
-  '2': {
-    id: '2',
-    status: 'connected',
-    messagesForwarded: 8930,
-    messagesFailed: 5,
-    lastConnectedAt: '2024-01-20T09:00:00Z'
-  },
-  '3': {
-    id: '3',
-    status: 'connected',
-    messagesForwarded: 8920,
-    messagesFailed: 12,
-    lastConnectedAt: '2024-01-20T10:00:00Z'
-  },
-  '4': {
-    id: '4',
-    status: 'connected',
-    messagesForwarded: 5670,
-    messagesFailed: 0,
-    lastConnectedAt: '2024-01-20T11:00:00Z'
-  },
-  '5': {
-    id: '5',
-    status: 'connected',
-    messagesForwarded: 4560,
-    messagesFailed: 2,
-    lastConnectedAt: '2024-01-20T12:00:00Z'
-  },
-  '6': {
-    id: '6',
-    status: 'connected',
-    messagesForwarded: 23450,
-    messagesFailed: 3,
-    lastConnectedAt: '2024-01-20T13:00:00Z'
-  },
-  '7': {
-    id: '7',
-    status: 'connected',
-    messagesForwarded: 12340,
-    messagesFailed: 0,
-    lastConnectedAt: '2024-01-20T14:00:00Z'
-  }
+const DEFAULT_CONFIG: Record<BridgeType, Record<string, string>> = {
+  kafka: { bootstrapServers: 'localhost:9092', acks: '1', retries: '3', lingerMs: '5', autoOffsetReset: 'latest' },
+  rabbitmq: { host: 'localhost', port: '5672', virtualHost: '/', username: 'guest', password: '' },
+  rocketmq: { nameServer: 'localhost:9876', group: 'jmqtt-bridge' },
+  mqtt: { host: 'localhost', port: '1883', username: '', password: '', clientId: '', ssl: 'false' },
+  websocket: { url: 'ws://localhost:8080/mqtt', reconnect: 'true', reconnectInterval: '5000' },
+  postgresql: { host: 'localhost', port: '5432', database: 'mqtt_data', username: 'postgres', password: '', sslmode: 'disable', maxPoolSize: '8' },
+  mysql: { host: 'localhost', port: '3306', database: 'mqtt_data', username: 'root', password: '' },
+  redis: { host: 'localhost', port: '6379', password: '', database: '0' }
 };
+
+const EMPTY_RULE_FORM: BridgeRuleFormPayload = {
+  direction: 'SINK',
+  enabled: true,
+  topicFilter: '',
+  targetTopic: '',
+  sqlTemplate: '',
+  targetTopicExpr: '',
+  defaultTargetTopic: '',
+  qos: 0,
+  retain: false
+};
+
+interface DeleteConfirm {
+  kind: 'bridge' | 'rule';
+  id: string;
+  bridgeId?: string;
+  name: string;
+}
+
+function StatusBadge({ status }: { status: string }) {
+  const map: Record<string, { cls: string; text: string }> = {
+    RUNNING: { cls: 'bg-emerald-500/20 text-emerald-400', text: '已连接' },
+    CONNECTED: { cls: 'bg-emerald-500/20 text-emerald-400', text: '已连接' },
+    ERROR: { cls: 'bg-red-500/20 text-red-400', text: '错误' },
+    DISABLED: { cls: 'bg-slate-600 text-slate-400', text: '已禁用' },
+    STANDBY: { cls: 'bg-sky-500/20 text-sky-400', text: '待命' },
+    NO_OWNER: { cls: 'bg-amber-500/20 text-amber-400', text: '等待节点' },
+    UNSUPPORTED: { cls: 'bg-slate-600 text-slate-400', text: '待实现' },
+    STOPPED: { cls: 'bg-slate-600 text-slate-400', text: '未连接' }
+  };
+  const info = map[status] || map.STOPPED;
+  return (
+    <span className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-xs ${info.cls}`}>
+      {status === 'RUNNING' || status === 'CONNECTED'
+        ? <CheckCircle2 className="w-3 h-3" />
+        : status === 'ERROR' ? <AlertCircle className="w-3 h-3" /> : <Power className="w-3 h-3" />}
+      {info.text}
+    </span>
+  );
+}
 
 export default function DataBridge() {
-  const [bridges, setBridges] = useState<BridgeConfig[]>(mockBridges);
-  const [rules, setRules] = useState<BridgeRule[]>(mockRules);
-  const [statuses, setStatuses] = useState<Record<string, BridgeStatus>>(mockStatuses);
+  const [bridges, setBridges] = useState<BridgeConfig[]>([]);
+  const [capabilities, setCapabilities] = useState<BridgeCapabilities | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [isSuperuser, setIsSuperuser] = useState(false);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [expandedIds, setExpandedIds] = useState<string[]>([]);
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
   const [showAddModal, setShowAddModal] = useState(false);
-  const [showRuleModal, setShowRuleModal] = useState(false);
   const [editingBridge, setEditingBridge] = useState<BridgeConfig | null>(null);
-  const [selectedBridge, setSelectedBridge] = useState<BridgeConfig | null>(null);
-  const [expandedBridges, setExpandedBridges] = useState<string[]>(['1']);
-  const [newBridge, setNewBridge] = useState<Partial<BridgeConfig>>({
-    type: 'kafka',
-    enabled: true,
-    config: { ...defaultConfigs.kafka }
+  const [bridgeForm, setBridgeForm] = useState<BridgeFormPayload>({
+    name: '', type: 'kafka', enabled: true, config: { ...DEFAULT_CONFIG.kafka }
   });
-  const [newRule, setNewRule] = useState<{ topic: string; enabled: boolean; kafkaTopic?: string; targetTable?: string; targetMqttTopic?: string; rocketmqTopic?: string; redisKey?: string }>({ topic: '', enabled: true });
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [showRuleDeleteConfirm, setShowRuleDeleteConfirm] = useState(false);
-  const [bridgeToDelete, setBridgeToDelete] = useState<string | null>(null);
-  const [ruleToDelete, setRuleToDelete] = useState<string | null>(null);
+  const [showSecrets, setShowSecrets] = useState<Record<string, boolean>>({});
 
-  const toggleBridge = (id: string) => {
-    setBridges(prev => prev.map(b => b.id === id ? { ...b, enabled: !b.enabled } : b));
-  };
+  const [ruleModalBridge, setRuleModalBridge] = useState<BridgeConfig | null>(null);
+  const [editingRule, setEditingRule] = useState<BridgeRule | null>(null);
+  const [ruleForm, setRuleForm] = useState<BridgeRuleFormPayload>({ ...EMPTY_RULE_FORM });
+  const [previewPayload, setPreviewPayload] = useState('{"deviceId":"d001","tenantId":"t1"}');
+  const [previewResult, setPreviewResult] = useState<string | null>(null);
+  const [deleteConfirm, setDeleteConfirm] = useState<DeleteConfirm | null>(null);
 
-  const deleteBridge = (id: string) => {
-    setBridgeToDelete(id);
-    setShowDeleteConfirm(true);
-  };
-
-  const confirmDeleteBridge = () => {
-    if (bridgeToDelete) {
-      setBridges(prev => prev.filter(b => b.id !== bridgeToDelete));
-      setRules(prev => prev.filter(r => r.bridgeId !== bridgeToDelete));
-      setShowDeleteConfirm(false);
-      setBridgeToDelete(null);
+  const fetchBridges = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const list = await getBridges();
+      setBridges(list);
+      setError('');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '加载桥接器失败');
+    } finally {
+      if (!silent) setLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    getMe().then(me => setIsSuperuser(!!me.superuser)).catch(() => setIsSuperuser(false));
+    getBridgeCapabilities().then(setCapabilities).catch(() => setCapabilities(null));
+    fetchBridges();
+  }, [fetchBridges]);
+
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const timer = window.setInterval(() => fetchBridges(true), 10000);
+    return () => window.clearInterval(timer);
+  }, [autoRefresh, fetchBridges]);
+
+  const flash = (msg: string) => {
+    setNotice(msg);
+    window.setTimeout(() => setNotice(''), 3500);
   };
 
-  const addBridge = () => {
-    if (!newBridge.name || !newBridge.type) return;
-
-    const bridge: BridgeConfig = {
-      id: Math.random().toString(36).substr(2, 9),
-      name: newBridge.name,
-      type: newBridge.type as BridgeType,
-      enabled: newBridge.enabled || false,
-      config: newBridge.config || {},
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-
-    setBridges(prev => [...prev, bridge]);
-    setStatuses(prev => ({
-      ...prev,
-      [bridge.id]: {
-        id: bridge.id,
-        status: 'disconnected',
-        messagesForwarded: 0,
-        messagesFailed: 0
-      }
-    }));
-    setShowAddModal(false);
-    setNewBridge({ type: 'kafka', enabled: true, config: { ...defaultConfigs.kafka } });
+  const toggleExpand = (id: string) => {
+    setExpandedIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
   };
 
-  const updateBridge = () => {
-    if (!editingBridge) return;
-
-    setBridges(prev => prev.map(b => b.id === editingBridge.id ? { ...editingBridge, updatedAt: new Date().toISOString() } : b));
+  const openAdd = () => {
     setEditingBridge(null);
+    setBridgeForm({ name: '', type: 'kafka', enabled: true, config: { ...DEFAULT_CONFIG.kafka } });
+    setShowSecrets({});
+    setShowAddModal(true);
   };
 
-  const addRule = () => {
-    if (!selectedBridge || !newRule.topic) return;
-
-    const rule: BridgeRule = {
-      id: Math.random().toString(36).substr(2, 9),
-      bridgeId: selectedBridge.id,
-      topic: newRule.topic,
-      enabled: newRule.enabled,
-      createdAt: new Date().toISOString(),
-      kafkaTopic: newRule.kafkaTopic,
-      targetTable: newRule.targetTable,
-      targetMqttTopic: newRule.targetMqttTopic,
-      rocketmqTopic: newRule.rocketmqTopic,
-      redisKey: newRule.redisKey
-    };
-
-    setRules(prev => [...prev, rule]);
-    setNewRule({ topic: '', enabled: true });
-    setShowRuleModal(false);
+  const openEdit = (b: BridgeConfig) => {
+    setEditingBridge(b);
+    setBridgeForm({ name: b.name, type: b.type, enabled: b.enabled, config: { ...b.config } });
+    setShowSecrets({});
+    setShowAddModal(true);
   };
 
-  const deleteRule = (ruleId: string) => {
-    setRuleToDelete(ruleId);
-    setShowRuleDeleteConfirm(true);
+  const selectType = (type: BridgeType) => {
+    const cap = capabilities?.[type];
+    if (!cap?.implemented) return;
+    const existing = bridges.find(b => b.type === type);
+    const base = existing?.config || DEFAULT_CONFIG[type] || {};
+    setBridgeForm(prev => ({ ...prev, type, config: { ...base } }));
   };
 
-  const confirmDeleteRule = () => {
-    if (ruleToDelete) {
-      setRules(prev => prev.filter(r => r.id !== ruleToDelete));
-      setShowRuleDeleteConfirm(false);
-      setRuleToDelete(null);
+  const saveBridge = async () => {
+    if (!bridgeForm.name.trim()) return;
+    setSaving(true);
+    setError('');
+    try {
+      const payload: BridgeFormPayload = {
+        ...bridgeForm,
+        name: bridgeForm.name.trim(),
+        config: bridgeForm.config
+      };
+      if (editingBridge) {
+        await updateBridge(editingBridge.id, payload);
+        flash('桥接器已更新');
+      } else {
+        await createBridge(payload);
+        flash('桥接器已创建');
+      }
+      setShowAddModal(false);
+      await fetchBridges(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '保存桥接器失败');
+    } finally {
+      setSaving(false);
     }
   };
 
-  const toggleRule = (ruleId: string) => {
-    setRules(prev => prev.map(r => r.id === ruleId ? { ...r, enabled: !r.enabled } : r));
-  };
-
-  const toggleExpand = (bridgeId: string) => {
-    const bridgeIndex = bridges.findIndex(b => b.id === bridgeId);
-    const rowIndex = Math.floor(bridgeIndex / 2);
-    const bridgeIdsInRow = bridges.slice(rowIndex * 2, rowIndex * 2 + 2).map(b => b.id);
-    const isExpanding = !expandedBridges.includes(bridgeId);
-
-    if (isExpanding) {
-      setExpandedBridges(prev => [...new Set([...prev, ...bridgeIdsInRow])]);
-    } else {
-      setExpandedBridges(prev => prev.filter(id => !bridgeIdsInRow.includes(id)));
+  const handleToggleBridge = async (b: BridgeConfig) => {
+    try {
+      await setBridgeEnabled(b.id, !b.enabled);
+      await fetchBridges(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '切换状态失败');
     }
   };
 
-  const getBridgeRules = (bridgeId: string) => {
-    return rules.filter(r => r.bridgeId === bridgeId);
-  };
-
-  const getBridgeTypeInfo = (type: BridgeType) => {
-    return bridgeTypes.find(t => t.type === type) || bridgeTypes[0];
-  };
-
-  const getStatusBadge = (status: BridgeStatus) => {
-    if (status.status === 'connected') {
-      return <span className="inline-flex items-center gap-1.5 px-2 py-1 bg-emerald-500/20 text-emerald-400 rounded text-xs"><CheckCircle2 className="w-3 h-3" />已连接</span>;
-    } else if (status.status === 'error') {
-      return <span className="inline-flex items-center gap-1.5 px-2 py-1 bg-red-500/20 text-red-400 rounded text-xs"><AlertCircle className="w-3 h-3" />错误</span>;
+  const handleTest = async (id: string) => {
+    setTestingId(id);
+    setError('');
+    try {
+      const res = await testBridge(id);
+      flash(res.message);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '连接测试失败');
+    } finally {
+      setTestingId(null);
     }
-    return <span className="inline-flex items-center gap-1.5 px-2 py-1 bg-slate-600 text-slate-400 rounded text-xs"><PowerOff className="w-3 h-3" />未连接</span>;
   };
+
+  const allowedDirections = (type: BridgeType): BridgeDirection[] =>
+    capabilities?.[type]?.directions || (type === 'postgresql' || type === 'mysql' || type === 'redis'
+      ? ['SINK'] : ['SINK', 'SOURCE']);
+
+  const openAddRule = (b: BridgeConfig) => {
+    const dirs = allowedDirections(b.type);
+    setRuleModalBridge(b);
+    setEditingRule(null);
+    setRuleForm({ ...EMPTY_RULE_FORM, direction: dirs.includes('SINK') ? 'SINK' : dirs[0] });
+    setPreviewResult(null);
+  };
+
+  const openEditRule = (b: BridgeConfig, r: BridgeRule) => {
+    setRuleModalBridge(b);
+    setEditingRule(r);
+    setRuleForm({
+      direction: r.direction || 'SINK',
+      enabled: r.enabled,
+      topicFilter: r.topicFilter || '',
+      targetTopic: r.targetTopic || '',
+      sqlTemplate: r.sqlTemplate || '',
+      targetTopicExpr: r.targetTopicExpr || '',
+      defaultTargetTopic: r.defaultTargetTopic || '',
+      qos: r.qos ?? 0,
+      retain: !!r.retain
+    });
+    setPreviewResult(null);
+  };
+
+  const saveRule = async () => {
+    if (!ruleModalBridge || !ruleForm.topicFilter.trim()) return;
+    setSaving(true);
+    setError('');
+    try {
+      const payload: BridgeRuleFormPayload = {
+        direction: ruleForm.direction,
+        enabled: ruleForm.enabled,
+        topicFilter: ruleForm.topicFilter.trim(),
+        targetTopic: ruleForm.targetTopic?.trim() || undefined,
+        sqlTemplate: ruleForm.sqlTemplate?.trim() || undefined,
+        targetTopicExpr: ruleForm.targetTopicExpr?.trim() || undefined,
+        defaultTargetTopic: ruleForm.defaultTargetTopic?.trim() || undefined,
+        qos: ruleForm.qos,
+        retain: ruleForm.retain
+      };
+      if (editingRule) {
+        await updateBridgeRule(ruleModalBridge.id, editingRule.id, payload);
+        flash('规则已更新');
+      } else {
+        await createBridgeRule(ruleModalBridge.id, payload);
+        flash('规则已添加');
+      }
+      setRuleModalBridge(null);
+      setExpandedIds(prev => prev.includes(ruleModalBridge.id) ? prev : [...prev, ruleModalBridge.id]);
+      await fetchBridges(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '保存规则失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleRule = async (bridgeId: string, r: BridgeRule) => {
+    try {
+      await setBridgeRuleEnabled(bridgeId, r.id, !r.enabled);
+      await fetchBridges(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '切换规则失败');
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteConfirm) return;
+    setSaving(true);
+    setError('');
+    try {
+      if (deleteConfirm.kind === 'bridge') {
+        await deleteBridge(deleteConfirm.id);
+        flash('桥接器已删除');
+      } else if (deleteConfirm.bridgeId) {
+        await deleteBridgeRule(deleteConfirm.bridgeId, deleteConfirm.id);
+        flash('规则已删除');
+      }
+      setDeleteConfirm(null);
+      await fetchBridges(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '删除失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handlePreview = async () => {
+    if (!ruleForm.targetTopicExpr) return;
+    try {
+      const res = await previewBridgeTopic({
+        expr: ruleForm.targetTopicExpr,
+        sourceTopic: ruleForm.topicFilter || 'devices/d001/telemetry',
+        payload: previewPayload,
+        qos: ruleForm.qos || 0
+      });
+      setPreviewResult(res.ok ? res.resolved : null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '表达式解析失败');
+    }
+  };
+
+  const cap = capabilities?.[bridgeForm.type];
+  const configFields = cap?.configFields || [];
+  const isSource = ruleForm.direction === 'SOURCE';
+  const ruleDirections = ruleModalBridge ? allowedDirections(ruleModalBridge.type) : [];
 
   return (
     <div className="p-6">
@@ -474,167 +333,218 @@ export default function DataBridge() {
             <Link2 className="w-7 h-7 text-blue-400" />
             数据桥接
           </h1>
-          <p className="text-slate-400 mt-1">将 Broker 内部消息转发到目标服务</p>
+          <p className="text-slate-400 mt-1">Sink 将集群消息转发至目标服务 · Source 将外部消息同步到 Broker 集群</p>
         </div>
-        <button
-          onClick={() => setShowAddModal(true)}
-          className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
-        >
-          <Plus className="w-4 h-4" />
-          添加桥接器
-        </button>
+        <div className="flex items-center gap-3">
+          <label className="flex items-center gap-2 text-slate-400 text-sm cursor-pointer select-none">
+            <input type="checkbox" checked={autoRefresh} onChange={e => setAutoRefresh(e.target.checked)}
+              className="accent-blue-500 w-4 h-4" />
+            自动刷新
+          </label>
+          <button onClick={() => fetchBridges()}
+            className="flex items-center gap-2 px-3 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg transition-colors"
+            title="刷新">
+            <RefreshCw className="w-4 h-4" />
+          </button>
+          {isSuperuser && (
+            <button onClick={openAdd}
+              className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors">
+              <Plus className="w-4 h-4" />
+              添加桥接器
+            </button>
+          )}
+        </div>
       </div>
+
+      {!isSuperuser && (
+        <div className="mb-4 px-4 py-3 bg-slate-800/60 border border-slate-700 rounded-lg text-slate-400 text-sm flex items-center gap-2">
+          <Info className="w-4 h-4" /> 当前账户不是超级用户，仅可查看桥接器与规则。
+        </div>
+      )}
+      {error && (
+        <div className="mb-4 px-4 py-3 bg-red-500/15 border border-red-500/30 rounded-lg text-red-300 text-sm flex items-center gap-2">
+          <AlertCircle className="w-4 h-4" /> {error}
+        </div>
+      )}
+      {notice && (
+        <div className="mb-4 px-4 py-3 bg-emerald-500/15 border border-emerald-500/30 rounded-lg text-emerald-300 text-sm">
+          {notice}
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-4">
         {bridges.map((bridge) => {
-          const typeInfo = getBridgeTypeInfo(bridge.type);
-          const status = statuses[bridge.id];
-          const bridgeRules = getBridgeRules(bridge.id);
-          const isExpanded = expandedBridges.includes(bridge.id);
-
+          const meta = TYPE_META[bridge.type] || TYPE_META.kafka;
+          const isExpanded = expandedIds.includes(bridge.id);
+          const rules = bridge.rules || [];
           return (
-            <motion.div
-              key={bridge.id}
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="bg-slate-800/50 border border-slate-700/50 rounded-xl overflow-hidden"
-            >
+            <motion.div key={bridge.id} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }}
+              className="bg-slate-800/50 border border-slate-700/50 rounded-xl overflow-hidden">
               <div className="p-6">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-4">
-                    <div className="p-3 bg-blue-500/20 rounded-lg">
-                      <typeInfo.icon className="w-6 h-6 text-blue-400" />
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-4 min-w-0">
+                    <div className="p-3 bg-blue-500/20 rounded-lg shrink-0">
+                      <meta.icon className="w-6 h-6 text-blue-400" />
                     </div>
-                    <div>
-                      <div className="flex items-center gap-3">
-                        <h3 className="text-lg font-semibold text-white">{bridge.name}</h3>
-                        <span className="px-2 py-0.5 bg-slate-700 text-slate-300 rounded text-xs">{typeInfo.label}</span>
-                        {status && getStatusBadge(status)}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-lg font-semibold text-white truncate">{bridge.name}</h3>
+                        <span className="px-2 py-0.5 bg-slate-700 text-slate-300 rounded text-xs">{meta.label}</span>
+                        {(['SINK', 'SOURCE'] as BridgeDirection[]).map(dir => {
+                          const count = rules.filter(r => r.direction === dir).length;
+                          if (count === 0) return null;
+                          return (
+                            <span key={dir} className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs ${
+                              dir === 'SINK' ? 'bg-cyan-500/20 text-cyan-300' : 'bg-violet-500/20 text-violet-300'
+                            }`}>
+                              {dir === 'SINK'
+                                ? <ArrowDownToLine className="w-3 h-3" /> : <ArrowUpFromLine className="w-3 h-3" />}
+                              {dir} ×{count}
+                            </span>
+                          );
+                        })}
+                        <StatusBadge status={bridge.status} />
                       </div>
-                      <p className="text-slate-400 text-sm mt-1">{typeInfo.description}</p>
+                      <p className="text-slate-400 text-sm mt-1">{meta.description}</p>
+                      {bridge.ownerBrokerId && (
+                        <p className="text-slate-500 text-xs mt-1">执行节点：<span className="font-mono">{bridge.ownerBrokerId}</span>（系统自动分配）</p>
+                      )}
                     </div>
                   </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => toggleBridge(bridge.id)}
-                      className={`p-2 rounded-lg transition-colors ${
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button onClick={() => handleToggleBridge(bridge)} disabled={!isSuperuser}
+                      className={`p-2 rounded-lg transition-colors disabled:opacity-30 ${
                         bridge.enabled ? 'text-emerald-400 hover:bg-emerald-500/20' : 'text-slate-500 hover:bg-slate-700'
-                      }`}
-                      title={bridge.enabled ? '禁用' : '启用'}
-                    >
+                      }`} title={bridge.enabled ? '禁用' : '启用'}>
                       <Power className="w-5 h-5" />
                     </button>
-                    <button
-                      onClick={() => setEditingBridge(bridge)}
-                      className="p-2 text-blue-400 hover:bg-blue-500/20 rounded-lg transition-colors"
-                      title="编辑"
-                    >
+                    <button onClick={() => handleTest(bridge.id)} disabled={!isSuperuser || testingId === bridge.id}
+                      className="p-2 text-sky-400 hover:bg-sky-500/20 rounded-lg transition-colors disabled:opacity-30"
+                      title="测试连接">
+                      <TestTube2 className="w-5 h-5" />
+                    </button>
+                    <button onClick={() => openEdit(bridge)} disabled={!isSuperuser}
+                      className="p-2 text-blue-400 hover:bg-blue-500/20 rounded-lg transition-colors disabled:opacity-30"
+                      title="编辑">
                       <Edit3 className="w-5 h-5" />
                     </button>
-                    <button
-                      onClick={() => deleteBridge(bridge.id)}
-                      className="p-2 text-red-400 hover:bg-red-500/20 rounded-lg transition-colors"
-                      title="删除"
-                    >
+                    <button onClick={() => setDeleteConfirm({ kind: 'bridge', id: bridge.id, name: bridge.name })}
+                      disabled={!isSuperuser}
+                      className="p-2 text-red-400 hover:bg-red-500/20 rounded-lg transition-colors disabled:opacity-30"
+                      title="删除">
                       <Trash2 className="w-5 h-5" />
                     </button>
-                    <button
-                      onClick={() => toggleExpand(bridge.id)}
-                      className="p-2 text-slate-400 hover:bg-slate-700 rounded-lg transition-colors"
-                    >
+                    <button onClick={() => toggleExpand(bridge.id)}
+                      className="p-2 text-slate-400 hover:bg-slate-700 rounded-lg transition-colors">
                       {isExpanded ? <ChevronDown className="w-5 h-5" /> : <ChevronRight className="w-5 h-5" />}
                     </button>
                   </div>
                 </div>
 
-                {status && status.status === 'connected' && (
-                  <div className="mt-4 grid grid-cols-3 gap-4">
-                    <div className="bg-slate-900/50 rounded-lg p-3">
-                      <p className="text-slate-400 text-xs">转发消息数</p>
-                      <p className="text-emerald-400 text-lg font-semibold">{status.messagesForwarded.toLocaleString()}</p>
-                    </div>
-                    <div className="bg-slate-900/50 rounded-lg p-3">
-                      <p className="text-slate-400 text-xs">失败消息数</p>
-                      <p className="text-red-400 text-lg font-semibold">{status.messagesFailed.toLocaleString()}</p>
-                    </div>
-                    <div className="bg-slate-900/50 rounded-lg p-3">
-                      <p className="text-slate-400 text-xs">规则数量</p>
-                      <p className="text-blue-400 text-lg font-semibold">{bridgeRules.length}</p>
-                    </div>
+                <div className="mt-4 grid grid-cols-4 gap-3">
+                  <div className="bg-slate-900/50 rounded-lg p-3">
+                    <p className="text-slate-400 text-xs">成功</p>
+                    <p className="text-emerald-400 text-lg font-semibold">{bridge.success.toLocaleString()}</p>
                   </div>
+                  <div className="bg-slate-900/50 rounded-lg p-3">
+                    <p className="text-slate-400 text-xs">失败</p>
+                    <p className="text-red-400 text-lg font-semibold">{bridge.failed.toLocaleString()}</p>
+                  </div>
+                  <div className="bg-slate-900/50 rounded-lg p-3">
+                    <p className="text-slate-400 text-xs">重试 / 丢弃</p>
+                    <p className="text-amber-400 text-lg font-semibold">
+                      {bridge.retried.toLocaleString()} / {bridge.dropped.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="bg-slate-900/50 rounded-lg p-3">
+                    <p className="text-slate-400 text-xs">规则数量</p>
+                    <p className="text-blue-400 text-lg font-semibold">{rules.length}</p>
+                  </div>
+                </div>
+
+                {bridge.lastError && (
+                  <p className="mt-3 text-xs text-red-300 bg-red-500/10 border border-red-500/20 rounded px-3 py-2 break-all">
+                    最近错误：{bridge.lastError}
+                  </p>
                 )}
 
                 <AnimatePresence>
                   {isExpanded && (
-                    <motion.div
-                      initial={{ opacity: 0, height: 0 }}
-                      animate={{ opacity: 1, height: 'auto' }}
+                    <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }}
                       exit={{ opacity: 0, height: 0 }}
-                      className="mt-4 pt-4 border-t border-slate-700/50"
-                    >
+                      className="mt-4 pt-4 border-t border-slate-700/50">
                       <div className="flex items-center justify-between mb-3">
                         <h4 className="text-white font-medium flex items-center gap-2">
                           <Activity className="w-4 h-4 text-blue-400" />
-                          转发规则
+                          桥接规则
                         </h4>
-                        <button
-                          onClick={() => { setSelectedBridge(bridge); setShowRuleModal(true); }}
-                          className="flex items-center gap-1 px-3 py-1.5 bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 rounded text-sm transition-colors"
-                        >
-                          <Plus className="w-3 h-3" />
-                          添加规则
-                        </button>
+                        {isSuperuser && (
+                          <button onClick={() => openAddRule(bridge)}
+                            className="flex items-center gap-1 px-3 py-1.5 bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 rounded text-sm transition-colors">
+                            <Plus className="w-3 h-3" /> 添加规则
+                          </button>
+                        )}
                       </div>
-
-                      {bridgeRules.length > 0 ? (
+                      {rules.length > 0 ? (
                         <div className="space-y-2">
-                          {bridgeRules.map((rule) => {
-                            const bridge = bridges.find(b => b.id === rule.bridgeId);
-                            let targetInfo = '';
-                            if (bridge?.type === 'kafka' && rule.kafkaTopic) targetInfo = `→ Kafka: ${rule.kafkaTopic}`;
-                            else if (bridge?.type === 'mysql' && rule.targetTable) targetInfo = `→ Table: ${rule.targetTable}`;
-                            else if (bridge?.type === 'postgresql' && rule.targetTable) targetInfo = `→ Table: ${rule.targetTable}`;
-                            else if (bridge?.type === 'mqtt' && rule.targetMqttTopic) targetInfo = `→ Topic: ${rule.targetMqttTopic}`;
-                            else if (bridge?.type === 'rocketmq' && rule.rocketmqTopic) targetInfo = `→ Topic: ${rule.rocketmqTopic}`;
-                            else if (bridge?.type === 'redis' && rule.redisKey) targetInfo = `→ Key: ${rule.redisKey}`;
-                            else if (bridge?.type === 'websocket') targetInfo = '→ WebSocket 实时推送';
-
-                            return (
-                              <div
-                                key={rule.id}
-                                className="flex items-center justify-between p-3 bg-slate-900/50 rounded-lg"
-                              >
-                                <div className="flex items-center gap-3">
-                                  <ArrowRight className="w-4 h-4 text-slate-500" />
-                                  <div>
-                                    <span className="text-slate-300 font-mono text-sm">{rule.topic}</span>
-                                    {targetInfo && <span className="text-blue-400 text-sm ml-2">{targetInfo}</span>}
+                          {rules.map(r => (
+                            <div key={r.id} className="flex items-center justify-between p-3 bg-slate-900/50 rounded-lg gap-2">
+                              <div className="flex items-center gap-3 min-w-0">
+                                <ArrowRight className="w-4 h-4 text-slate-500 shrink-0" />
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-sans ${
+                                      r.direction === 'SINK'
+                                        ? 'bg-cyan-500/20 text-cyan-300' : 'bg-violet-500/20 text-violet-300'
+                                    }`}>
+                                      {r.direction === 'SINK'
+                                        ? <ArrowDownToLine className="w-3 h-3" /> : <ArrowUpFromLine className="w-3 h-3" />}
+                                      {r.direction}
+                                    </span>
+                                    <span className="text-slate-300 font-mono text-sm">
+                                      {r.topicFilter}
+                                      <span className="text-blue-400 ml-2">
+                                        {r.direction === 'SINK'
+                                          ? `→ ${bridge.type === 'postgresql' ? 'Table:' : 'Topic:'} ${r.targetTopic || '-'}`
+                                          : `→ ${r.targetTopicExpr || r.defaultTargetTopic || '-'}`}
+                                      </span>
+                                    </span>
                                   </div>
-                                  <span className={`px-2 py-0.5 rounded text-xs ${rule.enabled ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-600 text-slate-400'}`}>
-                                    {rule.enabled ? '启用' : '禁用'}
-                                  </span>
+                                  {r.direction === 'SOURCE' && (
+                                    <p className="text-slate-500 text-xs mt-0.5">
+                                      QoS {r.qos} · {r.retain ? 'Retain' : '普通'} · 回退：{r.defaultTargetTopic || '无'}
+                                    </p>
+                                  )}
+                                  {bridge.type === 'postgresql' && r.sqlTemplate && (
+                                    <p className="text-slate-500 text-xs mt-0.5 truncate">自定义 SQL：{r.sqlTemplate}</p>
+                                  )}
                                 </div>
-                                <div className="flex items-center gap-2">
-                                  <button
-                                    onClick={() => toggleRule(rule.id)}
-                                    className={`p-1.5 rounded transition-colors ${rule.enabled ? 'text-emerald-400 hover:bg-emerald-500/20' : 'text-slate-500 hover:bg-slate-700'}`}
-                                  >
+                                <span className={`px-2 py-0.5 rounded text-xs shrink-0 ${
+                                  r.enabled ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-600 text-slate-400'
+                                }`}>{r.enabled ? '启用' : '禁用'}</span>
+                              </div>
+                              {isSuperuser && (
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button onClick={() => handleToggleRule(bridge.id, r)}
+                                    className={`p-1.5 rounded transition-colors ${r.enabled ? 'text-emerald-400 hover:bg-emerald-500/20' : 'text-slate-500 hover:bg-slate-700'}`}>
                                     <Power className="w-4 h-4" />
                                   </button>
-                                  <button
-                                    onClick={() => deleteRule(rule.id)}
-                                    className="p-1.5 text-red-400 hover:bg-red-500/20 rounded transition-colors"
-                                  >
+                                  <button onClick={() => openEditRule(bridge, r)}
+                                    className="p-1.5 text-blue-400 hover:bg-blue-500/20 rounded transition-colors">
+                                    <Edit3 className="w-4 h-4" />
+                                  </button>
+                                  <button onClick={() => setDeleteConfirm({
+                                    kind: 'rule', id: r.id, bridgeId: bridge.id, name: r.topicFilter
+                                  })} className="p-1.5 text-red-400 hover:bg-red-500/20 rounded transition-colors">
                                     <Trash2 className="w-4 h-4" />
                                   </button>
                                 </div>
-                              </div>
-                            );
-                          })}
+                              )}
+                            </div>
+                          ))}
                         </div>
                       ) : (
-                        <p className="text-slate-500 text-sm">暂无转发规则</p>
+                        <p className="text-slate-500 text-sm">暂无规则</p>
                       )}
                     </motion.div>
                   )}
@@ -644,121 +554,119 @@ export default function DataBridge() {
           );
         })}
 
-        {bridges.length === 0 && (
-          <div className="text-center py-12">
-            <Link2 className="w-12 h-12 mx-auto mb-3 text-slate-500" />
+        {!loading && bridges.length === 0 && (
+          <div className="col-span-2 text-center py-12">
+            <Layers className="w-12 h-12 mx-auto mb-3 text-slate-500" />
             <p className="text-slate-400">暂无桥接器</p>
-            <p className="text-slate-500 text-sm mt-1">点击上方按钮添加第一个桥接器</p>
+            <p className="text-slate-500 text-sm mt-1">当前已实现 Kafka（Sink/Source）与 PostgreSQL（Sink），点击上方按钮添加</p>
           </div>
         )}
       </div>
 
+      {/* 添加 / 编辑桥接器 */}
       <AnimatePresence>
         {showAddModal && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
-            onClick={() => setShowAddModal(false)}
-          >
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
+            onClick={() => setShowAddModal(false)}>
+            <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
               className="bg-slate-800 rounded-xl border border-slate-700 max-w-2xl w-full max-h-[90vh] overflow-y-auto"
-              onClick={(e) => e.stopPropagation()}
-            >
+              onClick={e => e.stopPropagation()}>
               <div className="p-6 border-b border-slate-700 flex items-center justify-between">
-                <h2 className="text-xl font-bold text-white">添加桥接器</h2>
-                <button onClick={() => setShowAddModal(false)} className="p-2 text-slate-400 hover:text-white hover:bg-slate-700 rounded-lg transition-colors">
+                <h2 className="text-xl font-bold text-white">{editingBridge ? '编辑桥接器' : '添加桥接器'}</h2>
+                <button onClick={() => setShowAddModal(false)} className="p-2 text-slate-400 hover:text-white hover:bg-slate-700 rounded-lg">
                   <X className="w-5 h-5" />
                 </button>
               </div>
-
               <div className="p-6 space-y-6">
                 <div>
                   <label className="text-slate-200 font-medium mb-2 block">桥接器名称</label>
-                  <input
-                    type="text"
-                    value={newBridge.name || ''}
-                    onChange={(e) => setNewBridge(prev => ({ ...prev, name: e.target.value }))}
+                  <input type="text" value={bridgeForm.name}
+                    onChange={e => setBridgeForm(prev => ({ ...prev, name: e.target.value }))}
                     className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                    placeholder="输入桥接器名称"
-                  />
+                    placeholder="输入桥接器名称" />
                 </div>
 
                 <div>
                   <label className="text-slate-200 font-medium mb-2 block">桥接器类型</label>
-                  <div className="grid grid-cols-3 gap-3">
-                    {bridgeTypes.map((type) => (
-                      <button
-                        key={type.type}
-                        onClick={() => setNewBridge(prev => ({ ...prev, type: type.type, config: { ...defaultConfigs[type.type] } }))}
-                        className={`p-4 rounded-lg border transition-colors ${
-                          newBridge.type === type.type
-                            ? 'border-blue-500 bg-blue-500/20'
-                            : 'border-slate-600 hover:border-slate-500'
-                        }`}
-                      >
-                        <type.icon className={`w-6 h-6 mx-auto mb-2 ${newBridge.type === type.type ? 'text-blue-400' : 'text-slate-400'}`} />
-                        <p className={`text-sm font-medium ${newBridge.type === type.type ? 'text-white' : 'text-slate-300'}`}>{type.label}</p>
-                      </button>
-                    ))}
+                  <div className="grid grid-cols-4 gap-3">
+                    {TYPE_ORDER.map(type => {
+                      const meta = TYPE_META[type];
+                      const implemented = capabilities?.[type]?.implemented ?? (type === 'kafka' || type === 'postgresql');
+                      const selected = bridgeForm.type === type;
+                      const dirs = capabilities?.[type]?.directions || [];
+                      return (
+                        <button key={type} onClick={() => selectType(type)} disabled={!implemented}
+                          className={`p-3 rounded-lg border transition-colors relative ${
+                            selected ? 'border-blue-500 bg-blue-500/20'
+                              : implemented ? 'border-slate-600 hover:border-slate-500' : 'border-slate-700 opacity-45 cursor-not-allowed'
+                          }`}>
+                          <meta.icon className={`w-5 h-5 mx-auto mb-1.5 ${selected ? 'text-blue-400' : 'text-slate-400'}`} />
+                          <p className={`text-sm font-medium ${selected ? 'text-white' : 'text-slate-300'}`}>{meta.label}</p>
+                          <p className="text-[10px] text-slate-500 mt-0.5">
+                            {implemented ? dirs.join(' / ') : '待实现'}
+                          </p>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
-                {newBridge.type && (
+                {configFields.length > 0 && (
                   <div>
                     <label className="text-slate-200 font-medium mb-2 block">连接配置</label>
-                    <div className="space-y-3">
-                      {Object.entries(defaultConfigs[newBridge.type as BridgeType]).map(([key, defaultValue]) => (
-                        <div key={key}>
-                          <label className="text-slate-400 text-sm mb-1 block">{key}</label>
-                          <input
-                            type={key.includes('password') ? 'password' : key.includes('port') || key.includes('database') || key.includes('retries') ? 'number' : 'text'}
-                            value={newBridge.config?.[key] || ''}
-                            onChange={(e) => setNewBridge(prev => ({
-                              ...prev,
-                              config: { ...prev.config, [key]: e.target.value }
-                            }))}
-                            className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                            placeholder={defaultValue}
-                          />
-                        </div>
-                      ))}
+                    <div className="grid grid-cols-2 gap-3">
+                      {configFields.map(field => {
+                        const isSecret = field.secret === 'true';
+                        const hidden = isSecret && !showSecrets[field.key];
+                        return (
+                          <div key={field.key}>
+                            <label className="text-slate-400 text-sm mb-1 block">{field.label}</label>
+                            <div className="relative">
+                              <input
+                                type={hidden ? 'password' : 'text'}
+                                value={bridgeForm.config?.[field.key] ?? ''}
+                                onChange={e => setBridgeForm(prev => ({
+                                  ...prev, config: { ...prev.config, [field.key]: e.target.value }
+                                }))}
+                                className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500 pr-10"
+                                placeholder={field.label}
+                              />
+                              {isSecret && (
+                                <button type="button"
+                                  onClick={() => setShowSecrets(prev => ({ ...prev, [field.key]: !prev[field.key] }))}
+                                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white"
+                                  title={hidden ? '显示' : '隐藏'}>
+                                  {hidden ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
 
                 <div className="flex items-center gap-3">
-                  <button
-                    onClick={() => setNewBridge(prev => ({ ...prev, enabled: !prev.enabled }))}
+                  <button type="button" onClick={() => setBridgeForm(prev => ({ ...prev, enabled: !prev.enabled }))}
                     className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                      newBridge.enabled ? 'bg-blue-500' : 'bg-slate-600'
-                    }`}
-                  >
+                      bridgeForm.enabled ? 'bg-blue-500' : 'bg-slate-600'
+                    }`}>
                     <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                      newBridge.enabled ? 'translate-x-6' : 'translate-x-1'
+                      bridgeForm.enabled ? 'translate-x-6' : 'translate-x-1'
                     }`} />
                   </button>
                   <span className="text-slate-200">立即启用</span>
                 </div>
               </div>
-
               <div className="p-6 border-t border-slate-700 flex gap-3">
-                <button
-                  onClick={() => setShowAddModal(false)}
-                  className="flex-1 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg transition-colors"
-                >
-                  取消
-                </button>
-                <button
-                  onClick={addBridge}
-                  disabled={!newBridge.name}
-                  className="flex-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-700 disabled:text-slate-500 text-white rounded-lg transition-colors"
-                >
-                  添加
+                <button onClick={() => setShowAddModal(false)}
+                  className="flex-1 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg transition-colors">取消</button>
+                <button onClick={saveBridge} disabled={saving || !bridgeForm.name.trim()}
+                  className="flex-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-700 disabled:text-slate-500 text-white rounded-lg transition-colors">
+                  {saving ? '保存中...' : '保存'}
                 </button>
               </div>
             </motion.div>
@@ -766,148 +674,170 @@ export default function DataBridge() {
         )}
       </AnimatePresence>
 
+      {/* 添加 / 编辑规则 */}
       <AnimatePresence>
-        {showRuleModal && selectedBridge && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
+        {ruleModalBridge && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
-            onClick={() => setShowRuleModal(false)}
-          >
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
+            onClick={() => setRuleModalBridge(null)}>
+            <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-slate-800 rounded-xl border border-slate-700 max-w-md w-full"
-              onClick={(e) => e.stopPropagation()}
-            >
+              className="bg-slate-800 rounded-xl border border-slate-700 max-w-lg w-full max-h-[90vh] overflow-y-auto"
+              onClick={e => e.stopPropagation()}>
               <div className="p-6 border-b border-slate-700 flex items-center justify-between">
-                <h2 className="text-xl font-bold text-white">添加转发规则</h2>
-                <button onClick={() => setShowRuleModal(false)} className="p-2 text-slate-400 hover:text-white hover:bg-slate-700 rounded-lg transition-colors">
+                <h2 className="text-xl font-bold text-white">
+                  {editingRule ? '编辑规则' : '添加规则'} · {ruleModalBridge.name}
+                </h2>
+                <button onClick={() => setRuleModalBridge(null)} className="p-2 text-slate-400 hover:text-white hover:bg-slate-700 rounded-lg">
                   <X className="w-5 h-5" />
                 </button>
               </div>
-
               <div className="p-6 space-y-4">
                 <div>
-                  <label className="text-slate-200 font-medium mb-2 block">目标桥接器</label>
-                  <p className="text-slate-300">{selectedBridge.name} ({bridgeTypes.find(t => t.type === selectedBridge.type)?.label})</p>
+                  <label className="text-slate-200 font-medium mb-2 block">规则方向</label>
+                  <div className="flex gap-3">
+                    {(['SINK', 'SOURCE'] as BridgeDirection[]).map(dir => {
+                      const allowed = ruleDirections.includes(dir);
+                      const selected = ruleForm.direction === dir;
+                      return (
+                        <button key={dir} type="button" disabled={!allowed}
+                          onClick={() => setRuleForm(prev => ({ ...prev, direction: dir }))}
+                          className={`flex-1 px-4 py-3 rounded-lg border text-left transition-colors ${
+                            selected ? 'border-blue-500 bg-blue-500/20 text-white'
+                              : allowed ? 'border-slate-600 text-slate-300 hover:border-slate-500'
+                                : 'border-slate-700 text-slate-600 opacity-50 cursor-not-allowed'
+                          }`}>
+                          <div className="flex items-center gap-2 font-medium">
+                            {dir === 'SINK' ? <ArrowDownToLine className="w-4 h-4" /> : <ArrowUpFromLine className="w-4 h-4" />}
+                            {dir}
+                          </div>
+                          <p className="text-xs text-slate-400 mt-1">
+                            {dir === 'SINK' ? '集群消息 → 目标服务' : '目标服务 → Broker 集群'}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {!ruleDirections.includes('SOURCE') && (
+                    <p className="text-slate-500 text-xs mt-1">当前桥接器类型仅支持 SINK 方向</p>
+                  )}
                 </div>
 
                 <div>
-                  <label className="text-slate-200 font-medium mb-2 block">MQTT Topic 匹配规则</label>
-                  <input
-                    type="text"
-                    value={newRule.topic}
-                    onChange={(e) => setNewRule(prev => ({ ...prev, topic: e.target.value }))}
+                  <label className="text-slate-200 font-medium mb-2 block">
+                    {isSource ? '来源 Topic / Queue（外部服务）' : 'MQTT Topic 过滤规则'}
+                  </label>
+                  <input type="text" value={ruleForm.topicFilter || ''}
+                    onChange={e => setRuleForm(prev => ({ ...prev, topicFilter: e.target.value }))}
                     className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                    placeholder="例如: sensors/+/data"
-                  />
-                  <p className="text-slate-500 text-sm mt-1">支持通配符: + 匹配单层级, # 匹配多层级</p>
+                    placeholder={isSource ? '例如: device-events' : '例如: sensors/+/data'} />
+                  {!isSource && <p className="text-slate-500 text-sm mt-1">支持通配符：+ 匹配单层级，# 匹配多层级</p>}
                 </div>
 
-                {selectedBridge.type === 'kafka' && (
-                  <div>
-                    <label className="text-slate-200 font-medium mb-2 block">Kafka Topic</label>
-                    <input
-                      type="text"
-                      value={newRule.kafkaTopic || ''}
-                      onChange={(e) => setNewRule(prev => ({ ...prev, kafkaTopic: e.target.value }))}
-                      className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                      placeholder="例如: mqtt-sensors-data"
-                    />
-                  </div>
+                {!isSource && (
+                  <>
+                    <div>
+                      <label className="text-slate-200 font-medium mb-2 block">
+                        {ruleModalBridge.type === 'postgresql' ? '目标数据表' : '目标 Kafka Topic'}
+                      </label>
+                      <input type="text" value={ruleForm.targetTopic || ''}
+                        onChange={e => setRuleForm(prev => ({ ...prev, targetTopic: e.target.value }))}
+                        className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
+                        placeholder={ruleModalBridge.type === 'postgresql' ? '例如: sensor_data' : '例如: mqtt-sensors-data'} />
+                    </div>
+                    {ruleModalBridge.type === 'postgresql' && (
+                      <div>
+                        <label className="text-slate-200 font-medium mb-2 block">自定义 SQL 模板（可选）</label>
+                        <textarea rows={3} value={ruleForm.sqlTemplate || ''}
+                          onChange={e => setRuleForm(prev => ({ ...prev, sqlTemplate: e.target.value }))}
+                          className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500 font-mono text-xs"
+                          placeholder="默认 INSERT INTO 表名 (topic, client_id, qos, retain, payload, created_at) VALUES (?,?,?,?,?,?)" />
+                        <p className="text-slate-500 text-xs mt-1">可用占位符：${'{topic}'} ${'{clientId}'} ${'{qos}'} ${'{retain}'} ${'{payload}'} ${'{timestamp}'}</p>
+                      </div>
+                    )}
+                  </>
                 )}
 
-                {(selectedBridge.type === 'mysql' || selectedBridge.type === 'postgresql') && (
-                  <div>
-                    <label className="text-slate-200 font-medium mb-2 block">目标数据表</label>
-                    <input
-                      type="text"
-                      value={newRule.targetTable || ''}
-                      onChange={(e) => setNewRule(prev => ({ ...prev, targetTable: e.target.value }))}
-                      className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                      placeholder="例如: sensor_data"
-                    />
-                  </div>
-                )}
-
-                {selectedBridge.type === 'mqtt' && (
-                  <div>
-                    <label className="text-slate-200 font-medium mb-2 block">目标 MQTT Topic</label>
-                    <input
-                      type="text"
-                      value={newRule.targetMqttTopic || ''}
-                      onChange={(e) => setNewRule(prev => ({ ...prev, targetMqttTopic: e.target.value }))}
-                      className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                      placeholder="例如: forwarded/sensors/data"
-                    />
-                  </div>
-                )}
-
-                {selectedBridge.type === 'rocketmq' && (
-                  <div>
-                    <label className="text-slate-200 font-medium mb-2 block">RocketMQ Topic</label>
-                    <input
-                      type="text"
-                      value={newRule.rocketmqTopic || ''}
-                      onChange={(e) => setNewRule(prev => ({ ...prev, rocketmqTopic: e.target.value }))}
-                      className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                      placeholder="例如: mqtt-messages"
-                    />
-                  </div>
-                )}
-
-                {selectedBridge.type === 'redis' && (
-                  <div>
-                    <label className="text-slate-200 font-medium mb-2 block">Redis Key</label>
-                    <input
-                      type="text"
-                      value={newRule.redisKey || ''}
-                      onChange={(e) => setNewRule(prev => ({ ...prev, redisKey: e.target.value }))}
-                      className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                      placeholder="例如: mqtt:sensors:data"
-                    />
-                  </div>
-                )}
-
-                {selectedBridge.type === 'websocket' && (
-                  <div className="bg-blue-500/10 border border-blue-500/30 rounded-lg p-4">
-                    <p className="text-blue-300 text-sm">
-                      WebSocket 桥接器会将匹配的 MQTT 消息实时推送到 WebSocket 连接。消息将以 JSON 格式发送，包含 topic、payload、timestamp 等字段。
-                    </p>
-                  </div>
+                {isSource && (
+                  <>
+                    <div>
+                      <label className="text-slate-200 font-medium mb-2 block">目标 Topic 表达式</label>
+                      <input type="text" value={ruleForm.targetTopicExpr || ''}
+                        onChange={e => { setRuleForm(prev => ({ ...prev, targetTopicExpr: e.target.value })); setPreviewResult(null); }}
+                        className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500 font-mono text-sm"
+                        placeholder="devices/${payload.deviceId}/telemetry" />
+                      <p className="text-slate-500 text-xs mt-1">
+                        支持 ${'{topic}'} ${'{clientId}'} ${'{qos}'} ${'{timestamp}'} ${'{payload.xxx}'}，以及 | default(&apos;x&apos;)、| date(&apos;yyyy/MM/dd&apos;)
+                      </p>
+                    </div>
+                    <div>
+                      <label className="text-slate-200 font-medium mb-2 block">默认回退 Topic</label>
+                      <input type="text" value={ruleForm.defaultTargetTopic || ''}
+                        onChange={e => setRuleForm(prev => ({ ...prev, defaultTargetTopic: e.target.value }))}
+                        className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
+                        placeholder="表达式解析失败时使用" />
+                    </div>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <label className="text-slate-200 font-medium mb-2 block">注入 QoS</label>
+                        <select value={ruleForm.qos ?? 0}
+                          onChange={e => setRuleForm(prev => ({ ...prev, qos: Number(e.target.value) }))}
+                          className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500">
+                          <option value={0}>QoS 0</option>
+                          <option value={1}>QoS 1</option>
+                          <option value={2}>QoS 2</option>
+                        </select>
+                      </div>
+                      <div className="flex items-end gap-3 pb-2">
+                        <button type="button" onClick={() => setRuleForm(prev => ({ ...prev, retain: !prev.retain }))}
+                          className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+                            ruleForm.retain ? 'bg-blue-500' : 'bg-slate-600'
+                          }`}>
+                          <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                            ruleForm.retain ? 'translate-x-6' : 'translate-x-1'
+                          }`} />
+                        </button>
+                        <span className="text-slate-200 text-sm">作为 Retain 消息</span>
+                      </div>
+                    </div>
+                    <div className="bg-slate-900/50 rounded-lg p-3 space-y-2">
+                      <p className="text-slate-400 text-xs">表达式结果预览</p>
+                      <input type="text" value={previewPayload}
+                        onChange={e => setPreviewPayload(e.target.value)}
+                        className="w-full px-3 py-1.5 bg-slate-700 border border-slate-600 rounded text-white text-xs font-mono" />
+                      <div className="flex items-center gap-2">
+                        <button type="button" onClick={handlePreview}
+                          className="px-3 py-1.5 bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 rounded text-xs">
+                          解析预览
+                        </button>
+                        {previewResult !== null && (
+                          <span className={`text-xs font-mono ${previewResult ? 'text-emerald-400' : 'text-red-400'}`}>
+                            {previewResult || '解析失败，将回退默认 Topic'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </>
                 )}
 
                 <div className="flex items-center gap-3">
-                  <button
-                    onClick={() => setNewRule(prev => ({ ...prev, enabled: !prev.enabled }))}
+                  <button type="button" onClick={() => setRuleForm(prev => ({ ...prev, enabled: !prev.enabled }))}
                     className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                      newRule.enabled ? 'bg-blue-500' : 'bg-slate-600'
-                    }`}
-                  >
+                      ruleForm.enabled ? 'bg-blue-500' : 'bg-slate-600'
+                    }`}>
                     <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                      newRule.enabled ? 'translate-x-6' : 'translate-x-1'
+                      ruleForm.enabled ? 'translate-x-6' : 'translate-x-1'
                     }`} />
                   </button>
                   <span className="text-slate-200">立即启用</span>
                 </div>
               </div>
-
               <div className="p-6 border-t border-slate-700 flex gap-3">
-                <button
-                  onClick={() => setShowRuleModal(false)}
-                  className="flex-1 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg transition-colors"
-                >
-                  取消
-                </button>
-                <button
-                  onClick={addRule}
-                  disabled={!newRule.topic}
-                  className="flex-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-700 disabled:text-slate-500 text-white rounded-lg transition-colors"
-                >
-                  添加
+                <button onClick={() => setRuleModalBridge(null)}
+                  className="flex-1 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg">取消</button>
+                <button onClick={saveRule} disabled={saving || !ruleForm.topicFilter?.trim()}
+                  className="flex-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-700 disabled:text-slate-500 text-white rounded-lg">
+                  {saving ? '保存中...' : '保存'}
                 </button>
               </div>
             </motion.div>
@@ -915,148 +845,26 @@ export default function DataBridge() {
         )}
       </AnimatePresence>
 
+      {/* 删除确认 */}
       <AnimatePresence>
-        {editingBridge && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
-            onClick={() => setEditingBridge(null)}
-          >
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-slate-800 rounded-xl border border-slate-700 max-w-2xl w-full max-h-[90vh] overflow-y-auto"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="p-6 border-b border-slate-700 flex items-center justify-between">
-                <h2 className="text-xl font-bold text-white">编辑桥接器</h2>
-                <button onClick={() => setEditingBridge(null)} className="p-2 text-slate-400 hover:text-white hover:bg-slate-700 rounded-lg transition-colors">
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              <div className="p-6 space-y-6">
-                <div>
-                  <label className="text-slate-200 font-medium mb-2 block">桥接器名称</label>
-                  <input
-                    type="text"
-                    value={editingBridge.name}
-                    onChange={(e) => setEditingBridge(prev => prev ? { ...prev, name: e.target.value } : null)}
-                    className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-slate-200 font-medium mb-2 block">连接配置</label>
-                  <div className="space-y-3">
-                    {Object.entries(editingBridge.config).map(([key, value]) => (
-                      <div key={key}>
-                        <label className="text-slate-400 text-sm mb-1 block">{key}</label>
-                        <input
-                          type={key.includes('password') ? 'password' : 'text'}
-                          value={value}
-                          onChange={(e) => setEditingBridge(prev => prev ? {
-                            ...prev,
-                            config: { ...prev.config, [key]: e.target.value }
-                          } : null)}
-                          className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="p-6 border-t border-slate-700 flex gap-3">
-                <button
-                  onClick={() => setEditingBridge(null)}
-                  className="flex-1 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg transition-colors"
-                >
-                  取消
-                </button>
-                <button
-                  onClick={updateBridge}
-                  className="flex-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
-                >
-                  保存
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      <AnimatePresence>
-        {showDeleteConfirm && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
-          >
-            <motion.div
-              initial={{ scale: 0.95 }}
-              animate={{ scale: 1 }}
-              exit={{ scale: 0.95 }}
-              className="bg-slate-800 rounded-xl border border-slate-700 w-full max-w-md p-6"
-            >
+        {deleteConfirm && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+            <motion.div initial={{ scale: 0.95 }} animate={{ scale: 1 }} exit={{ scale: 0.95 }}
+              className="bg-slate-800 rounded-xl border border-slate-700 w-full max-w-md p-6">
               <div className="flex items-center gap-3 mb-4">
                 <AlertCircle className="w-6 h-6 text-red-400" />
                 <h3 className="text-lg font-semibold text-white">确认删除</h3>
               </div>
-              <p className="text-slate-300 mb-6">确定要删除此桥接器吗？此操作不可恢复。</p>
+              <p className="text-slate-300 mb-6 break-all">
+                确定要删除{deleteConfirm.kind === 'bridge' ? '桥接器' : '规则'}{' '}
+                <span className="text-white font-mono">{deleteConfirm.name}</span> 吗？此操作不可恢复。
+              </p>
               <div className="flex justify-end gap-3">
-                <button
-                  onClick={() => { setShowDeleteConfirm(false); setBridgeToDelete(null); }}
-                  className="px-4 py-2 text-slate-300 hover:text-white transition-colors"
-                >
-                  取消
-                </button>
-                <button
-                  onClick={confirmDeleteBridge}
-                  className="px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-lg transition-colors"
-                >
-                  删除
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      <AnimatePresence>
-        {showRuleDeleteConfirm && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
-          >
-            <motion.div
-              initial={{ scale: 0.95 }}
-              animate={{ scale: 1 }}
-              exit={{ scale: 0.95 }}
-              className="bg-slate-800 rounded-xl border border-slate-700 w-full max-w-md p-6"
-            >
-              <div className="flex items-center gap-3 mb-4">
-                <AlertCircle className="w-6 h-6 text-red-400" />
-                <h3 className="text-lg font-semibold text-white">确认删除</h3>
-              </div>
-              <p className="text-slate-300 mb-6">确定要删除此转发规则吗？此操作不可恢复。</p>
-              <div className="flex justify-end gap-3">
-                <button
-                  onClick={() => { setShowRuleDeleteConfirm(false); setRuleToDelete(null); }}
-                  className="px-4 py-2 text-slate-300 hover:text-white transition-colors"
-                >
-                  取消
-                </button>
-                <button
-                  onClick={confirmDeleteRule}
-                  className="px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-lg transition-colors"
-                >
+                <button onClick={() => setDeleteConfirm(null)}
+                  className="px-4 py-2 text-slate-300 hover:text-white transition-colors">取消</button>
+                <button onClick={confirmDelete} disabled={saving}
+                  className="px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-lg transition-colors">
                   删除
                 </button>
               </div>

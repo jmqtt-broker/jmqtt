@@ -1,19 +1,51 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Wifi, ChevronDown, User, Settings, LogOut, Shield } from 'lucide-react';
+import { ChevronDown, User, Settings, LogOut, Shield } from 'lucide-react';
+import { getBrokerConfig, type UserInfo } from '../api';
 
 interface HeaderProps {
   selectedVersion: string;
   onVersionChange: (version: string) => void;
   brokerName: string;
+  userInfo: UserInfo | null;
   onLogout: () => void;
 }
 
-export default function Header({ selectedVersion, onVersionChange, brokerName, onLogout }: HeaderProps) {
+export default function Header({ userInfo, onLogout }: HeaderProps) {
   const [isUserOpen, setIsUserOpen] = useState(false);
-  const [isOnline] = useState(true);
-  const username = localStorage.getItem('jmqtt_username') || 'admin';
-  const nodeRole = 'Keeper';
+  const [nodeRole, setNodeRole] = useState<string>('');
+  const userMenuRef = useRef<HTMLDivElement>(null);
+  const navigate = useNavigate();
+  const username = userInfo?.username || localStorage.getItem('jmqtt_username') || 'admin';
+  const userRole = userInfo ? (userInfo.superuser ? '超级用户' : '普通用户') : '';
+  const roleLabel = nodeRole ? nodeRole.charAt(0).toUpperCase() + nodeRole.slice(1) : '-';
+  const roleBadgeColor = nodeRole === 'keeper'
+    ? 'bg-violet-500/20 text-violet-400 border-violet-500/30'
+    : 'bg-blue-500/20 text-blue-400 border-blue-500/30';
+
+  useEffect(() => {
+    let active = true;
+    getBrokerConfig()
+      .then(cfg => {
+        if (active) setNodeRole(cfg.clusterConfig?.role || '');
+      })
+      .catch(() => {
+        if (active) setNodeRole('');
+      });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!isUserOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(event.target as Node)) {
+        setIsUserOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [isUserOpen]);
 
   return (
     <header className="h-16 bg-slate-900 border-b border-slate-800 flex items-center justify-between px-6">
@@ -23,19 +55,19 @@ export default function Header({ selectedVersion, onVersionChange, brokerName, o
         </div>
         <div className="flex items-center gap-2">
           <span className="text-white font-bold text-lg tracking-tight">JMQ</span>
-          <span className="px-2 py-0.5 bg-violet-500/20 text-violet-400 text-xs rounded-full font-medium border border-violet-500/30">
-            {nodeRole}
+          <span title="当前节点角色" className={`px-2 py-0.5 text-xs rounded-full font-medium border ${roleBadgeColor}`}>
+            {roleLabel}
           </span>
         </div>
       </div>
 
       <div className="flex items-center gap-6">
         <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-800 rounded-lg">
-          <div className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-400 animate-pulse' : 'bg-red-400'}`} />
-          <span className="text-sm text-slate-300">{isOnline ? '在线' : '离线'}</span>
+          <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+          <span className="text-sm text-slate-300">在线</span>
         </div>
 
-        <div className="relative">
+        <div className="relative" ref={userMenuRef}>
           <button
             onClick={() => setIsUserOpen(!isUserOpen)}
             className="flex items-center gap-3 hover:bg-slate-800 rounded-lg p-2 transition-colors"
@@ -56,9 +88,15 @@ export default function Header({ selectedVersion, onVersionChange, brokerName, o
               >
                 <div className="px-4 py-2 border-b border-slate-700">
                   <p className="text-sm text-white font-medium">{username}</p>
-                  <p className="text-xs text-slate-400">管理员</p>
+                  <p className="text-xs text-slate-400">{userRole || '-'}</p>
                 </div>
-                <button className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-slate-300 hover:bg-slate-700 transition-colors">
+                <button
+                  onClick={() => {
+                    setIsUserOpen(false);
+                    navigate('/settings/mqtt');
+                  }}
+                  className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-slate-300 hover:bg-slate-700 transition-colors"
+                >
                   <Settings className="w-4 h-4" />
                   <span>设置</span>
                 </button>

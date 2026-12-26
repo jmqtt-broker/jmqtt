@@ -4,6 +4,8 @@ import com.jmqtt.core.JmqttBroker;
 import com.jmqtt.core.config.JmqttConfig;
 import com.jmqtt.core.exception.BrokerException;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
+import com.jmqtt.core.mqtt.bridge.BrokerEventRegistry;
+import com.jmqtt.core.mqtt.bridge.BrokerPublishApi;
 import com.jmqtt.core.mqtt.control.BaseCtrl;
 import com.jmqtt.core.mqtt.control.dispatcher.MessageDispatcher;
 import com.jmqtt.core.mqtt.helper.Reason;
@@ -24,6 +26,23 @@ public class JmqttContext {
     private static String currentNodeName;
 
     private static final Map<MqttMessageType, BaseCtrl> ctrlTable = new HashMap<>();
+
+    private static BrokerEventRegistry eventRegistry;
+
+    private static BrokerPublishApi publishApi;
+
+    public static void setBridgeApis(BrokerEventRegistry eventRegistry, BrokerPublishApi publishApi) {
+        JmqttContext.eventRegistry = eventRegistry;
+        JmqttContext.publishApi = publishApi;
+    }
+
+    public static BrokerEventRegistry getEventRegistry() {
+        return eventRegistry;
+    }
+
+    public static BrokerPublishApi getPublishApi() {
+        return publishApi;
+    }
 
     public static void setBroker(JmqttBroker broker) {
         if (JmqttContext.broker == null) {

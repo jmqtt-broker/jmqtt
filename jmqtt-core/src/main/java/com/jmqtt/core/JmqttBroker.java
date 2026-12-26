@@ -7,6 +7,10 @@ import com.jmqtt.core.common.Banner;
 import com.jmqtt.core.config.ConfigSync;
 import com.jmqtt.core.config.JmqttConfig;
 import com.jmqtt.core.mqtt.JmqttContext;
+import com.jmqtt.core.mqtt.bridge.BrokerEventRegistry;
+import com.jmqtt.core.mqtt.bridge.BrokerPublishApi;
+import com.jmqtt.core.mqtt.bridge.DefaultBrokerEventRegistry;
+import com.jmqtt.core.mqtt.bridge.DefaultBrokerPublishApi;
 import com.jmqtt.core.mqtt.auth.DefaultJmqttAuth;
 import com.jmqtt.core.mqtt.auth.JmqttAuth;
 import com.jmqtt.core.mqtt.control.*;
@@ -49,6 +53,10 @@ public class JmqttBroker {
 
     private final MessageStore messageStore;
 
+    private final BrokerEventRegistry eventRegistry;
+
+    private final BrokerPublishApi publishApi;
+
     public JmqttBroker(JmqttConfig config) throws Exception {
         if (config == null) {
             config = loadConfig(null);
@@ -65,10 +73,14 @@ public class JmqttBroker {
         this.messageDispatcher = new MessageDispatcher(this.sessionStore, this.messageStore, this.subscriptionMatcher);
         this.channelEventListener = new DefaultChannelEventListener(this.sessionStore, this.messageStore, this.messageDispatcher);
         this.nettyServer = new NettyServer(jmqttConfig.getNetty(), this.channelEventListener);
+        // 桥接扩展点：core 只暴露纯 Java 接口，由 starter 主动注册监听器
+        this.eventRegistry = new DefaultBrokerEventRegistry();
+        this.publishApi = new DefaultBrokerPublishApi(this.eventRegistry);
         // 注册mqtt控制指令报文处理器
         registerCtrl();
         // 上下文工具
         JmqttContext.setBroker(this);
+        JmqttContext.setBridgeApis(this.eventRegistry, this.publishApi);
     }
 
     public static JmqttConfig loadConfig(String configPath) throws Exception {

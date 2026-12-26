@@ -1,5 +1,5 @@
 import SparkMD5 from 'spark-md5';
-import type { MQTTUser, ClientSession, ClientSessionDetail, RetainedMessage, OfflineMessage, DelayedMessage, SubscriptionVO, TopicNode } from '../types/mqtt';
+import type { MQTTUser, ClientSession, ClientSessionDetail, RetainedMessage, OfflineMessage, DelayedMessage, SubscriptionVO, TopicNode, BridgeCapabilities, BridgeConfig, BridgeFormPayload, BridgeRule, BridgeRuleFormPayload } from '../types/mqtt';
 
 const API_BASE = '/jmqtt-api';
 
@@ -864,4 +864,74 @@ export function getMetricsSubscriptions(params: MetricsSubscriptionsParams = {})
 
 export function resetMetrics(scope: 'cluster' | 'local' = 'cluster'): Promise<{ success: boolean; scope: string }> {
   return request<{ success: boolean; scope: string }>('/metrics/reset?scope=' + scope, { method: 'POST' });
+}
+
+// ---------------- 数据桥接 ----------------
+
+export function getBridgeCapabilities(): Promise<BridgeCapabilities> {
+  return request<BridgeCapabilities>('/bridges/capabilities');
+}
+
+export function getBridges(): Promise<BridgeConfig[]> {
+  return request<BridgeConfig[]>('/bridges');
+}
+
+export function createBridge(payload: BridgeFormPayload): Promise<BridgeConfig> {
+  return request<BridgeConfig>('/bridges', { method: 'POST', body: JSON.stringify(payload) });
+}
+
+export function updateBridge(id: string, payload: BridgeFormPayload): Promise<BridgeConfig> {
+  return request<BridgeConfig>('/bridges/' + encodeURIComponent(id), {
+    method: 'PUT', body: JSON.stringify(payload)
+  });
+}
+
+export function setBridgeEnabled(id: string, enabled: boolean): Promise<BridgeConfig> {
+  return request<BridgeConfig>('/bridges/' + encodeURIComponent(id) + '/enabled', {
+    method: 'PATCH', body: JSON.stringify({ enabled })
+  });
+}
+
+export function deleteBridge(id: string): Promise<void> {
+  return request<void>('/bridges/' + encodeURIComponent(id), { method: 'DELETE' });
+}
+
+export function testBridge(id: string): Promise<{ success: boolean; message: string }> {
+  return request<{ success: boolean; message: string }>('/bridges/' + encodeURIComponent(id) + '/test', {
+    method: 'POST'
+  });
+}
+
+export function getBridgeRules(id: string): Promise<BridgeRule[]> {
+  return request<BridgeRule[]>('/bridges/' + encodeURIComponent(id) + '/rules');
+}
+
+export function createBridgeRule(id: string, payload: BridgeRuleFormPayload): Promise<BridgeRule> {
+  return request<BridgeRule>('/bridges/' + encodeURIComponent(id) + '/rules', {
+    method: 'POST', body: JSON.stringify(payload)
+  });
+}
+
+export function updateBridgeRule(id: string, ruleId: string, payload: BridgeRuleFormPayload): Promise<BridgeRule> {
+  return request<BridgeRule>('/bridges/' + encodeURIComponent(id) + '/rules/' + encodeURIComponent(ruleId), {
+    method: 'PUT', body: JSON.stringify(payload)
+  });
+}
+
+export function setBridgeRuleEnabled(id: string, ruleId: string, enabled: boolean): Promise<BridgeRule> {
+  return request<BridgeRule>('/bridges/' + encodeURIComponent(id) + '/rules/' + encodeURIComponent(ruleId) + '/enabled', {
+    method: 'PATCH', body: JSON.stringify({ enabled })
+  });
+}
+
+export function deleteBridgeRule(id: string, ruleId: string): Promise<void> {
+  return request<void>('/bridges/' + encodeURIComponent(id) + '/rules/' + encodeURIComponent(ruleId), {
+    method: 'DELETE'
+  });
+}
+
+export function previewBridgeTopic(body: { expr: string; sourceTopic: string; payload: string; qos: number }): Promise<{ ok: boolean; resolved: string }> {
+  return request<{ ok: boolean; resolved: string }>('/bridges/topic-preview', {
+    method: 'POST', body: JSON.stringify(body)
+  });
 }

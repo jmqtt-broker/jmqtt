@@ -21,4 +21,7 @@ public class MessageHeader {
      */
     public static final String MATCHED_SUBSCRIPTIONS = "matchedSubscriptions";
 
+    /** 消息来源桥接器 ID（null 表示来自 MQTT 客户端；非 null 用于 Sink 防环过滤） */
+    public static final String BRIDGE_ORIGIN = "bridgeOrigin";
+
 }
