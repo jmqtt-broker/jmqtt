@@ -28,6 +28,9 @@ public class ConfigSync {
     /** 全局配置变更广播 topic：CQ 之外再走一条 Ignite Messaging 通道，保证远端节点可靠收到 */
     private static final String CONFIG_CHANGE_TOPIC = "jmqtt-global-config-changes";
 
+    /** 配置对象展开的最大层级，防止异常配置结构导致栈溢出 */
+    private static final int MAX_FLATTEN_DEPTH = 16;
+
     /** 按节点持有 CQ 游标引用，防止被 GC 释放导致全局配置监听失效 */
     private static final Map<String, QueryCursor<javax.cache.Cache.Entry<String, Object>>> configQueryCursors =
             new ConcurrentHashMap<>();
@@ -46,7 +49,9 @@ public class ConfigSync {
         if (configCache.size() > 0) {
             applyCacheToConfig(configCache, localConfig);
         } else {
-            Map<String, Object> seed = flatten(localConfig, null);
+            // 按 JmqttConfig 声明类型展开：Spring @Configuration(StarterConfig) 运行时是 CGLIB 代理，
+            // 直接取 obj.getClass() 会遍历到 $$beanFactory / CGLIB$CALLBACK_0 等框架字段
+            Map<String, Object> seed = flatten(localConfig, null, JmqttConfig.class);
             if (seed.isEmpty()) {
                 log.warn("No config fields to seed.");
             }
@@ -91,40 +96,59 @@ public class ConfigSync {
     }
 
     static Map<String, Object> flatten(Object obj, String prefix) {
+        return flatten(obj, prefix, obj == null ? null : obj.getClass());
+    }
+
+    /**
+     * 按声明类型展开配置字段，而不是运行时 obj.getClass()。
+     * Spring @Configuration 子类会被 CGLIB 增强，代理类含 $$beanFactory / CGLIB$CALLBACK_0 等合成字段，
+     * 若按运行时类型反射会递归进入 Spring 内部对象图（含 java.lang.reflect.Field.root 自引用）导致 StackOverflowError。
+     */
+    static Map<String, Object> flatten(Object obj, String prefix, Class<?> declaredType) {
         Map<String, Object> result = new LinkedHashMap<>();
-        if (obj == null) {
+        if (obj == null || declaredType == null) {
             return result;
         }
-        Class<?> clazz = obj.getClass();
-        if (clazz.isAnnotationPresent(LocalConfig.class)) {
-            return result;
+        flattenInternal(obj, prefix, declaredType, new IdentityHashMap<>(), 0, result);
+        return result;
+    }
+
+    private static void flattenInternal(Object obj, String prefix, Class<?> declaredType,
+                                        IdentityHashMap<Object, Boolean> path, int depth,
+                                        Map<String, Object> result) {
+        if (depth > MAX_FLATTEN_DEPTH || declaredType.isAnnotationPresent(LocalConfig.class)) {
+            return;
         }
-        for (Field field : clazz.getDeclaredFields()) {
-            if (field.isAnnotationPresent(LocalConfig.class)) {
-                continue;
-            }
-            if (Modifier.isStatic(field.getModifiers())) {
-                continue;
-            }
-            field.setAccessible(true);
-            try {
-                Object value = field.get(obj);
-                if (value == null) {
+        if (path.put(obj, Boolean.TRUE) != null) {
+            return;
+        }
+        try {
+            for (Field field : declaredType.getDeclaredFields()) {
+                if (field.isAnnotationPresent(LocalConfig.class)
+                        || Modifier.isStatic(field.getModifiers())) {
                     continue;
                 }
-                String key = prefix == null ? field.getName() : prefix + "." + field.getName();
-                if (isFlatValue(value)) {
-                    result.put(key, value);
-                } else if (value instanceof Map) {
-                    result.put(key, value);
-                } else {
-                    result.putAll(flatten(value, key));
+                field.setAccessible(true);
+                try {
+                    Object value = field.get(obj);
+                    if (value == null) {
+                        continue;
+                    }
+                    String key = prefix == null ? field.getName() : prefix + "." + field.getName();
+                    if (isFlatValue(value)) {
+                        result.put(key, value);
+                    } else if (value instanceof Map) {
+                        result.put(key, value);
+                    } else {
+                        flattenInternal(value, key, field.getType(), path, depth + 1, result);
+                    }
+                } catch (IllegalAccessException e) {
+                    log.warn("Cannot read field {} during flatten.", field.getName());
                 }
-            } catch (IllegalAccessException e) {
-                log.warn("Cannot read field {} during flatten.", field.getName());
             }
+        } finally {
+            path.remove(obj);
         }
-        return result;
     }
 
     static boolean isFlatValue(Object value) {
@@ -140,6 +164,10 @@ public class ConfigSync {
         if (c.isArray()) return true;
         if (c.getName().startsWith("java.time.")) return true;
         if (c.getName().startsWith("java.util.Date") || c.getName().equals("java.sql.Timestamp")) return true;
+        // 框架 / 反射 / NIO 对象一律不展开，避免误入含自引用或循环引用的对象图
+        if (c == Class.class || ClassLoader.class.isAssignableFrom(c)) return true;
+        if (c.getName().startsWith("java.lang.reflect.") || c.getName().startsWith("java.nio.")) return true;
+        if (c.getName().startsWith("org.springframework.")) return true;
         return false;
     }
 

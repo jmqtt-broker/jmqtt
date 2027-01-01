@@ -307,7 +307,7 @@ export interface BridgeCapability {
   label: string;
   directions: BridgeDirection[];
   implemented: boolean;
-  configFields: { key: string; label: string; secret: string }[];
+  configFields: { key: string; label: string; secret: string; options?: string }[];
 }
 
 export type BridgeCapabilities = Record<BridgeType, BridgeCapability>;

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Plus, Trash2, Edit3, Power, CheckCircle2, AlertCircle, Server, Database,
@@ -33,14 +33,48 @@ const TYPE_ORDER: BridgeType[] = [
 
 const DEFAULT_CONFIG: Record<BridgeType, Record<string, string>> = {
   kafka: { bootstrapServers: 'localhost:9092', acks: '1', retries: '3', lingerMs: '5', autoOffsetReset: 'latest' },
-  rabbitmq: { host: 'localhost', port: '5672', virtualHost: '/', username: 'guest', password: '' },
+  rabbitmq: { host: 'localhost', port: '5672', virtualHost: '/', username: 'guest', password: '', exchange: 'jmqtt', exchangeType: 'topic', sourceQueue: '', useSSL: 'false' },
   rocketmq: { nameServer: 'localhost:9876', group: 'jmqtt-bridge' },
   mqtt: { host: 'localhost', port: '1883', username: '', password: '', clientId: '', ssl: 'false' },
   websocket: { url: 'ws://localhost:8080/mqtt', reconnect: 'true', reconnectInterval: '5000' },
   postgresql: { host: 'localhost', port: '5432', database: 'mqtt_data', username: 'postgres', password: '', sslmode: 'disable', maxPoolSize: '8' },
-  mysql: { host: 'localhost', port: '3306', database: 'mqtt_data', username: 'root', password: '' },
+  mysql: { host: 'localhost', port: '3306', database: 'mqtt_data', username: 'root', password: '', useSSL: 'false', serverTimezone: 'Asia/Shanghai', maxPoolSize: '8' },
   redis: { host: 'localhost', port: '6379', password: '', database: '0' }
 };
+
+const isSqlBridge = (type: BridgeType) => type === 'postgresql' || type === 'mysql';
+const targetLabel = (type: BridgeType) =>
+  isSqlBridge(type) ? 'Table:' : type === 'rabbitmq' ? 'Key:' : 'Topic:';
+
+const CONFIG_OPTION_LABELS: Record<string, string> = {
+  latest: 'latest（仅消费新消息）',
+  earliest: 'earliest（从最早位点消费）',
+  none: 'none（无位点时报错）',
+  false: 'false（不启用 SSL）',
+  true: 'true（启用 SSL）',
+  topic: 'topic（通配符绑定）',
+  direct: 'direct（精确匹配）',
+  fanout: 'fanout（广播）'
+};
+
+function normalizeBridgeConfig(type: BridgeType, config: Record<string, string>): Record<string, string> {
+  const next = { ...config };
+  if (type === 'kafka' && !['latest', 'earliest', 'none'].includes(next.autoOffsetReset || '')) {
+    next.autoOffsetReset = 'latest';
+  }
+  if (type === 'mysql') {
+    if (!['false', 'true'].includes(next.useSSL || '')) next.useSSL = 'false';
+    if (!next.serverTimezone) next.serverTimezone = 'Asia/Shanghai';
+    if (!next.maxPoolSize) next.maxPoolSize = '8';
+  }
+  if (type === 'rabbitmq') {
+    if (!['topic', 'direct', 'fanout'].includes(next.exchangeType || '')) next.exchangeType = 'topic';
+    if (!['false', 'true'].includes(next.useSSL || '')) next.useSSL = 'false';
+    if (next.exchange === undefined) next.exchange = 'jmqtt';
+    if (next.sourceQueue === undefined) next.sourceQueue = '';
+  }
+  return next;
+}
 
 const EMPTY_RULE_FORM: BridgeRuleFormPayload = {
   direction: 'SINK',
@@ -91,7 +125,7 @@ export default function DataBridge() {
   const [notice, setNotice] = useState('');
   const [isSuperuser, setIsSuperuser] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const [expandedIds, setExpandedIds] = useState<string[]>([]);
+  const [collapsedIds, setCollapsedIds] = useState<string[]>([]);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -108,6 +142,23 @@ export default function DataBridge() {
   const [previewPayload, setPreviewPayload] = useState('{"deviceId":"d001","tenantId":"t1"}');
   const [previewResult, setPreviewResult] = useState<string | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<DeleteConfirm | null>(null);
+
+  // 拖选弹窗内容时若鼠标移出弹窗再松开，浏览器会把 click 派发到 mousedown/mouseup 的共同祖先（遮罩），
+  // 因此只在「按下与抬起都发生在遮罩本身、且位移很小、无文本选中」时才视为点击遮罩关闭。
+  const backdropDownRef = useRef<{ x: number; y: number } | null>(null);
+  const onBackdropMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    backdropDownRef.current = e.target === e.currentTarget
+      ? { x: e.clientX, y: e.clientY }
+      : null;
+  };
+  const onBackdropClick = (e: React.MouseEvent<HTMLDivElement>, close: () => void) => {
+    const start = backdropDownRef.current;
+    backdropDownRef.current = null;
+    if (e.target !== e.currentTarget || !start) return;
+    if (window.getSelection()?.toString()) return;
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 5) return;
+    close();
+  };
 
   const fetchBridges = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -139,20 +190,20 @@ export default function DataBridge() {
     window.setTimeout(() => setNotice(''), 3500);
   };
 
-  const toggleExpand = (id: string) => {
-    setExpandedIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+  const toggleCollapse = (id: string) => {
+    setCollapsedIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
   };
 
   const openAdd = () => {
     setEditingBridge(null);
-    setBridgeForm({ name: '', type: 'kafka', enabled: true, config: { ...DEFAULT_CONFIG.kafka } });
+    setBridgeForm({ name: '', type: 'kafka', enabled: true, config: normalizeBridgeConfig('kafka', DEFAULT_CONFIG.kafka) });
     setShowSecrets({});
     setShowAddModal(true);
   };
 
   const openEdit = (b: BridgeConfig) => {
     setEditingBridge(b);
-    setBridgeForm({ name: b.name, type: b.type, enabled: b.enabled, config: { ...b.config } });
+    setBridgeForm({ name: b.name, type: b.type, enabled: b.enabled, config: normalizeBridgeConfig(b.type, b.config) });
     setShowSecrets({});
     setShowAddModal(true);
   };
@@ -162,7 +213,7 @@ export default function DataBridge() {
     if (!cap?.implemented) return;
     const existing = bridges.find(b => b.type === type);
     const base = existing?.config || DEFAULT_CONFIG[type] || {};
-    setBridgeForm(prev => ({ ...prev, type, config: { ...base } }));
+    setBridgeForm(prev => ({ ...prev, type, config: normalizeBridgeConfig(type, base) }));
   };
 
   const saveBridge = async () => {
@@ -266,7 +317,7 @@ export default function DataBridge() {
         flash('规则已添加');
       }
       setRuleModalBridge(null);
-      setExpandedIds(prev => prev.includes(ruleModalBridge.id) ? prev : [...prev, ruleModalBridge.id]);
+      setCollapsedIds(prev => prev.filter(id => id !== ruleModalBridge.id));
       await fetchBridges(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : '保存规则失败');
@@ -375,7 +426,7 @@ export default function DataBridge() {
       <div className="grid grid-cols-2 gap-4">
         {bridges.map((bridge) => {
           const meta = TYPE_META[bridge.type] || TYPE_META.kafka;
-          const isExpanded = expandedIds.includes(bridge.id);
+          const isExpanded = !collapsedIds.includes(bridge.id);
           const rules = bridge.rules || [];
           return (
             <motion.div key={bridge.id} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }}
@@ -434,7 +485,7 @@ export default function DataBridge() {
                       title="删除">
                       <Trash2 className="w-5 h-5" />
                     </button>
-                    <button onClick={() => toggleExpand(bridge.id)}
+                    <button onClick={() => toggleCollapse(bridge.id)}
                       className="p-2 text-slate-400 hover:bg-slate-700 rounded-lg transition-colors">
                       {isExpanded ? <ChevronDown className="w-5 h-5" /> : <ChevronRight className="w-5 h-5" />}
                     </button>
@@ -505,7 +556,7 @@ export default function DataBridge() {
                                       {r.topicFilter}
                                       <span className="text-blue-400 ml-2">
                                         {r.direction === 'SINK'
-                                          ? `→ ${bridge.type === 'postgresql' ? 'Table:' : 'Topic:'} ${r.targetTopic || '-'}`
+                                          ? `→ ${targetLabel(bridge.type)} ${r.targetTopic || '-'}`
                                           : `→ ${r.targetTopicExpr || r.defaultTargetTopic || '-'}`}
                                       </span>
                                     </span>
@@ -515,7 +566,7 @@ export default function DataBridge() {
                                       QoS {r.qos} · {r.retain ? 'Retain' : '普通'} · 回退：{r.defaultTargetTopic || '无'}
                                     </p>
                                   )}
-                                  {bridge.type === 'postgresql' && r.sqlTemplate && (
+                                  {isSqlBridge(bridge.type) && r.sqlTemplate && (
                                     <p className="text-slate-500 text-xs mt-0.5 truncate">自定义 SQL：{r.sqlTemplate}</p>
                                   )}
                                 </div>
@@ -558,7 +609,7 @@ export default function DataBridge() {
           <div className="col-span-2 text-center py-12">
             <Layers className="w-12 h-12 mx-auto mb-3 text-slate-500" />
             <p className="text-slate-400">暂无桥接器</p>
-            <p className="text-slate-500 text-sm mt-1">当前已实现 Kafka（Sink/Source）与 PostgreSQL（Sink），点击上方按钮添加</p>
+            <p className="text-slate-500 text-sm mt-1">当前已实现 Kafka、RabbitMQ（Sink/Source）与 PostgreSQL、MySQL（Sink），点击上方按钮添加</p>
           </div>
         )}
       </div>
@@ -568,7 +619,8 @@ export default function DataBridge() {
         {showAddModal && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
-            onClick={() => setShowAddModal(false)}>
+            onMouseDown={onBackdropMouseDown}
+            onClick={e => onBackdropClick(e, () => setShowAddModal(false))}>
             <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
               className="bg-slate-800 rounded-xl border border-slate-700 max-w-2xl w-full max-h-[90vh] overflow-y-auto"
@@ -593,7 +645,7 @@ export default function DataBridge() {
                   <div className="grid grid-cols-4 gap-3">
                     {TYPE_ORDER.map(type => {
                       const meta = TYPE_META[type];
-                      const implemented = capabilities?.[type]?.implemented ?? (type === 'kafka' || type === 'postgresql');
+                      const implemented = capabilities?.[type]?.implemented ?? (type === 'kafka' || isSqlBridge(type));
                       const selected = bridgeForm.type === type;
                       const dirs = capabilities?.[type]?.directions || [];
                       return (
@@ -620,28 +672,43 @@ export default function DataBridge() {
                       {configFields.map(field => {
                         const isSecret = field.secret === 'true';
                         const hidden = isSecret && !showSecrets[field.key];
+                        const options = field.options ? field.options.split(',').map(s => s.trim()).filter(Boolean) : [];
+                        const currentValue = bridgeForm.config?.[field.key] ?? '';
                         return (
                           <div key={field.key}>
                             <label className="text-slate-400 text-sm mb-1 block">{field.label}</label>
-                            <div className="relative">
-                              <input
-                                type={hidden ? 'password' : 'text'}
-                                value={bridgeForm.config?.[field.key] ?? ''}
+                            {options.length > 0 ? (
+                              <select
+                                value={options.includes(currentValue) ? currentValue : options[0]}
                                 onChange={e => setBridgeForm(prev => ({
                                   ...prev, config: { ...prev.config, [field.key]: e.target.value }
                                 }))}
-                                className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500 pr-10"
-                                placeholder={field.label}
-                              />
-                              {isSecret && (
-                                <button type="button"
-                                  onClick={() => setShowSecrets(prev => ({ ...prev, [field.key]: !prev[field.key] }))}
-                                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white"
-                                  title={hidden ? '显示' : '隐藏'}>
-                                  {hidden ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                                </button>
-                              )}
-                            </div>
+                                className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500">
+                                {options.map(opt => (
+                                  <option key={opt} value={opt}>{CONFIG_OPTION_LABELS[opt] || opt}</option>
+                                ))}
+                              </select>
+                            ) : (
+                              <div className="relative">
+                                <input
+                                  type={hidden ? 'password' : 'text'}
+                                  value={currentValue}
+                                  onChange={e => setBridgeForm(prev => ({
+                                    ...prev, config: { ...prev.config, [field.key]: e.target.value }
+                                  }))}
+                                  className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500 pr-10"
+                                  placeholder={field.label}
+                                />
+                                {isSecret && (
+                                  <button type="button"
+                                    onClick={() => setShowSecrets(prev => ({ ...prev, [field.key]: !prev[field.key] }))}
+                                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white"
+                                    title={hidden ? '显示' : '隐藏'}>
+                                    {hidden ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </div>
                         );
                       })}
@@ -679,7 +746,8 @@ export default function DataBridge() {
         {ruleModalBridge && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
-            onClick={() => setRuleModalBridge(null)}>
+            onMouseDown={onBackdropMouseDown}
+            onClick={e => onBackdropClick(e, () => setRuleModalBridge(null))}>
             <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
               className="bg-slate-800 rounded-xl border border-slate-700 max-w-lg w-full max-h-[90vh] overflow-y-auto"
@@ -738,14 +806,16 @@ export default function DataBridge() {
                   <>
                     <div>
                       <label className="text-slate-200 font-medium mb-2 block">
-                        {ruleModalBridge.type === 'postgresql' ? '目标数据表' : '目标 Kafka Topic'}
+                        {isSqlBridge(ruleModalBridge.type) ? '目标数据表'
+                          : ruleModalBridge.type === 'rabbitmq' ? '目标 Routing Key / 队列' : '目标 Kafka Topic'}
                       </label>
                       <input type="text" value={ruleForm.targetTopic || ''}
                         onChange={e => setRuleForm(prev => ({ ...prev, targetTopic: e.target.value }))}
                         className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:border-blue-500"
-                        placeholder={ruleModalBridge.type === 'postgresql' ? '例如: sensor_data' : '例如: mqtt-sensors-data'} />
+                        placeholder={isSqlBridge(ruleModalBridge.type) ? '例如: sensor_data'
+                          : ruleModalBridge.type === 'rabbitmq' ? '例如: mqtt.sensors.data' : '例如: mqtt-sensors-data'} />
                     </div>
-                    {ruleModalBridge.type === 'postgresql' && (
+                    {isSqlBridge(ruleModalBridge.type) && (
                       <div>
                         <label className="text-slate-200 font-medium mb-2 block">自定义 SQL 模板（可选）</label>
                         <textarea rows={3} value={ruleForm.sqlTemplate || ''}

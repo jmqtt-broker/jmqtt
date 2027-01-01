@@ -1,7 +1,9 @@
 package com.jmqtt.boot.starter.bridge;
 
 import com.jmqtt.boot.starter.bridge.driver.KafkaBridgeDriver;
+import com.jmqtt.boot.starter.bridge.driver.MysqlBridgeDriver;
 import com.jmqtt.boot.starter.bridge.driver.PostgresBridgeDriver;
+import com.jmqtt.boot.starter.bridge.driver.RabbitmqBridgeDriver;
 import com.jmqtt.boot.starter.bridge.model.BridgeDefinition;
 import com.jmqtt.boot.starter.bridge.model.BridgeMetrics;
 import com.jmqtt.boot.starter.bridge.model.BridgePublishRecord;
@@ -84,6 +86,12 @@ public class BridgeManager implements BrokerEventListener, IgniteBiPredicate<UUI
         CONFIG_LABELS.put("port", "Port");
         CONFIG_LABELS.put("database", "Database");
         CONFIG_LABELS.put("sslmode", "SSL Mode");
+        CONFIG_LABELS.put("useSSL", "Use SSL");
+        CONFIG_LABELS.put("serverTimezone", "Server Timezone");
+        CONFIG_LABELS.put("virtualHost", "Virtual Host");
+        CONFIG_LABELS.put("exchange", "Exchange");
+        CONFIG_LABELS.put("exchangeType", "Exchange Type");
+        CONFIG_LABELS.put("sourceQueue", "Source Queue (可选)");
         CONFIG_LABELS.put("maxPoolSize", "连接池大小");
         CONFIG_LABELS.put("maxRetries", "最大重试次数");
         CONFIG_LABELS.put("retryBackoffMs", "重试退避 (ms)");
@@ -404,7 +412,8 @@ public class BridgeManager implements BrokerEventListener, IgniteBiPredicate<UUI
     }
 
     public static boolean isDriverAvailable(String type) {
-        return "kafka".equalsIgnoreCase(type) || "postgresql".equalsIgnoreCase(type);
+        return "kafka".equalsIgnoreCase(type) || "rabbitmq".equalsIgnoreCase(type)
+                || "postgresql".equalsIgnoreCase(type) || "mysql".equalsIgnoreCase(type);
     }
 
     public static boolean isDirectionSupported(String type, String direction) {
@@ -416,6 +425,8 @@ public class BridgeManager implements BrokerEventListener, IgniteBiPredicate<UUI
     public static BridgeDriver createDriver(String type) {
         if ("kafka".equalsIgnoreCase(type)) return new KafkaBridgeDriver();
         if ("postgresql".equalsIgnoreCase(type)) return new PostgresBridgeDriver();
+        if ("mysql".equalsIgnoreCase(type)) return new MysqlBridgeDriver();
+        if ("rabbitmq".equalsIgnoreCase(type)) return new RabbitmqBridgeDriver();
         throw new IllegalArgumentException("桥接器驱动尚未实现: " + type);
     }
 
@@ -468,10 +479,12 @@ public class BridgeManager implements BrokerEventListener, IgniteBiPredicate<UUI
                     "autoOffsetReset", "securityProtocol", "saslMechanism", "username", "password");
             case "postgresql" -> List.of("host", "port", "database", "username", "password",
                     "sslmode", "maxPoolSize");
-            case "rabbitmq" -> List.of("host", "port", "virtualHost", "username", "password", "exchange", "exchangeType");
+            case "rabbitmq" -> List.of("host", "port", "virtualHost", "username", "password",
+                    "exchange", "exchangeType", "sourceQueue", "useSSL");
             case "rocketmq" -> List.of("nameServer", "group", "accessKey", "secretKey");
             case "mqtt" -> List.of("host", "port", "username", "password", "clientId", "ssl");
-            case "mysql" -> List.of("host", "port", "database", "username", "password");
+            case "mysql" -> List.of("host", "port", "database", "username", "password",
+                    "useSSL", "serverTimezone", "maxPoolSize");
             case "redis" -> List.of("host", "port", "password", "database");
             case "websocket" -> List.of("url", "reconnect", "reconnectInterval");
             default -> List.of();
@@ -482,6 +495,13 @@ public class BridgeManager implements BrokerEventListener, IgniteBiPredicate<UUI
             f.put("key", key);
             f.put("label", CONFIG_LABELS.getOrDefault(key, key));
             f.put("secret", SECRET_KEYS.contains(key) ? "true" : "false");
+            if ("autoOffsetReset".equals(key)) {
+                f.put("options", "latest,earliest,none");
+            } else if ("useSSL".equals(key)) {
+                f.put("options", "false,true");
+            } else if ("exchangeType".equals(key)) {
+                f.put("options", "topic,direct,fanout");
+            }
             list.add(f);
         }
         return list;

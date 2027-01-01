@@ -243,7 +243,7 @@ public class BridgeController {
             throw new JmqttWebException("不支持的桥接器类型");
         }
         if (!BridgeManager.isDriverAvailable(type)) {
-            throw new JmqttWebException("该类型桥接驱动尚未实现，当前仅支持 Kafka 与 PostgreSQL");
+            throw new JmqttWebException("该类型桥接驱动尚未实现，当前仅支持 Kafka、RabbitMQ、PostgreSQL 与 MySQL");
         }
         Map<String, String> cfg = form.getConfig();
         if (cfg == null) {
@@ -253,9 +253,13 @@ public class BridgeController {
             if (StrUtil.isBlank(cfg.get("bootstrapServers"))) {
                 throw new JmqttWebException("bootstrapServers 不能为空");
             }
-        } else if ("postgresql".equalsIgnoreCase(type)) {
+        } else if ("postgresql".equalsIgnoreCase(type) || "mysql".equalsIgnoreCase(type)) {
             if (StrUtil.isBlank(cfg.get("host")) || StrUtil.isBlank(cfg.get("database"))) {
-                throw new JmqttWebException("PostgreSQL 的 host 与 database 不能为空");
+                throw new JmqttWebException(type.toUpperCase() + " 的 host 与 database 不能为空");
+            }
+        } else if ("rabbitmq".equalsIgnoreCase(type)) {
+            if (StrUtil.isBlank(cfg.get("host"))) {
+                throw new JmqttWebException("RabbitMQ 的 host 不能为空");
             }
         }
     }

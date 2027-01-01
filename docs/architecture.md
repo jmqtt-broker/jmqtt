@@ -655,7 +655,7 @@ if (baselineIds != onlineIds) CLUSTER.cluster().setBaselineTopology(onlineNodes)
 
 `ConfigSync.syncGlobalConfig()` 在集群启动后执行：
 
-- 缓存 `jmqtt-global-broker-config`（REPLICATED / warm）为空时，把本地 `JmqttConfig` 展平（flatten）后 seed 进去；
+- 缓存 `jmqtt-global-broker-config`（REPLICATED / cold）为空时，把本地 `JmqttConfig` 展平（flatten）后 seed 进去；`flatten()` **按声明类型**（`JmqttConfig.class` 及字段声明类型）反射字段，不按运行时 `obj.getClass()`，避免 Spring `@Configuration` 的 CGLIB 代理类（`StarterConfig$$SpringCGLIB$$0`）合成字段 `$$beanFactory` / `CGLIB$CALLBACK_*` 把 Spring 内部对象图带进递归；同时增加 `IdentityHashMap` 路径环检测、16 层深度上限，并把 `Class`/`ClassLoader`/`java.lang.reflect.*`/`java.nio.*`/`org.springframework.*` 视为叶子值，防止 StackOverflowError；
 - 非空时 `applyCacheToConfig()` 反向覆盖本地配置，保证全集群配置一致；
 - 注册 ContinuousQuery + Ignite Messaging（`jmqtt-global-config-changes`）双通道监听配置变更，实时下发到各节点；`refreshLocalConfig()` 在控制台读取前对齐集群真相源。
 
@@ -1614,8 +1614,8 @@ Caffeine 认证缓存（独立 Cache 实例，非 `CacheHelper`）：
 
 | 类型 | SINK | SOURCE | 本期实现 |
 |---|---|---|---|
-| Kafka、RabbitMQ、RocketMQ、MQTT、WebSocket | ✅ | ✅ | Kafka 双向 |
-| MySQL、PostgreSQL、Redis | ✅ | ❌ | PostgreSQL 仅 Sink |
+| Kafka、RabbitMQ、RocketMQ、MQTT、WebSocket | ✅ | ✅ | Kafka、RabbitMQ 双向 |
+| MySQL、PostgreSQL、Redis | ✅ | ❌ | PostgreSQL、MySQL 仅 Sink |
 
 **方向在规则层选择，不在桥接器层选择**：`BridgeDefinition` 无 `direction` 字段，`BridgeRule.direction` 为 `SINK`/`SOURCE`（默认 `SINK` 兼容旧缓存）；一个桥接器可同时配置 SINK 与 SOURCE 规则，例如 Kafka 桥接器同时把集群消息转发到 Kafka 并消费另一个 Kafka topic 注入 Broker。添加/编辑规则时前后端双重校验「类型-方向」合法性，未实现类型在页面置灰标注「待实现」。
 
@@ -1624,7 +1624,8 @@ Caffeine 认证缓存（独立 Cache 实例，非 `CacheHelper`）：
 - `jmqtt-bridge`（`BridgeDefinition`）与 `jmqtt-bridge-rule`（`BridgeRule`）：WARM 区、`PARTITIONED + backups=1`、`ATOMIC`、`SYNC`、开启统计；ScanQuery 无 filter + Java 侧过滤，owner 抢占使用静态顶层 `ClaimOwnerProcessor`，避免 `SerializedLambda`。
 - `BridgeManager`（starter `@Component`）2s 周期巡检：按集群存活节点排序后对 `bridgeId.hashCode()` 取模确定 owner，仅目标节点通过 `BridgeStore.claimOwner()` 原子抢占；节点离开后自动接管，**页面不暴露节点选择**，仅只读展示执行节点。只有 owner 节点启停驱动，避免 Sink 转发 N 份或 Source 重复消费 N 次。
 - `AbstractBridgeDriver` 提供有界队列、虚拟线程 worker、指数退避重试、熔断与成功/失败/重试/丢弃指标；按启用规则的 `direction` 决定是否启动 Sink worker，`onPublish()` 仅匹配 `SINK` 规则；`BridgeManager.onPublish()` 依据 `sinkRoutes` 分发给对应 owner 的运行时。无可用规则时状态为 `NO_RULES`。
-- `KafkaBridgeDriver` 按规则集合同时初始化 producer（存在 SINK 规则时）与 consumer（存在 SOURCE 规则时并订阅其 topicFilter），支持 SASL/SSL、Sink 自定义 headers、Source 手动提交位点且 `consumeLoop()` 仅处理 `SOURCE` 规则；`PostgresBridgeDriver` 支持 JDBC 连接池、参数化默认 INSERT 与 `${topic}/${clientId}/${qos}/${retain}/${payload}/${timestamp}` SQL 模板。
+- `KafkaBridgeDriver` 按规则集合同时初始化 producer（存在 SINK 规则时）与 consumer（存在 SOURCE 规则时并订阅其 topicFilter），支持 SASL/SSL、Sink 自定义 headers、Source 手动提交位点且 `consumeLoop()` 仅处理 `SOURCE` 规则；`RabbitmqBridgeDriver` 双向支持：Sink 以规则 `targetTopic` 为 routingKey 发布到配置级 exchange（空则 default exchange），携带 `jmqtt_topic`/`jmqtt_client_id`/`jmqtt_qos`/`jmqtt_retain` 消息头并等待 publisher confirms；Source 若配置 `sourceQueue` 则直接消费该队列，否则按规则自动声明 exchange、durable 队列 `jmqtt-bridge-{bridgeId}-{ruleId}` 并以 topicFilter（MQTT `+` 转 AMQP `*`）绑定，手动 ack 仅在成功注入 Broker 后确认。
+- `AbstractJdbcBridgeDriver` 为 JDBC Sink 公共骨架（轻量连接池、参数化默认 INSERT、自定义 SQL 模板 `${topic}/${clientId}/${qos}/${retain}/${payload}/${timestamp}` 与连通性测试），`PostgresBridgeDriver` 与 `MysqlBridgeDriver` 仅提供驱动类名、默认端口与 JDBC URL 构造；MySQL 可选 `useSSL`（下拉选 false/true）、`serverTimezone`（默认 `Asia/Shanghai`）与 `maxPoolSize`。
 - 规则变更重建 Kafka consumer 时必须先 `wakeup()` + `interrupt()` + `join()` 等待旧消费线程退出，再 `close()` 发送 LeaveGroup 释放分区，否则新旧 consumer 会在同一消费组并存、旧 consumer 携带旧规则快照继续占用分区导致 QoS 等配置更新不生效；`client.id` 带实例唯一后缀便于区分。`BridgeManager.fingerprint()` 纳入规则全部关键字段（qos/retain/topic 表达式等），确保任何规则变更都会触发驱动重建。
 - `TopicExpressionResolver` 为白名单模板解析器（禁用 SpEL/RCE）：支持 `${topic}`、`${clientId}`、`${qos}`、`${timestamp}`、`${payload.xxx}`、`| default('x')`、`| date('yyyy/MM/dd')`，解析失败回退 `defaultTargetTopic`。
 
@@ -1634,4 +1635,4 @@ Caffeine 认证缓存（独立 Cache 实例，非 `CacheHelper`）：
 
 ### 29.6 依赖
 
-`jmqtt-springboot-starter/pom.xml` 新增 `org.apache.kafka:kafka-clients:3.9.1` 与 `org.postgresql:postgresql:42.7.5`；`jmqtt-core` 无新增第三方依赖。
+`jmqtt-springboot-starter/pom.xml` 新增 `org.apache.kafka:kafka-clients:3.9.1`、`com.rabbitmq:amqp-client:5.21.0`、`org.postgresql:postgresql:42.7.5` 与 `com.mysql:mysql-connector-j:8.2.0`；`jmqtt-core` 无新增第三方依赖。

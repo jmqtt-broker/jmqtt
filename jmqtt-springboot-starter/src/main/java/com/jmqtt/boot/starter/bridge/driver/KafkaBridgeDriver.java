@@ -225,7 +225,11 @@ public class KafkaBridgeDriver extends AbstractBridgeDriver {
         p.put(ConsumerConfig.GROUP_ID_CONFIG, groupId);
         p.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
         p.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
-        p.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, strConfig(def, "autoOffsetReset", "latest"));
+        String offsetReset = strConfig(def, "autoOffsetReset", "latest");
+        if (!"latest".equals(offsetReset) && !"earliest".equals(offsetReset) && !"none".equals(offsetReset)) {
+            offsetReset = "latest";
+        }
+        p.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, offsetReset);
         p.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
         p.put(ConsumerConfig.CLIENT_ID_CONFIG, "jmqtt-bridge-" + def.getId() + "-" + instanceId);
         applySecurity(p, def);
